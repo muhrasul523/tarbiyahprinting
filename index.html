@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Tarbiyah Printing — Percetakan & Souvenir Custom</title>
+    <meta
+      name="description"
+      content="Tarbiyah Printing melayani cetak spanduk, buku, brosur, stiker kemasan, mug, tumbler, dan souvenir custom berkualitas dengan patokan harga transparan dan pemesanan cepat."
+    />
+
+    <!-- Favicon & PWA Icons -->
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+    <meta name="theme-color" content="#1E2D7D" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Tarbiyah" />
+
+    <!-- Open Graph / WhatsApp Large Preview (1200x630) -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Tarbiyah Printing" />
+    <meta property="og:url" content="https://tarbiyahprinting.web.id/" />
+    <meta property="og:title" content="Tarbiyah Printing — Percetakan & Souvenir Custom" />
+    <meta
+      property="og:description"
+      content="Cetak spanduk, buku, brosur, stiker label, mug, tumbler, dan souvenir custom berkualitas di Makassar. Cek patokan harga & pesan langsung dari HP."
+    />
+    <meta property="og:image" content="https://tarbiyahprinting.web.id/og-preview.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Tarbiyah Printing — Percetakan & Souvenir Custom" />
+
+    <!-- Twitter Card Large Image -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Tarbiyah Printing — Percetakan & Souvenir Custom" />
+    <meta
+      name="twitter:description"
+      content="Cetak spanduk, buku, brosur, stiker label, mug, tumbler, dan souvenir custom berkualitas dengan patokan harga jelas."
+    />
+    <meta name="twitter:image" content="https://tarbiyahprinting.web.id/og-preview.jpg" />
+
+    <!-- Google Fonts: Montserrat & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Montserrat:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Structured Data (Schema.org) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "LocalBusiness",
+        "name": "Tarbiyah Printing",
+        "description": "Percetakan & Souvenir Custom berkualitas di Makassar.",
+        "url": "https://tarbiyahprinting.web.id/",
+        "address": {
+          "@type": "PostalAddress",
+          "addressLocality": "Makassar",
+          "addressRegion": "Sulawesi Selatan",
+          "addressCountry": "ID"
+        }
+      }
+    </script>
+
+    <!-- Inisialisasi Tema Anti-FOUC (Terang / Gelap / Ikuti Sistem) -->
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('tp_theme_mode') || 'system';
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = saved === 'dark' || (saved === 'system' && prefersDark);
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
+          }
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', isDark ? '#0B1120' : '#1E2D7D');
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-[#D91B24]/15 selection:text-[#D91B24]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

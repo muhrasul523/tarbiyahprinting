@@ -1,0 +1,6 @@
+{
+  "name": "Tarbiyah Printing",
+  "description": "Percetakan & Souvenir Custom — Katalog patokan harga, pemesanan mandiri, kontrol pesanan, manajemen nota, dan broadcast pelanggan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

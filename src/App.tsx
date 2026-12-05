@@ -1,0 +1,190 @@
+import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { OfflineIndicator } from './components/common/PWAInstallButton';
+import { PercentBar, TextShimmer, TypingDots } from './components/common/LoadingEffects';
+import { useThemeAndLayout } from './hooks/useThemeAndLayout';
+import { AdminDashboard } from './pages/AdminDashboard';
+import { AdminLoginPage } from './pages/AdminLoginPage';
+import { PublicLandingPage } from './pages/PublicLandingPage';
+import { api, getSavedSession } from './services/api';
+import type { AuthSession } from './types';
+
+function resolveRouteFromLocation(): 'public' | 'admin' {
+  const hash = window.location.hash.toLowerCase();
+  const path = window.location.pathname.toLowerCase();
+  if (hash.startsWith('#/admin') || path.startsWith('/admin')) {
+    return 'admin';
+  }
+  return 'public';
+}
+
+export default function App() {
+  const [route, setRoute] = useState<'public' | 'admin'>(() => resolveRouteFromLocation());
+  const [direction, setDirection] = useState<1 | -1>(1);
+  const [session, setSession] = useState<AuthSession | null>(() => getSavedSession());
+  const [verifyingSession, setVerifyingSession] = useState<boolean>(() =>
+    Boolean(resolveRouteFromLocation() === 'admin' && getSavedSession())
+  );
+  const [verifyPercent, setVerifyPercent] = useState(35);
+
+  const { theme, setTheme, containerWidth, setContainerWidth, containerClass } =
+    useThemeAndLayout();
+
+  useEffect(() => {
+    const syncRoute = () => setRoute(resolveRouteFromLocation());
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
+  }, []);
+
+  // Verifikasi sesi tersimpan ("Cukup Masuk Sekali Saja") saat ruang kerja dibuka
+  useEffect(() => {
+    if (route !== 'admin') return;
+    const saved = getSavedSession();
+    if (!saved) {
+      setSession(null);
+      setVerifyingSession(false);
+      return;
+    }
+
+    let mounted = true;
+    setVerifyingSession(true);
+    setVerifyPercent(35);
+    const timer = window.setInterval(() => {
+      setVerifyPercent((p) => (p < 90 ? p + 15 : p));
+    }, 160);
+
+    api
+      .verifySession()
+      .then((verified) => {
+        if (mounted) {
+          setVerifyPercent(100);
+          setSession(verified);
+        }
+      })
+      .finally(() => {
+        window.clearInterval(timer);
+        if (mounted) {
+          window.setTimeout(() => setVerifyingSession(false), 120);
+        }
+      });
+
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+    };
+  }, [route]);
+
+  const navigateTo = useCallback((target: 'public' | 'admin') => {
+    setDirection(target === 'admin' ? 1 : -1);
+    window.location.hash = target === 'admin' ? '#/admin' : '#/';
+    setRoute(target);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleLogout = useCallback(async () => {
+    setDirection(-1);
+    await api.logout();
+    setSession(null);
+  }, []);
+
+  const activeScreenKey =
+    route === 'admin'
+      ? verifyingSession
+        ? 'admin-verifying'
+        : session
+          ? 'admin-dashboard'
+          : 'admin-login'
+      : 'public';
+
+  return (
+    <ErrorBoundary>
+      <MotionConfig reducedMotion="user">
+        <div className="min-h-screen overflow-x-clip bg-slate-50 dark:bg-slate-950">
+          <AnimatePresence mode="wait" initial={false}>
+            {activeScreenKey === 'admin-verifying' && (
+              <motion.div
+                key="admin-verifying"
+                initial={{ opacity: 0, x: direction * 24 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: direction * -24 }}
+                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                className="min-h-screen flex flex-col items-center justify-center px-4 bg-slate-50 dark:bg-[#0B1120]"
+              >
+                <div className="w-full max-w-xs rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center space-y-4 shadow-sm">
+                  <div className="flex items-center justify-center gap-2 text-sm">
+                    <TypingDots size="md" className="text-[#1E2D7D] dark:text-blue-400" />
+                    <TextShimmer>Memeriksa sesi masuk...</TextShimmer>
+                  </div>
+                  <PercentBar percent={verifyPercent} compact />
+                </div>
+              </motion.div>
+            )}
+
+            {activeScreenKey === 'admin-dashboard' && session && (
+              <motion.div
+                key="admin-dashboard"
+                initial={{ opacity: 0, x: direction * 30 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: direction * -30 }}
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <AdminDashboard
+                  session={session}
+                  theme={theme}
+                  onThemeChange={setTheme}
+                  containerWidth={containerWidth}
+                  onContainerWidthChange={setContainerWidth}
+                  containerClass={containerClass}
+                  onLogout={handleLogout}
+                  onNavigatePublic={() => navigateTo('public')}
+                />
+              </motion.div>
+            )}
+
+            {activeScreenKey === 'admin-login' && (
+              <motion.div
+                key="admin-login"
+                initial={{ opacity: 0, x: direction * 30 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: direction * -30 }}
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <AdminLoginPage
+                  onLoginSuccess={(nextSession) => {
+                    setDirection(1);
+                    setSession(nextSession);
+                  }}
+                  onBackPublic={() => navigateTo('public')}
+                />
+              </motion.div>
+            )}
+
+            {activeScreenKey === 'public' && (
+              <motion.div
+                key="public"
+                initial={{ opacity: 0, x: direction * 30 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: direction * -30 }}
+                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <PublicLandingPage
+                  theme={theme}
+                  onThemeChange={setTheme}
+                  containerClass={containerClass}
+                  onNavigateAdmin={() => navigateTo('admin')}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
+        <OfflineIndicator />
+      </MotionConfig>
+    </ErrorBoundary>
+  );
+}

@@ -1,0 +1,1529 @@
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  ArrowRight,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  ExternalLink,
+  Mail,
+  MapPin,
+  Menu,
+  MessageCircle,
+  Monitor,
+  Moon,
+  Plus,
+  ReceiptText,
+  Search,
+  ShoppingBag,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { Order, OrderItem, OrderStatus, Product, PublicOrderRecord, PublicProfile, ThemeMode } from '../types';
+import { api, getCachedPublicBootstrap } from '../services/api';
+import {
+  BRAND_IMAGES,
+  buildWaMeUrl,
+  formatDateId,
+  formatNumber,
+  formatRupiah,
+  formatWaDisplay,
+  getProductImage,
+  isSafeHttpUrl,
+  normalizeWa,
+  getOrderStatusMeta,
+  getPaymentStatusMeta,
+} from '../utils/formatters';
+import { BrandLogo } from '../components/common/BrandLogo';
+import { SearchableSelect } from '../components/common/SearchableSelect';
+import { PWAInstallButton } from '../components/common/PWAInstallButton';
+import { PercentBar, SkeletonCatalogGrid, TextShimmer, TypingDots } from '../components/common/LoadingEffects';
+
+interface PublicLandingPageProps {
+  theme: ThemeMode;
+  onThemeChange: (mode: ThemeMode) => void;
+  containerClass: string;
+  onNavigateAdmin: () => void;
+}
+
+interface CartRow {
+  rowId: string;
+  productId: string;
+  variantLabel: string;
+  sizeSpec: string;
+  qty: number;
+  unit: string;
+  unitPrice: number;
+}
+
+const RECENT_LOOKUP_KEY = 'tp_public_recent_lookups_v1';
+
+const DEFAULT_PROFILE: PublicProfile = {
+  businessName: 'Tarbiyah Printing',
+  tagline: 'Percetakan & Souvenir Custom',
+  city: 'Makassar',
+  address: 'Jl. Perintis Kemerdekaan No. 88, Tamalanrea, Makassar, Sulawesi Selatan',
+  whatsappAdmin: '6281234567890',
+  email: 'order@tarbiyahprinting.web.id',
+  operationalHours: 'Senin - Sabtu, 08.30 - 17.30 WITA',
+  logoDataUrl: '',
+};
+
+const PROGRESS_STEPS: Array<{ status: OrderStatus; label: string; percent: number }> = [
+  { status: 'BARU', label: 'Diterima', percent: 20 },
+  { status: 'DESAIN', label: 'Desain', percent: 45 },
+  { status: 'PRODUKSI', label: 'Pengerjaan', percent: 72 },
+  { status: 'SIAP_AMBIL', label: 'Siap Diambil', percent: 90 },
+  { status: 'SELESAI', label: 'Selesai', percent: 100 },
+];
+
+function getOrderProgressPercent(status: OrderStatus): number {
+  if (status === 'DIBATALKAN') return 0;
+  const found = PROGRESS_STEPS.find((s) => s.status === status);
+  return found ? found.percent : 20;
+}
+
+function readRecentLookups(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_LOOKUP_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string').slice(0, 5) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentLookup(value: string): string[] {
+  const cleaned = value.trim();
+  if (!cleaned) return readRecentLookups();
+  const next = [cleaned, ...readRecentLookups().filter((v) => v.toLowerCase() !== cleaned.toLowerCase())].slice(0, 5);
+  localStorage.setItem(RECENT_LOOKUP_KEY, JSON.stringify(next));
+  return next;
+}
+
+export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
+  theme,
+  onThemeChange,
+  containerClass,
+  onNavigateAdmin,
+}) => {
+  const cached = useMemo(() => getCachedPublicBootstrap(), []);
+  const [products, setProducts] = useState<Product[]>(cached?.products || []);
+  const [profile, setProfile] = useState<PublicProfile>(cached?.profile || DEFAULT_PROFILE);
+  const [loadingCatalog, setLoadingCatalog] = useState(!cached);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Katalog filter & pencarian tertunda
+  const [selectedCategory, setSelectedCategory] = useState<string>('Semua');
+  const [searchQuery, setSearchQuery] = useState('');
+  const deferredQuery = useDeferredValue(searchQuery);
+
+  // Cek & Riwayat Pesanan Publik
+  const [lookupInput, setLookupInput] = useState('');
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupPercent, setLookupPercent] = useState(0);
+  const [lookupSearched, setLookupSearched] = useState(false);
+  const [lookupError, setLookupError] = useState('');
+  const [lookupResults, setLookupResults] = useState<PublicOrderRecord[]>([]);
+  const [recentLookups, setRecentLookups] = useState<string[]>(() => readRecentLookups());
+
+  // Formulir Pemesanan Mandiri
+  const [cartRows, setCartRows] = useState<CartRow[]>([]);
+  const [customerName, setCustomerName] = useState('');
+  const [customerWa, setCustomerWa] = useState('');
+  const [customerAddress, setCustomerAddress] = useState('');
+  const [designUrl, setDesignUrl] = useState('');
+  const [notes, setNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitPercent, setSubmitPercent] = useState(0);
+  const [formError, setFormError] = useState('');
+  const [submittedOrder, setSubmittedOrder] = useState<Order | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getPublicBootstrap()
+      .then((res) => {
+        if (!active) return;
+        setProducts(res.products);
+        setProfile(res.profile);
+        setLoadingCatalog(false);
+      })
+      .catch(() => {
+        if (active) setLoadingCatalog(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+
+  useEffect(() => {
+    if (products.length > 0 && cartRows.length === 0) {
+      const first = products[0];
+      const firstVar = first.variants[0];
+      setCartRows([
+        {
+          rowId: 'row-initial',
+          productId: first.id,
+          variantLabel: firstVar?.label || '',
+          sizeSpec: firstVar?.label || 'Standar',
+          qty: Math.max(1, first.minOrder || 1),
+          unit: first.unit,
+          unitPrice: firstVar?.price ?? first.basePrice,
+        },
+      ]);
+    }
+  }, [products, cartRows.length]);
+
+  const categories = useMemo(() => {
+    const set = new Set<string>(['Semua']);
+    products.forEach((p) => {
+      if (p.category) set.add(p.category);
+    });
+    return Array.from(set);
+  }, [products]);
+
+  const filteredProducts = useMemo(() => {
+    const q = deferredQuery.trim().toLowerCase();
+    return products.filter((p) => {
+      if (selectedCategory !== 'Semua' && p.category !== selectedCategory) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        p.variants.some((v) => v.label.toLowerCase().includes(q))
+      );
+    });
+  }, [products, selectedCategory, deferredQuery]);
+
+  const productOptions = useMemo(
+    () =>
+      products.map((p) => ({
+        value: p.id,
+        label: p.name,
+        sublabel: `${p.category} · Min. ${p.minOrder} ${p.unit}`,
+        meta: formatRupiah(p.basePrice),
+      })),
+    [products]
+  );
+
+  const runOrderLookup = async (rawQuery: string) => {
+    const cleaned = rawQuery.trim();
+    setLookupError('');
+    if (!cleaned) {
+      setLookupError('Masukkan nomor WhatsApp atau kode pesanan Anda terlebih dahulu.');
+      return;
+    }
+
+    setLookupInput(cleaned);
+    setLookupLoading(true);
+    setLookupPercent(22);
+    const timer = window.setInterval(() => {
+      setLookupPercent((prev) => (prev < 88 ? prev + 14 : prev));
+    }, 180);
+
+    try {
+      const found = await api.lookupPublicOrders(cleaned);
+      setLookupPercent(100);
+      setLookupResults(found);
+      setLookupSearched(true);
+      if (found.length > 0) {
+        setRecentLookups(saveRecentLookup(cleaned));
+      }
+    } catch (err) {
+      setLookupError(err instanceof Error ? err.message : 'Gagal memeriksa riwayat pesanan.');
+    } finally {
+      window.clearInterval(timer);
+      window.setTimeout(() => setLookupLoading(false), 180);
+    }
+  };
+
+  const handleLookupSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runOrderLookup(lookupInput);
+  };
+
+  const handleSelectCatalogProduct = (product: Product, variantIdx = 0) => {
+    const chosenVar = product.variants[variantIdx];
+    const newRow: CartRow = {
+      rowId: `row-${Date.now().toString(36)}`,
+      productId: product.id,
+      variantLabel: chosenVar?.label || '',
+      sizeSpec: chosenVar?.label || 'Standar',
+      qty: Math.max(1, product.minOrder || 1),
+      unit: product.unit,
+      unitPrice: chosenVar?.price ?? product.basePrice,
+    };
+    setCartRows((prev) => {
+      if (prev.length === 1 && prev[0].rowId === 'row-initial') {
+        return [newRow];
+      }
+      return [...prev, newRow];
+    });
+    setSubmittedOrder(null);
+    const el = document.getElementById('pesan-mandiri');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleAddEmptyRow = () => {
+    const fallback = products[0];
+    if (!fallback) return;
+    const firstVar = fallback.variants[0];
+    setCartRows((prev) => [
+      ...prev,
+      {
+        rowId: `row-${Date.now().toString(36)}`,
+        productId: fallback.id,
+        variantLabel: firstVar?.label || '',
+        sizeSpec: firstVar?.label || 'Standar',
+        qty: Math.max(1, fallback.minOrder || 1),
+        unit: fallback.unit,
+        unitPrice: firstVar?.price ?? fallback.basePrice,
+      },
+    ]);
+  };
+
+  const handleRowProductChange = (rowId: string, productId: string) => {
+    const prod = productMap.get(productId);
+    if (!prod) return;
+    const firstVar = prod.variants[0];
+    setCartRows((prev) =>
+      prev.map((row) =>
+        row.rowId === rowId
+          ? {
+              ...row,
+              productId: prod.id,
+              variantLabel: firstVar?.label || '',
+              sizeSpec: firstVar?.label || 'Standar',
+              qty: Math.max(1, prod.minOrder || 1),
+              unit: prod.unit,
+              unitPrice: firstVar?.price ?? prod.basePrice,
+            }
+          : row
+      )
+    );
+  };
+
+  const handleRowVariantChange = (rowId: string, variantLabel: string) => {
+    setCartRows((prev) =>
+      prev.map((row) => {
+        if (row.rowId !== rowId) return row;
+        const prod = productMap.get(row.productId);
+        const found = prod?.variants.find((v) => v.label === variantLabel);
+        return {
+          ...row,
+          variantLabel,
+          sizeSpec: variantLabel || row.sizeSpec,
+          unitPrice: found ? found.price : row.unitPrice,
+        };
+      })
+    );
+  };
+
+  const handleRemoveRow = (rowId: string) => {
+    setCartRows((prev) => (prev.length > 1 ? prev.filter((r) => r.rowId !== rowId) : prev));
+  };
+
+  const orderTotals = useMemo(() => {
+    const totalQty = cartRows.reduce((sum, r) => sum + Math.max(1, Number(r.qty || 1)), 0);
+    const grandTotal = cartRows.reduce(
+      (sum, r) => sum + Math.max(1, Number(r.qty || 1)) * Math.max(0, Number(r.unitPrice || 0)),
+      0
+    );
+    return { totalQty, grandTotal };
+  }, [cartRows]);
+
+  const handleSubmitOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+
+    const cleanName = customerName.trim();
+    const normWa = normalizeWa(customerWa);
+    if (!cleanName) {
+      setFormError('Mohon isi nama lengkap atau nama instansi Anda.');
+      return;
+    }
+    if (!normWa || normWa.length < 10 || normWa.length > 15) {
+      setFormError('Mohon masukkan nomor WhatsApp yang aktif (contoh: 081234567890).');
+      return;
+    }
+    if (designUrl.trim() && !isSafeHttpUrl(designUrl.trim())) {
+      setFormError('Tautan desain harus diawali https:// atau http://');
+      return;
+    }
+
+    const items: OrderItem[] = cartRows.map((row) => {
+      const prod = productMap.get(row.productId);
+      const qty = Math.max(1, Number(row.qty || 1));
+      const unitPrice = Math.max(0, Number(row.unitPrice || 0));
+      return {
+        productId: row.productId,
+        productName: prod?.name || 'Produk Percetakan Custom',
+        sizeSpec: row.sizeSpec.trim() || row.variantLabel || 'Standar',
+        qty,
+        unit: row.unit || prod?.unit || 'pcs',
+        unitPrice,
+        subtotal: qty * unitPrice,
+      };
+    });
+
+    setSubmitting(true);
+    setSubmitPercent(25);
+    const progressTimer = window.setInterval(() => {
+      setSubmitPercent((prev) => (prev < 90 ? prev + 13 : prev));
+    }, 200);
+
+    try {
+      const res = await api.createPublicOrder({
+        customerName: cleanName,
+        customerWa: normWa,
+        customerAddress: customerAddress.trim(),
+        items,
+        notes: notes.trim(),
+        designUrl: designUrl.trim(),
+      });
+      setSubmitPercent(100);
+      setSubmittedOrder(res.order);
+      setRecentLookups(saveRecentLookup(res.order.orderCode));
+      setCustomerName('');
+      setCustomerWa('');
+      setCustomerAddress('');
+      setDesignUrl('');
+      setNotes('');
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Gagal mengirim pesanan. Silakan coba kembali.');
+    } finally {
+      window.clearInterval(progressTimer);
+      window.setTimeout(() => setSubmitting(false), 200);
+    }
+  };
+
+  const cycleTheme = () => {
+    const next: ThemeMode = theme === 'light' ? 'dark' : theme === 'dark' ? 'system' : 'light';
+    onThemeChange(next);
+  };
+
+  const confirmWaMessage = submittedOrder
+    ? [
+        `Assalamu'alaikum Admin ${profile.businessName},`,
+        `Saya baru saja mengirim pesanan mandiri:`,
+        `Kode Pesanan: *${submittedOrder.orderCode}*`,
+        `Nama: ${submittedOrder.customerName}`,
+        `Perkiraan Total: *${formatRupiah(submittedOrder.grandTotal)}*`,
+        `Mohon konfirmasi antrean desain dan pembayaran uang muka. Terima kasih.`,
+      ].join('\n')
+    : '';
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Top Bar 3 Zona: Logo (klik ke Halaman Masuk Admin) — 4 Tautan Navigasi — 1 Tombol Utama */}
+      <header className="sticky top-0 z-40 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
+        <div className={`mx-auto ${containerClass} flex h-16 items-center justify-between gap-4 sm:gap-8 px-3.5 sm:px-6`}>
+          {/* Zona 1: Logo & Nama Usaha — diklik langsung menuju halaman masuk admin */}
+          <button
+            type="button"
+            onClick={onNavigateAdmin}
+            title="Ketuk logo untuk membuka Halaman Masuk Admin"
+            className="inline-flex items-center gap-2.5 text-base sm:text-lg font-extrabold tracking-tight text-[#1E2D7D] dark:text-white whitespace-nowrap shrink-0 cursor-pointer transition-transform active:scale-95"
+          >
+            <BrandLogo logoDataUrl={profile.logoDataUrl} size="sm" />
+            <span>{profile.businessName}</span>
+          </button>
+
+          {/* Zona 2: 4 Tautan Navigasi Ringkas */}
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300">
+            <a href="#katalog" className="hover:text-[#1E2D7D] dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Katalog Harga
+            </a>
+            <a href="#cek-pesanan" className="hover:text-[#1E2D7D] dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Cek Pesanan
+            </a>
+            <a href="#pesan-mandiri" className="hover:text-[#1E2D7D] dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Pesan Mandiri
+            </a>
+            <a href="#kontak" className="hover:text-[#1E2D7D] dark:hover:text-white transition-colors whitespace-nowrap shrink-0">
+              Kontak
+            </a>
+          </nav>
+
+          {/* Zona 3: 1 Tombol Utama + Menu Ponsel */}
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href="#pesan-mandiri"
+              className="hidden sm:inline-flex items-center justify-center rounded-xl bg-[#D91B24] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#B5151D] transition-colors whitespace-nowrap shrink-0"
+            >
+              Pesan Sekarang
+            </a>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label="Buka menu navigasi"
+              className="inline-flex md:hidden h-10 w-10 items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Laci Navigasi Ponsel Bergulir Mulus */}
+        <AnimatePresence>
+          {mobileMenuOpen && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              className="overflow-hidden md:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+            >
+              <div className="px-4 py-3.5 space-y-1.5">
+                {[
+                  { href: '#katalog', label: 'Katalog Patokan Harga' },
+                  { href: '#cek-pesanan', label: 'Cek & Riwayat Pesanan' },
+                  { href: '#alur-pesan', label: 'Alur Pemesanan' },
+                  { href: '#pesan-mandiri', label: 'Formulir Pesan Mandiri' },
+                  { href: '#kontak', label: 'Kontak & Alamat' },
+                ].map((item) => (
+                  <a
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="block rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    {item.label}
+                  </a>
+                ))}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </header>
+
+      {/* BAGIAN UTAMA (HERO) */}
+      <section className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-slate-900">
+        <div className={`mx-auto ${containerClass} px-3.5 sm:px-6 py-9 sm:py-14 lg:py-18`}>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
+            <div className="lg:col-span-6 flex flex-col justify-center">
+              <p className="text-xs sm:text-sm font-semibold text-[#D91B24] tracking-wide">
+                {profile.tagline} · {profile.city}
+              </p>
+              <h1 className="mt-3 text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.14] [text-wrap:balance]">
+                Cetak Cepat &amp; Souvenir Custom untuk Acara, Sekolah, dan Usaha Anda.
+              </h1>
+              <p className="mt-5 text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
+                Pilih langsung dari katalog patokan harga transparan kami—mulai dari spanduk, buku agenda, stiker kemasan, hingga mug dan tumbler grafir. Pesan mandiri dan pantau status pengerjaan langsung dari ponsel.
+              </p>
+
+              <div className="mt-7 flex flex-wrap items-center gap-3">
+                <a
+                  href="#pesan-mandiri"
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#D91B24] px-6 py-3 text-sm font-bold text-white hover:bg-[#B5151D] transition-colors whitespace-nowrap"
+                >
+                  <span>Mulai Pesan Mandiri</span>
+                  <ArrowRight className="h-4 w-4" />
+                </a>
+                <a
+                  href="#cek-pesanan"
+                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-5 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+                >
+                  <ClipboardList className="h-4 w-4 text-[#1E2D7D] dark:text-blue-300" />
+                  <span>Cek Pesanan</span>
+                </a>
+              </div>
+
+              <div className="mt-7 flex flex-wrap items-center gap-3.5 text-xs text-slate-500 dark:text-slate-400">
+                <span>Perkiraan harga otomatis</span>
+                <span aria-hidden="true">·</span>
+                <span>Nota resmi DP &amp; Lunas</span>
+                <span aria-hidden="true">·</span>
+                <span>Pantau status pesanan kapan saja</span>
+              </div>
+            </div>
+
+            <div className="lg:col-span-6">
+              <div className="relative h-64 sm:h-80 lg:h-full min-h-[300px] w-full overflow-hidden rounded-3xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-800">
+                <img
+                  src={BRAND_IMAGES.hero}
+                  alt="Hasil cetak dan souvenir custom Tarbiyah Printing"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/80 via-slate-950/35 to-transparent p-5 sm:p-6">
+                  <p className="text-xs font-semibold text-white/95">
+                    Hasil Cetak Presisi &amp; Cendera Mata Berkualitas
+                  </p>
+                  <p className="mt-0.5 text-xs text-white/80">
+                    Melayani kebutuhan instansi, yayasan, sekolah, panitia kegiatan, dan UMKM di {profile.city} dan sekitarnya.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 4 Keunggulan Utama */}
+          <div className="mt-10 grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4 pt-8 border-t border-slate-200/80 dark:border-slate-800">
+            {[
+              { value: '1–5 Hari', label: 'Perkiraan Pengerjaan', detail: 'Menyesuaikan jenis & jumlah cetak' },
+              { value: '100% Jelas', label: 'Patokan Harga Awal', detail: 'Terbuka per satuan dan bahan' },
+              { value: 'DP & Lunas', label: 'Nota Resmi Tercatat', detail: 'Riwayat pembayaran tersimpan rapi' },
+              { value: profile.city, label: 'Ambil atau Antar', detail: 'Ambil langsung di toko atau kurir' },
+            ].map((stat) => (
+              <div key={stat.label} className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 sm:p-5">
+                <p className="text-lg sm:text-xl font-extrabold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                  {stat.value}
+                </p>
+                <p className="mt-1 text-xs sm:text-sm font-bold text-slate-900 dark:text-white">{stat.label}</p>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{stat.detail}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* KATALOG PATOKAN HARGA */}
+      <section id="katalog" className="py-12 sm:py-16">
+        <div className={`mx-auto ${containerClass} px-3.5 sm:px-6`}>
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-5">
+            <div>
+              <p className="text-xs font-bold text-[#D91B24]">KATALOG &amp; PATOKAN HARGA</p>
+              <h2 className="mt-1.5 text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white [text-wrap:balance]">
+                Produk Percetakan &amp; Souvenir Custom
+              </h2>
+              <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+                Ketuk salah satu bahan atau tombol <strong>Pilih &amp; Pesan</strong> untuk langsung memasukkannya ke formulir pesanan mandiri.
+              </p>
+            </div>
+
+            <div className="relative w-full md:w-72">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari spanduk, mug, buku..."
+                className="w-full h-11 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pl-10 pr-4 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+              />
+            </div>
+          </div>
+
+          {/* Filter Kategori */}
+          <div className="mt-6 flex items-center gap-1.5 overflow-x-auto pb-2">
+            {categories.map((cat) => {
+              const active = selectedCategory === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`min-h-[40px] rounded-xl px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#1E2D7D] text-white'
+                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {cat}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Daftar Produk */}
+          {loadingCatalog ? (
+            <div className="mt-6">
+              <SkeletonCatalogGrid count={4} />
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div className="mt-8 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center">
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                Produk tidak ditemukan untuk pencarian &ldquo;{searchQuery}&rdquo;.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedCategory('Semua');
+                }}
+                className="mt-3 text-xs font-bold text-[#D91B24] hover:underline cursor-pointer"
+              >
+                Tampilkan semua produk
+              </button>
+            </div>
+          ) : (
+            <div className="mt-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+              {filteredProducts.map((product) => (
+                <article
+                  key={product.id}
+                  className="flex flex-col overflow-hidden rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 transition-colors hover:border-[#1E2D7D]/40 dark:hover:border-blue-500/40"
+                >
+                  <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+                    <img
+                      src={getProductImage(product.imageKey)}
+                      alt={product.name}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                  </div>
+
+                  <div className="flex flex-1 flex-col p-5">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <span className="font-semibold text-[#1E2D7D] dark:text-blue-300">{product.category}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Min. {formatNumber(product.minOrder)} {product.unit}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{product.leadTime}</span>
+                    </div>
+
+                    <h3 className="mt-2 text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-snug">
+                      {product.name}
+                    </h3>
+                    <p className="mt-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {product.description}
+                    </p>
+
+                    <div className="mt-4 space-y-1.5 border-t border-slate-100 dark:border-slate-800 pt-3.5">
+                      <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                        Patokan Harga ({product.unit})
+                      </p>
+                      {product.variants.length > 0 ? (
+                        product.variants.map((v, idx) => (
+                          <button
+                            key={v.label}
+                            type="button"
+                            onClick={() => handleSelectCatalogProduct(product, idx)}
+                            className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors cursor-pointer"
+                          >
+                            <span className="text-slate-700 dark:text-slate-300 truncate">{v.label}</span>
+                            <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums shrink-0">
+                              {formatRupiah(v.price)}
+                            </span>
+                          </button>
+                        ))
+                      ) : (
+                        <div className="flex items-center justify-between px-2.5 py-1.5 text-xs">
+                          <span className="text-slate-600 dark:text-slate-300">Harga Dasar</span>
+                          <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                            {formatRupiah(product.basePrice)} / {product.unit}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="mt-auto pt-4 flex items-center justify-between gap-3">
+                      <div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Mulai dari</p>
+                        <p className="font-mono text-base font-extrabold text-[#D91B24] dark:text-rose-400 tabular-nums">
+                          {formatRupiah(product.basePrice)}
+                          <span className="text-xs font-normal text-slate-500">/{product.unit}</span>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectCatalogProduct(product, 0)}
+                        className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl bg-[#1E2D7D] px-4 py-2 text-xs font-bold text-white hover:bg-[#15205B] transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <ShoppingBag className="h-3.5 w-3.5" />
+                        <span>Pilih &amp; Pesan</span>
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* CEK & RIWAYAT PESANAN PUBLIK */}
+      <section
+        id="cek-pesanan"
+        className="border-y border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 py-12 sm:py-16"
+      >
+        <div className={`mx-auto ${containerClass} px-3.5 sm:px-6`}>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div className="lg:col-span-5 space-y-4">
+              <p className="text-xs font-bold text-[#D91B24]">CEK &amp; RIWAYAT PESANAN</p>
+              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white [text-wrap:balance]">
+                Pantau Perkembangan Pesanan Anda di Sini
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                Masukkan <strong>Nomor WhatsApp</strong> yang Anda gunakan saat memesan atau ketik <strong>Kode Pesanan</strong> (misalnya <span className="font-mono text-xs">TP-20261204-002</span>) untuk melihat riwayat pesanan, tahap pengerjaan, serta rincian pembayaran.
+              </p>
+
+              <form onSubmit={handleLookupSubmit} className="space-y-3 pt-1">
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                    <input
+                      type="text"
+                      value={lookupInput}
+                      onChange={(e) => setLookupInput(e.target.value)}
+                      placeholder="Nomor WhatsApp atau Kode Pesanan..."
+                      className="w-full h-12 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 pl-10 pr-4 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={lookupLoading}
+                    className="min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1E2D7D] px-6 py-3 text-sm font-bold text-white hover:bg-[#15205B] disabled:opacity-65 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {lookupLoading ? (
+                      <>
+                        <TypingDots dotClassName="bg-white" />
+                        <TextShimmer light>Mencari</TextShimmer>
+                      </>
+                    ) : (
+                      <span>Periksa Pesanan</span>
+                    )}
+                  </button>
+                </div>
+
+                {lookupLoading && (
+                  <PercentBar percent={lookupPercent} label="Mencari catatan pesanan Anda..." compact />
+                )}
+
+                {lookupError && (
+                  <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 px-4 py-2.5 text-xs font-semibold text-[#D91B24] dark:text-rose-300">
+                    {lookupError}
+                  </div>
+                )}
+              </form>
+
+              {recentLookups.length > 0 && (
+                <div className="pt-1 space-y-2">
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Pencarian &amp; pesanan terakhir di perangkat ini:
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {recentLookups.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => void runOrderLookup(item)}
+                        className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 font-mono text-xs font-semibold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                      >
+                        {item}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-7">
+              <AnimatePresence mode="wait">
+                {lookupLoading ? (
+                  <motion.div
+                    key="lookup-loading"
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -12 }}
+                    transition={{ duration: 0.22 }}
+                    className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-6 space-y-4"
+                  >
+                    <div className="flex items-center gap-2 text-xs">
+                      <TypingDots className="text-[#1E2D7D] dark:text-blue-400" />
+                      <TextShimmer>Mengambil rincian riwayat pesanan...</TextShimmer>
+                    </div>
+                    <PercentBar percent={lookupPercent} />
+                  </motion.div>
+                ) : lookupSearched && lookupResults.length === 0 ? (
+                  <motion.div
+                    key="lookup-empty"
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -12 }}
+                    transition={{ duration: 0.22 }}
+                    className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 p-8 text-center space-y-2"
+                  >
+                    <p className="text-sm font-bold text-slate-900 dark:text-white">
+                      Pesanan belum ditemukan untuk &ldquo;{lookupInput}&rdquo;
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                      Pastikan nomor WhatsApp atau kode pesanan sudah sesuai. Jika masih terkendala, silakan hubungi admin melalui WhatsApp.
+                    </p>
+                  </motion.div>
+                ) : lookupResults.length > 0 ? (
+                  <motion.div
+                    key="lookup-results"
+                    initial={{ opacity: 0, y: 14 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -14 }}
+                    transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+                    className="space-y-4"
+                  >
+                    <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                      Ditemukan {lookupResults.length} riwayat pesanan
+                    </p>
+                    {lookupResults.map((ord) => {
+                      const stMeta = getOrderStatusMeta(ord.orderStatus);
+                      const payMeta = getPaymentStatusMeta(ord.paymentStatus);
+                      const pct = getOrderProgressPercent(ord.orderStatus);
+                      return (
+                        <div
+                          key={ord.orderCode}
+                          className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 p-5 space-y-4"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                              <p className="font-mono text-xs font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                                {ord.orderCode}
+                              </p>
+                              <h3 className="mt-0.5 text-base font-extrabold text-slate-900 dark:text-white">
+                                {ord.customerName}
+                              </h3>
+                              <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Dipesan pada {formatDateId(ord.createdAt)}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={`rounded-xl px-3 py-1 text-xs font-bold ${stMeta.bgClass} ${stMeta.textClass}`}>
+                                {stMeta.label}
+                              </span>
+                              <span className={`rounded-xl px-3 py-1 text-xs font-bold ${payMeta.bgClass} ${payMeta.textClass}`}>
+                                {payMeta.label}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Tahap Pengerjaan */}
+                          {ord.orderStatus !== 'DIBATALKAN' && (
+                            <div className="space-y-2 rounded-2xl bg-white dark:bg-slate-900 p-3.5 border border-slate-200/70 dark:border-slate-800">
+                              <PercentBar
+                                percent={pct}
+                                label={`Tahap Pengerjaan: ${stMeta.label}`}
+                                tone={ord.orderStatus === 'SELESAI' ? 'emerald' : 'brand'}
+                                compact
+                              />
+                              <div className="grid grid-cols-5 gap-1 pt-1 text-center text-[10px] font-semibold">
+                                {PROGRESS_STEPS.map((step) => {
+                                  const reached = pct >= step.percent;
+                                  return (
+                                    <span
+                                      key={step.status}
+                                      className={
+                                        reached
+                                          ? 'text-[#1E2D7D] dark:text-blue-300 font-bold'
+                                          : 'text-slate-400 dark:text-slate-600'
+                                      }
+                                    >
+                                      {step.label}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Daftar Produk */}
+                          <div className="space-y-1.5 border-t border-slate-200/80 dark:border-slate-800 pt-3">
+                            {ord.items.map((it, idx) => (
+                              <div key={idx} className="flex items-start justify-between gap-3 text-xs">
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-800 dark:text-slate-200">{it.productName}</p>
+                                  <p className="text-slate-500 dark:text-slate-400">
+                                    {it.sizeSpec} · {formatNumber(it.qty)} {it.unit}
+                                  </p>
+                                </div>
+                                <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
+                                  {formatRupiah(it.subtotal)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Ringkasan Pembayaran */}
+                          <div className="grid grid-cols-3 gap-2 rounded-2xl bg-white dark:bg-slate-900 p-3.5 border border-slate-200/70 dark:border-slate-800 text-xs">
+                            <div>
+                              <p className="text-slate-500 dark:text-slate-400">Total Tagihan</p>
+                              <p className="mt-0.5 font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                                {formatRupiah(ord.grandTotal)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500 dark:text-slate-400">Sudah Dibayar</p>
+                              <p className="mt-0.5 font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                {formatRupiah(ord.paidAmount)}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-slate-500 dark:text-slate-400">Sisa Bayar</p>
+                              <p className="mt-0.5 font-mono font-bold text-[#D91B24] dark:text-rose-400 tabular-nums">
+                                {formatRupiah(ord.remainingAmount)}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Riwayat Nota */}
+                          {ord.invoices.length > 0 && (
+                            <div className="space-y-1.5">
+                              <p className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                                <ReceiptText className="h-3.5 w-3.5" />
+                                Riwayat Nota Terbit ({ord.invoices.length})
+                              </p>
+                              <div className="flex flex-wrap gap-2">
+                                {ord.invoices.map((inv) => (
+                                  <div
+                                    key={inv.invoiceNumber}
+                                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-[11px]"
+                                  >
+                                    <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300">
+                                      {inv.invoiceNumber}
+                                    </span>
+                                    <span className="mx-1.5 text-slate-300 dark:text-slate-700">|</span>
+                                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                      {getPaymentStatusMeta(inv.paymentStatus).label}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key="lookup-idle"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    className="rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/40 p-7 sm:p-8 space-y-3"
+                  >
+                    <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                      Riwayat Pesanan &amp; Status Cetak Langsung Muncul di Sini
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      Anda dapat mengecek pesanan kapan saja tanpa perlu masuk akun—cukup ketik nomor WhatsApp pemesan atau kode pesanan yang tertera pada nota Anda.
+                    </p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ALUR PEMESANAN */}
+      <section id="alur-pesan" className="py-12 sm:py-16">
+        <div className={`mx-auto ${containerClass} px-3.5 sm:px-6`}>
+          <p className="text-xs font-bold text-[#D91B24]">CARA PEMESANAN MUDAH</p>
+          <h2 className="mt-1.5 text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+            Alur Pemesanan di {profile.businessName}
+          </h2>
+
+          <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+            {[
+              {
+                num: '01',
+                title: 'Pilih Produk & Bahan',
+                desc: 'Tentukan jenis cetak atau cendera mata beserta ukuran, bahan, dan jumlah pesanan sesuai patokan harga.',
+              },
+              {
+                num: '02',
+                title: 'Isi Formulir Pesanan',
+                desc: 'Masukkan data pemesan, nomor WhatsApp aktif, catatan ukuran, atau tautan berkas desain Anda.',
+              },
+              {
+                num: '03',
+                title: 'Konfirmasi & Nota DP',
+                desc: 'Tim kami memeriksa desain dan menerbitkan Nota DP resmi agar pesanan langsung masuk antrean cetak.',
+              },
+              {
+                num: '04',
+                title: 'Pelunasan & Pengambilan',
+                desc: 'Setelah cetak selesai, nota pelunasan diterbitkan dan pesanan siap diambil di toko atau diantar kurir.',
+              },
+            ].map((step) => (
+              <div
+                key={step.num}
+                className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-2.5"
+              >
+                <span className="font-mono text-sm font-extrabold text-[#D91B24] tabular-nums">{step.num}.</span>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">{step.title}</h3>
+                <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{step.desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* FORMULIR PEMESANAN MANDIRI */}
+      <section
+        id="pesan-mandiri"
+        className="border-t border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 py-12 sm:py-16"
+      >
+        <div className={`mx-auto ${containerClass} px-3.5 sm:px-6`}>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div className="lg:col-span-5 space-y-4">
+              <p className="text-xs font-bold text-[#D91B24]">PESAN MANDIRI</p>
+              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white [text-wrap:balance]">
+                Kirim Pesanan Langsung ke Antrean Cetak
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                Pesanan Anda otomatis tercatat pada daftar pesanan {profile.businessName} lengkap dengan perkiraan biaya dan kode pesanan resmi yang bisa langsung dipantau.
+              </p>
+
+              <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-5 space-y-3">
+                <p className="text-xs font-bold text-[#1E2D7D] dark:text-blue-300">Ringkasan Perkiraan Pesanan</p>
+                <div className="flex items-center justify-between text-sm text-slate-600 dark:text-slate-400">
+                  <span>Jumlah Jenis Produk</span>
+                  <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
+                    {cartRows.length} jenis
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-sm text-slate-600 dark:text-slate-400">
+                  <span>Total Jumlah</span>
+                  <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
+                    {formatNumber(orderTotals.totalQty)} buah
+                  </span>
+                </div>
+                <div className="flex items-center justify-between border-t border-slate-200/80 dark:border-slate-800 pt-3">
+                  <span className="text-sm font-bold text-slate-900 dark:text-white">Perkiraan Total</span>
+                  <span className="font-mono text-xl font-extrabold text-[#D91B24] dark:text-rose-400 tabular-nums">
+                    {formatRupiah(orderTotals.grandTotal)}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  * Harga akhir akan dikonfirmasi admin bila ada penyesuaian ukuran khusus atau biaya antar.
+                </p>
+              </div>
+            </div>
+
+            <div className="lg:col-span-7">
+              <AnimatePresence mode="wait">
+                {submittedOrder ? (
+                  <motion.div
+                    key="order-success"
+                    initial={{ opacity: 0, y: 18 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -18 }}
+                    transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                    className="rounded-3xl border border-emerald-200 dark:border-emerald-800/60 bg-slate-50 dark:bg-slate-950/60 p-6 sm:p-8 space-y-5"
+                  >
+                    <div className="flex items-start gap-4">
+                      <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 shrink-0">
+                        <CheckCircle2 className="h-6 w-6" />
+                      </div>
+                      <div>
+                        <h3 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white">
+                          Pesanan Mandiri Berhasil Diterima
+                        </h3>
+                        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                          Pesanan Anda sudah masuk ke antrean admin {profile.businessName}. Simpan kode pesanan di bawah ini untuk memantau statusnya.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-sm">
+                      <div className="flex justify-between">
+                        <span className="text-slate-500 dark:text-slate-400">Kode Pesanan</span>
+                        <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                          {submittedOrder.orderCode}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500 dark:text-slate-400">Pemesan</span>
+                        <span className="font-semibold text-slate-900 dark:text-white">{submittedOrder.customerName}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500 dark:text-slate-400">Perkiraan Total</span>
+                        <span className="font-mono font-bold text-[#D91B24] dark:text-rose-400 tabular-nums">
+                          {formatRupiah(submittedOrder.grandTotal)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-3">
+                      <a
+                        href={buildWaMeUrl(profile.whatsappAdmin, confirmWaMessage)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 transition-colors"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        <span>Konfirmasi Lewat WhatsApp Admin</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const code = submittedOrder.orderCode;
+                          setSubmittedOrder(null);
+                          void runOrderLookup(code);
+                          document.getElementById('cek-pesanan')?.scrollIntoView({ behavior: 'smooth' });
+                        }}
+                        className="inline-flex min-h-[46px] items-center justify-center rounded-2xl bg-[#1E2D7D] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#15205B] transition-colors cursor-pointer"
+                      >
+                        Lihat di Riwayat Pesanan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSubmittedOrder(null)}
+                        className="inline-flex min-h-[46px] items-center justify-center rounded-2xl border border-slate-200 dark:border-slate-700 px-5 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        Buat Pesanan Lain
+                      </button>
+                    </div>
+                  </motion.div>
+                ) : (
+                  <motion.form
+                    key="order-form"
+                    initial={{ opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -12 }}
+                    transition={{ duration: 0.24 }}
+                    onSubmit={handleSubmitOrder}
+                    className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-5 sm:p-7 space-y-6"
+                  >
+                    {/* Daftar Item Pesanan */}
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                          1. Rincian Produk yang Dipesan
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={handleAddEmptyRow}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Tambah Produk
+                        </button>
+                      </div>
+
+                      <div className="space-y-4">
+                        {cartRows.map((row, idx) => {
+                          const selectedProd = productMap.get(row.productId);
+                          return (
+                            <div
+                              key={row.rowId}
+                              className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
+                                  Barang #{idx + 1}
+                                </span>
+                                {cartRows.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveRow(row.rowId)}
+                                    className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                    Hapus
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                    Pilih Produk
+                                  </label>
+                                  <SearchableSelect
+                                    options={productOptions}
+                                    value={row.productId}
+                                    onChange={(val) => handleRowProductChange(row.rowId, val)}
+                                    placeholder="Cari produk cetak / souvenir..."
+                                  />
+                                </div>
+
+                                <div>
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                    Pilihan Bahan &amp; Patokan Harga
+                                  </label>
+                                  {selectedProd && selectedProd.variants.length > 0 ? (
+                                    <select
+                                      value={row.variantLabel}
+                                      onChange={(e) => handleRowVariantChange(row.rowId, e.target.value)}
+                                      className="w-full h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+                                    >
+                                      {selectedProd.variants.map((v) => (
+                                        <option key={v.label} value={v.label}>
+                                          {v.label} — {formatRupiah(v.price)}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      type="text"
+                                      value={row.sizeSpec}
+                                      onChange={(e) =>
+                                        setCartRows((prev) =>
+                                          prev.map((r) => (r.rowId === row.rowId ? { ...r, sizeSpec: e.target.value } : r))
+                                        )
+                                      }
+                                      placeholder="Ukuran / bahan"
+                                      className="w-full h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+                                    />
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                                <div className="sm:col-span-6">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                    Ukuran / Keterangan Tambahan
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={row.sizeSpec}
+                                    onChange={(e) =>
+                                      setCartRows((prev) =>
+                                        prev.map((r) => (r.rowId === row.rowId ? { ...r, sizeSpec: e.target.value } : r))
+                                      )
+                                    }
+                                    placeholder="Mis. 3x1 meter / Warna Biru Tua"
+                                    className="w-full h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+                                  />
+                                </div>
+
+                                <div className="sm:col-span-3">
+                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                    Jumlah ({row.unit})
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    value={row.qty}
+                                    onChange={(e) =>
+                                      setCartRows((prev) =>
+                                        prev.map((r) =>
+                                          r.rowId === row.rowId ? { ...r, qty: Math.max(1, Number(e.target.value || 1)) } : r
+                                        )
+                                      )
+                                    }
+                                    className="w-full h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+                                  />
+                                </div>
+
+                                <div className="sm:col-span-3 text-right">
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Subtotal</p>
+                                  <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums py-2">
+                                    {formatRupiah(row.qty * row.unitPrice)}
+                                  </p>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Identitas Pemesan */}
+                    <div className="space-y-4 border-t border-slate-200 dark:border-slate-800 pt-6">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                        2. Identitas &amp; Kontak Pemesan
+                      </h3>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Nama Lengkap / Instansi <span className="text-[#D91B24]">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={customerName}
+                            onChange={(e) => setCustomerName(e.target.value)}
+                            placeholder="Contoh: Bapak Ahmad / SDIT Al-Bina"
+                            className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Nomor WhatsApp Aktif <span className="text-[#D91B24]">*</span>
+                          </label>
+                          <input
+                            type="tel"
+                            required
+                            value={customerWa}
+                            onChange={(e) => setCustomerWa(e.target.value)}
+                            placeholder="0812xxxxxxxx"
+                            className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 font-mono text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Alamat / Lokasi Pengiriman
+                          </label>
+                          <input
+                            type="text"
+                            value={customerAddress}
+                            onChange={(e) => setCustomerAddress(e.target.value)}
+                            placeholder="Kecamatan / alamat di Makassar atau luar kota"
+                            className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Tautan Berkas Desain (Opsional)
+                          </label>
+                          <input
+                            type="url"
+                            value={designUrl}
+                            onChange={(e) => setDesignUrl(e.target.value)}
+                            placeholder="https://drive.google.com/..."
+                            className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Catatan Tambahan &amp; Tanggal Dibutuhkan
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={notes}
+                          onChange={(e) => setNotes(e.target.value)}
+                          placeholder="Tuliskan warna, penyelesaian akhir, tenggat acara, atau permintaan bantu desain..."
+                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+                        />
+                      </div>
+                    </div>
+
+                    {formError && (
+                      <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 px-4 py-3 text-xs font-semibold text-[#D91B24] dark:text-rose-300">
+                        {formError}
+                      </div>
+                    )}
+
+                    {submitting && (
+                      <PercentBar percent={submitPercent} label="Mengirim pesanan Anda ke antrean..." compact />
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full min-h-[50px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[#D91B24] px-6 py-3 text-sm font-bold text-white hover:bg-[#B5151D] disabled:opacity-65 transition-colors cursor-pointer"
+                    >
+                      {submitting ? (
+                        <>
+                          <TypingDots dotClassName="bg-white" />
+                          <TextShimmer light>Mengirim Pesanan...</TextShimmer>
+                        </>
+                      ) : (
+                        <>
+                          <span>Kirim Pesanan Sekarang</span>
+                          <ArrowRight className="h-4 w-4" />
+                        </>
+                      )}
+                    </button>
+                  </motion.form>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* KONTAK & ALAMAT */}
+      <section id="kontak" className="border-t border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 py-12 sm:py-16">
+        <div className={`mx-auto ${containerClass} px-3.5 sm:px-6`}>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+            <div className="lg:col-span-7 space-y-4">
+              <p className="text-xs font-bold text-[#D91B24]">KONTAK &amp; ALAMAT</p>
+              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                Konsultasi Cepat Lewat WhatsApp atau Kunjungi Toko Kami
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 text-sm">
+                <div className="flex items-start gap-3">
+                  <MapPin className="h-5 w-5 text-[#D91B24] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold text-slate-900 dark:text-white">Alamat Percetakan</p>
+                    <p className="mt-0.5 text-slate-600 dark:text-slate-400">{profile.address}</p>
+                  </div>
+                </div>
+                <div className="flex items-start gap-3">
+                  <Clock className="h-5 w-5 text-[#1E2D7D] dark:text-blue-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold text-slate-900 dark:text-white">Jam Layanan</p>
+                    <p className="mt-0.5 text-slate-600 dark:text-slate-400">{profile.operationalHours}</p>
+                  </div>
+                </div>
+                <div className="flex items-start gap-3">
+                  <MessageCircle className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold text-slate-900 dark:text-white">WhatsApp Admin</p>
+                    <p className="mt-0.5 font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                      {formatWaDisplay(profile.whatsappAdmin)}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-start gap-3">
+                  <Mail className="h-5 w-5 text-[#1E2D7D] dark:text-blue-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold text-slate-900 dark:text-white">Surel Pemesanan</p>
+                    <p className="mt-0.5 text-slate-600 dark:text-slate-400">{profile.email}</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 flex flex-col gap-3 rounded-3xl bg-[#1E2D7D] p-6 sm:p-8 text-white">
+              <h3 className="text-xl font-extrabold">Butuh Penawaran Paket Jumlah Besar?</h3>
+              <p className="text-sm text-blue-100 leading-relaxed">
+                Khusus pengadaan seminar, sekolah, pesantren, instansi, atau cendera mata perusahaan, hubungi admin kami untuk penawaran harga grosir terbaik.
+              </p>
+              <a
+                href={buildWaMeUrl(
+                  profile.whatsappAdmin,
+                  `Assalamu'alaikum Admin ${profile.businessName}, saya ingin konsultasi pesanan percetakan dan cendera mata.`
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-2 inline-flex min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-[#D91B24] px-5 py-3 text-sm font-bold text-white hover:bg-[#B5151D] transition-colors"
+              >
+                <span>Hubungi WhatsApp Sekarang</span>
+                <ExternalLink className="h-4 w-4" />
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* BAGIAN BAWAH (FOOTER) */}
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-7">
+        <div className={`mx-auto ${containerClass} px-3.5 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4`}>
+          <button
+            type="button"
+            onClick={onNavigateAdmin}
+            title="Ketuk logo untuk membuka Halaman Masuk Admin"
+            className="flex items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400 hover:text-[#1E2D7D] dark:hover:text-white transition-colors cursor-pointer"
+          >
+            <BrandLogo logoDataUrl={profile.logoDataUrl} size="sm" />
+            <span>© {new Date().getFullYear()} {profile.businessName} · {profile.tagline}</span>
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={cycleTheme}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              {theme === 'dark' ? (
+                <Moon className="h-3.5 w-3.5" />
+              ) : theme === 'light' ? (
+                <Sun className="h-3.5 w-3.5" />
+              ) : (
+                <Monitor className="h-3.5 w-3.5" />
+              )}
+              <span>{theme === 'dark' ? 'Gelap' : theme === 'light' ? 'Terang' : 'Otomatis'}</span>
+            </button>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+};
