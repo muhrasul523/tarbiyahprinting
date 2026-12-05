@@ -9,6 +9,7 @@ import {
   Plus,
   Search,
   Send,
+  ShieldCheck,
   Trash2,
   Upload,
   UserPlus,
@@ -101,6 +102,8 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
   const [sending, setSending] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0, success: 0, failed: 0 });
   const abortRef = useRef(false);
+  const [checkingWa, setCheckingWa] = useState(false);
+  const [waVerifiedMap, setWaVerifiedMap] = useState<Record<string, boolean>>({});
 
   const [showLeadModal, setShowLeadModal] = useState(false);
   const [leadTab, setLeadTab] = useState<'single' | 'bulk'>('single');
@@ -257,6 +260,54 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
         }),
       onSuccess: () => onRefresh(),
     });
+  };
+
+  const handleValidateWaNumbers = async () => {
+    const sourceList = selectedTargets.length > 0 ? selectedTargets : paginatedTargets;
+    const phonesToCheck = sourceList.map((t) => t.waNumber).slice(0, 50);
+    if (phonesToCheck.length === 0) {
+      onNotify('Belum ada nomor WhatsApp untuk diperiksa.', 'error');
+      return;
+    }
+    setCheckingWa(true);
+    try {
+      const res = await api.wapiValidateNumbers(session, phonesToCheck);
+      const nextMap: Record<string, boolean> = { ...waVerifiedMap };
+      let activeCount = 0;
+      let inactiveCount = 0;
+      const inactiveSet = new Set<string>();
+      for (const item of res.results || []) {
+        const key = normalizeWa(item.phone);
+        if (!key) continue;
+        nextMap[key] = Boolean(item.valid);
+        if (item.valid) {
+          activeCount++;
+        } else {
+          inactiveCount++;
+          inactiveSet.add(key);
+        }
+      }
+      setWaVerifiedMap(nextMap);
+      if (inactiveSet.size > 0) {
+        setSelectedWaSet((prev) => {
+          const next = new Set(prev);
+          inactiveSet.forEach((wa) => next.delete(wa));
+          return next;
+        });
+      }
+      onNotify(
+        `Pemeriksaan selesai: ${activeCount} nomor WhatsApp aktif, ${inactiveCount} tidak terdaftar${
+          inactiveCount > 0 ? ' (otomatis dilepas dari pilihan).' : '.'
+        }`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Pemeriksaan nomor WhatsApp aktif belum dapat dijalankan.',
+        'error'
+      );
+    } finally {
+      setCheckingWa(false);
+    }
   };
 
   const handleStartBroadcast = async () => {
@@ -518,7 +569,7 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
             )}
           </div>
 
-          <div className="flex items-center justify-between text-xs border-b border-slate-100 dark:border-slate-800 pb-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs border-b border-slate-100 dark:border-slate-800 pb-2.5">
             <label className="inline-flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
@@ -528,9 +579,29 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
               />
               <span>Pilih semua ({filteredTargets.length})</span>
             </label>
-            <span className="font-semibold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
-              {selectedTargets.length} kontak dipilih
-            </span>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={checkingWa || filteredTargets.length === 0}
+                onClick={() => void handleValidateWaNumbers()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-50 cursor-pointer"
+              >
+                {checkingWa ? (
+                  <>
+                    <TypingDots className="text-emerald-700 dark:text-emerald-300" />
+                    <TextShimmer>Mengecek WA...</TextShimmer>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>Cek Nomor WA Aktif</span>
+                  </>
+                )}
+              </button>
+              <span className="font-semibold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                {selectedTargets.length} kontak dipilih
+              </span>
+            </div>
           </div>
 
           {paginatedTargets.length === 0 ? (
@@ -542,6 +613,7 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
               {paginatedTargets.map((target, idx) => {
                 const checked = selectedWaSet.has(target.waNumber);
                 const msg = renderMessageFor(target, idx);
+                const waStatus = waVerifiedMap[target.waNumber];
                 return (
                   <div key={target.key} className="py-3 flex items-center justify-between gap-3">
                     <label className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer">
@@ -563,6 +635,17 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                           >
                             Disiar {target.broadcastCount}×
                           </span>
+                          {waStatus !== undefined && (
+                            <span
+                              className={`rounded-lg px-2 py-0.5 text-[10px] font-bold ${
+                                waStatus
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
+                              }`}
+                            >
+                              {waStatus ? 'WA Aktif' : 'Tidak Terdaftar'}
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
                           {formatWaDisplay(target.waNumber)} · {target.subtitle}

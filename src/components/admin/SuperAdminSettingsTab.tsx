@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  Eye,
+  EyeOff,
   FolderOpen,
   Globe,
   Image as ImageIcon,
@@ -26,6 +28,7 @@ import {
 } from '../../utils/branding';
 import type { RunInBackgroundFn } from '../../hooks/useBackgroundTasks';
 import { TextShimmer, TypingDots } from '../common/LoadingEffects';
+import { WapiSenderControlPanel } from './WapiSenderControlPanel';
 
 interface SuperAdminSettingsTabProps {
   settings: AppSettings;
@@ -52,6 +55,7 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
   const [uploadingAsset, setUploadingAsset] = useState<'logo' | 'stamp' | null>(null);
   const [waPreviewUrl, setWaPreviewUrl] = useState<string>('');
   const [exportingAssets, setExportingAssets] = useState<'og' | 'icons' | null>(null);
+  const [showApiKey, setShowApiKey] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -618,40 +622,101 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-          <div>
-            <label className="block text-xs font-bold mb-1">Provider WA Gateway</label>
-            <select
-              value={form.waGatewayProvider || 'none'}
-              onChange={(e) => setForm({ ...form, waGatewayProvider: e.target.value })}
-              className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 text-sm"
-            >
-              <option value="none">Tidak Aktif (Manual wa.me)</option>
-              <option value="fonnte">Fonnte</option>
-              <option value="wablas">Wablas</option>
-              <option value="custom">Custom Webhook JSON</option>
-            </select>
+        <div className="space-y-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-bold mb-1">Provider WA Gateway</label>
+              <select
+                value={form.waGatewayProvider || 'none'}
+                onChange={(e) => {
+                  const nextProvider = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    waGatewayProvider: nextProvider,
+                    waGatewayUrl:
+                      nextProvider === 'wapisender' && (!prev.waGatewayUrl || !/wapisender/i.test(prev.waGatewayUrl))
+                        ? 'https://wapisender.id/api'
+                        : prev.waGatewayUrl,
+                  }));
+                }}
+                className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 text-sm"
+              >
+                <option value="wapisender">WapiSender (wapisender.id — Direkomendasikan)</option>
+                <option value="none">Tidak Aktif (Manual wa.me)</option>
+                <option value="fonnte">Fonnte</option>
+                <option value="wablas">Wablas</option>
+                <option value="custom">Custom Webhook JSON</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold mb-1">
+                {form.waGatewayProvider === 'wapisender' ? 'Base API URL WapiSender' : 'Endpoint URL Gateway'}
+              </label>
+              <input
+                type="url"
+                value={form.waGatewayUrl || ''}
+                onChange={(e) => setForm({ ...form, waGatewayUrl: e.target.value })}
+                placeholder={
+                  form.waGatewayProvider === 'wapisender'
+                    ? 'https://wapisender.id/api'
+                    : 'https://api.fonnte.com/send'
+                }
+                className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 font-mono text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold mb-1">
+                {form.waGatewayProvider === 'wapisender' ? 'API Key WapiSender' : 'API Token Gateway'}
+              </label>
+              <div className="relative">
+                <input
+                  type={showApiKey ? 'text' : 'password'}
+                  value={form.waGatewayToken || ''}
+                  onChange={(e) => setForm({ ...form, waGatewayToken: e.target.value })}
+                  placeholder={
+                    form.waGatewayProvider === 'wapisender' ? 'Masukkan API Key akun' : 'Masukkan token API gateway'
+                  }
+                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 pl-3 pr-10 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowApiKey((v) => !v)}
+                  aria-label={showApiKey ? 'Sembunyikan API Key' : 'Tampilkan API Key'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {showApiKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            {form.waGatewayProvider === 'wapisender' && (
+              <div>
+                <label className="block text-xs font-bold mb-1">Device Key WapiSender</label>
+                <input
+                  type="text"
+                  value={form.waDeviceKey || ''}
+                  onChange={(e) => setForm({ ...form, waDeviceKey: e.target.value })}
+                  placeholder="Contoh: WAPI-XXXXXX"
+                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 font-mono text-xs"
+                />
+              </div>
+            )}
           </div>
-          <div>
-            <label className="block text-xs font-bold mb-1">Endpoint URL Gateway</label>
-            <input
-              type="url"
-              value={form.waGatewayUrl || ''}
-              onChange={(e) => setForm({ ...form, waGatewayUrl: e.target.value })}
-              placeholder="https://api.fonnte.com/send"
-              className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 font-mono text-xs"
+
+          {form.waGatewayProvider === 'wapisender' && (
+            <WapiSenderControlPanel
+              session={session}
+              gasUrl={gasUrlInput.trim()}
+              waGatewayUrl={form.waGatewayUrl || 'https://wapisender.id/api'}
+              waGatewayToken={form.waGatewayToken || ''}
+              waDeviceKey={form.waDeviceKey || ''}
+              waWebhookAutoReply={Boolean(form.waWebhookAutoReply)}
+              onChangeWebhookAutoReply={(val) => setForm((prev) => ({ ...prev, waWebhookAutoReply: val }))}
+              onNotify={onNotify}
             />
-          </div>
-          <div>
-            <label className="block text-xs font-bold mb-1">API Token Gateway</label>
-            <input
-              type="password"
-              value={form.waGatewayToken || ''}
-              onChange={(e) => setForm({ ...form, waGatewayToken: e.target.value })}
-              placeholder="Masukkan token API gateway"
-              className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 font-mono text-xs"
-            />
-          </div>
+          )}
         </div>
 
         <div className="pt-2 border-t border-slate-100 dark:border-slate-800">

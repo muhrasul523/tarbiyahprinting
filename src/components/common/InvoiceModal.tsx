@@ -164,14 +164,28 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     setSendingWa(true);
     try {
       const message = buildInvoiceMessage();
+      let invoiceDataUrl: string | undefined;
+      try {
+        invoiceDataUrl = await renderInvoiceToDataUrl(current, settings);
+      } catch {
+        invoiceDataUrl = undefined;
+      }
+
       const res = await api.sendWhatsApp(session, {
         targetWa: current.customerWa,
         message,
         mediaUrl: effectiveDriveUrl || undefined,
+        mediaBase64: invoiceDataUrl,
+        mediaFilename: `${current.invoiceNumber}_${current.paymentStatus}.png`,
+        mediaMimetype: 'image/png',
         invoiceId: current.id,
       });
       if (res.ok) {
-        onNotify('Nota berhasil dikirim langsung kepada pelanggan.');
+        onNotify(
+          invoiceDataUrl
+            ? 'Gambar nota dan rincian berhasil dikirim langsung ke WhatsApp pelanggan.'
+            : 'Nota berhasil dikirim langsung kepada pelanggan.'
+        );
         onRefresh();
       } else {
         onNotify(

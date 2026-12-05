@@ -153,9 +153,47 @@ export interface AppSettings extends PublicProfile {
   bankAccounts: BankAccount[];
   invoiceFooterNote: string;
   driveFolderId?: string;
-  waGatewayProvider?: 'none' | 'fonnte' | 'wablas' | 'custom' | string;
+  waGatewayProvider?: 'none' | 'wapisender' | 'fonnte' | 'wablas' | 'custom' | string;
   waGatewayUrl?: string;
   waGatewayToken?: string;
+  waDeviceKey?: string;
+  waWebhookAutoReply?: boolean;
+}
+
+export interface WapiProfileInfo {
+  name?: string;
+  username?: string;
+  email?: string;
+  balance?: string | number;
+}
+
+export interface WapiDeviceInfo {
+  unique_id?: string;
+  name?: string;
+  phone?: string;
+  status?: string;
+  webhook_url?: string;
+  subscription?: {
+    package_name?: string;
+    status?: string;
+    start_date?: string;
+    end_date?: string;
+    is_expired?: boolean;
+  };
+}
+
+export interface WapiDeviceStatusResponse {
+  ok: boolean;
+  profile: WapiProfileInfo | null;
+  profileError?: string;
+  device: WapiDeviceInfo | null;
+  deviceError?: string;
+}
+
+export interface WapiValidationItem {
+  phone: string;
+  valid: boolean;
+  jid?: string;
 }
 
 export interface AdminUser {

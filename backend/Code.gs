@@ -33,6 +33,7 @@ var TP_CONFIG = {
     LEADS: 'Leads',
     BROADCAST_LOGS: 'BroadcastLogs',
     ACTIVITY_HISTORY: 'ActivityHistory',
+    WA_INBOX: 'WaInbox',
     SETTINGS: 'Settings',
     NOTIFICATIONS: 'Notifications'
   }
@@ -85,6 +86,10 @@ var TP_HEADERS = {
     'action', 'entity_type', 'entity_id', 'entity_label',
     'summary', 'changes_detail', 'before_snapshot', 'after_snapshot'
   ],
+  WaInbox: [
+    'id', 'received_at', 'event_id', 'device_id', 'phone',
+    'push_name', 'message', 'mimetype', 'auto_replied', 'reply_summary'
+  ],
   Settings: [
     'key', 'value', 'updated_at'
   ],
@@ -94,7 +99,7 @@ var TP_HEADERS = {
 };
 
 var TEXT_COLUMNS = [
-  'customer_wa', 'wa_number', 'actor_wa', 'order_code', 'invoice_number',
+  'customer_wa', 'wa_number', 'actor_wa', 'phone', 'device_id', 'order_code', 'invoice_number',
   'code', 'token', 'id', 'order_id', 'admin_id', 'ref_id', 'entity_id',
   'password_hash', 'password_salt'
 ];
@@ -189,9 +194,11 @@ function seedInitialData_(ss) {
         { id: 'bank-bsi', bankName: 'BSI (Bank Syariah Indonesia)', accountNumber: '7189234561', accountHolder: 'Tarbiyah Printing' },
         { id: 'bank-bca', bankName: 'Bank BCA', accountNumber: '7890456123', accountHolder: 'Tarbiyah Printing Makassar' }
       ]),
-      wa_gateway_provider: 'none',
-      wa_gateway_url: '',
+      wa_gateway_provider: 'wapisender',
+      wa_gateway_url: 'https://wapisender.id/api',
       wa_gateway_token: '',
+      wa_device_key: '',
+      wa_webhook_auto_reply: 'false',
       invoice_footer_note: 'Terima kasih telah mempercayakan kebutuhan cetak & souvenir Anda kepada Tarbiyah Printing. Mohon simpan nota ini sebagai bukti transaksi resmi.'
     };
     var keys = Object.keys(defaultSettings);
@@ -427,6 +434,11 @@ function doPost(e) {
     var token = String(payload.token || '');
     var data = payload.data || {};
 
+    // Deteksi Webhook Masuk dari WapiSender (POST JSON dengan event & device_id)
+    if (!action && payload && payload.event && (payload.device_id || payload.device_key)) {
+      return jsonResponse_(handleWapiSenderWebhook_(payload));
+    }
+
     // Endpoint Publik (tanpa login)
     if (action === 'ping') {
       return jsonResponse_({ ok: true, timestamp: nowIso_() });
@@ -494,6 +506,8 @@ function doPost(e) {
         return jsonResponse_(handleSendBroadcastBatch_(data, session));
       case 'recordManualBroadcast':
         return jsonResponse_(handleRecordManualBroadcast_(data, session));
+      case 'wapiValidateNumbers':
+        return jsonResponse_(handleWapiValidateNumbers_(data));
       case 'markNotificationsRead':
         return jsonResponse_(handleMarkNotificationsRead_(data));
 
@@ -512,6 +526,21 @@ function doPost(e) {
       case 'saveSettings':
         requireAuth_(token, 'SUPER_ADMIN');
         return jsonResponse_(handleSaveSettings_(data, session));
+      case 'wapiDeviceStatus':
+        requireAuth_(token, 'SUPER_ADMIN');
+        return jsonResponse_(handleWapiDeviceStatus_(data));
+      case 'wapiConnectQr':
+        requireAuth_(token, 'SUPER_ADMIN');
+        return jsonResponse_(handleWapiConnectQr_(data));
+      case 'wapiPairCode':
+        requireAuth_(token, 'SUPER_ADMIN');
+        return jsonResponse_(handleWapiPairCode_(data));
+      case 'wapiDisconnect':
+        requireAuth_(token, 'SUPER_ADMIN');
+        return jsonResponse_(handleWapiDisconnect_(data, session));
+      case 'wapiSendTest':
+        requireAuth_(token, 'SUPER_ADMIN');
+        return jsonResponse_(handleWapiSendTest_(data, session));
       case 'uploadDriveAsset':
         requireAuth_(token, 'SUPER_ADMIN');
         return jsonResponse_(handleUploadDriveAsset_(data));
@@ -980,9 +1009,11 @@ function handleGetAdminBootstrap_(session) {
   var admins = [];
   if (isSuper) {
     settingsOut.driveFolderId = settingsMap.drive_folder_id || '';
-    settingsOut.waGatewayProvider = settingsMap.wa_gateway_provider || 'none';
-    settingsOut.waGatewayUrl = settingsMap.wa_gateway_url || '';
+    settingsOut.waGatewayProvider = settingsMap.wa_gateway_provider || 'wapisender';
+    settingsOut.waGatewayUrl = settingsMap.wa_gateway_url || 'https://wapisender.id/api';
     settingsOut.waGatewayToken = settingsMap.wa_gateway_token || '';
+    settingsOut.waDeviceKey = settingsMap.wa_device_key || '';
+    settingsOut.waWebhookAutoReply = isTruthy_(settingsMap.wa_webhook_auto_reply);
     admins = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS)).map(formatAdminOut_);
   } else if (isOwner) {
     admins = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS))
@@ -2234,13 +2265,20 @@ function handleSendWhatsApp_(data, session) {
   var waCheck = validateIndonesianMobile_(data.targetWa || '');
   var message = String(data.message || '').trim();
   var mediaUrl = String(data.mediaUrl || '').trim();
+  var mediaBase64 = String(data.mediaBase64 || '').trim();
+  var mediaFilename = String(data.mediaFilename || '').trim();
+  var mediaMimetype = String(data.mediaMimetype || '').trim();
   var emailTo = String(data.emailTo || '').trim();
 
   if (!waCheck.valid || !message) {
     throw new Error(!waCheck.valid ? waCheck.error : 'Isi pesan wajib diisi.');
   }
   var target = waCheck.normalized;
-  var sendResult = dispatchWhatsAppViaGateway_(settingsMap, target, message, mediaUrl);
+  var sendResult = dispatchWhatsAppViaGateway_(settingsMap, target, message, mediaUrl, {
+    base64: mediaBase64,
+    filename: mediaFilename,
+    mimetype: mediaMimetype
+  });
 
   if (emailTo && emailTo.indexOf('@') !== -1) {
     try {
@@ -2352,7 +2390,10 @@ function sendNewOrderWhatsAppNotifications_(settingsMap, orderRow, items) {
   var provider = String(settingsMap.wa_gateway_provider || 'none').toLowerCase();
   var url = String(settingsMap.wa_gateway_url || '').trim();
   var token = String(settingsMap.wa_gateway_token || '').trim();
-  if (provider === 'none' || !url || !token) {
+  var deviceKey = String(settingsMap.wa_device_key || '').trim();
+  var isWapiReady = provider === 'wapisender' && Boolean(token && deviceKey);
+  var isOtherReady = provider !== 'none' && provider !== 'wapisender' && Boolean(url && token);
+  if (!isWapiReady && !isOtherReady) {
     return { gatewayConfigured: false, customerSent: false, adminSent: false };
   }
 
@@ -2392,20 +2433,153 @@ function sendNewOrderWhatsAppNotifications_(settingsMap, orderRow, items) {
   return { gatewayConfigured: true, customerSent: Boolean(custRes.ok), adminSent: adminSent };
 }
 
-function dispatchWhatsAppViaGateway_(settingsMap, targetWa, message, mediaUrl) {
+function validateGatewayBaseUrl_(rawUrl) {
+  var cleaned = String(rawUrl || '').trim();
+  if (!cleaned) return '';
+  if (!/^https:\/\/[a-zA-Z0-9.-]+(:\d+)?(\/[^\s]*)?$/.test(cleaned)) {
+    throw new Error('URL Gateway wajib menggunakan protokol HTTPS yang valid.');
+  }
+  var hostMatch = cleaned.match(/^https:\/\/([^\/:]+)/i);
+  var host = hostMatch ? hostMatch[1].toLowerCase() : '';
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.indexOf('127.') === 0 ||
+    host.indexOf('10.') === 0 ||
+    host.indexOf('192.168.') === 0 ||
+    host.indexOf('169.254.') === 0 ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    host.indexOf('[') === 0
+  ) {
+    throw new Error('Host URL Gateway tidak diizinkan.');
+  }
+  return cleaned.replace(/\/+$/, '');
+}
+
+function normalizeWapiBaseUrl_(rawUrl) {
+  var cleaned = String(rawUrl || '').trim();
+  if (!cleaned) return 'https://wapisender.id/api';
+  cleaned = validateGatewayBaseUrl_(cleaned);
+  cleaned = cleaned.replace(/\/message\/(send|media)$/i, '');
+  if (!/\/api$/i.test(cleaned)) {
+    cleaned = cleaned + '/api';
+  }
+  return cleaned;
+}
+
+function resolveWapiConfig_(settingsMap, overrides) {
+  var ov = overrides || {};
+  var baseUrl = normalizeWapiBaseUrl_(ov.waGatewayUrl || settingsMap.wa_gateway_url || 'https://wapisender.id/api');
+  var apiKey = String(ov.waGatewayToken !== undefined ? ov.waGatewayToken : (settingsMap.wa_gateway_token || '')).trim();
+  var deviceKey = String(ov.waDeviceKey !== undefined ? ov.waDeviceKey : (settingsMap.wa_device_key || '')).trim();
+  return { baseUrl: baseUrl, apiKey: apiKey, deviceKey: deviceKey };
+}
+
+function callWapiApi_(baseUrl, path, bodyObj) {
+  var endpoint = normalizeWapiBaseUrl_(baseUrl) + path;
+  var resp = UrlFetchApp.fetch(endpoint, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify(bodyObj || {}),
+    muteHttpExceptions: true
+  });
+  var code = resp.getResponseCode();
+  var rawText = resp.getContentText() || '{}';
+  var parsed = safeJsonParse_(rawText, null);
+  var isLogicalOk = code >= 200 && code < 300 && (parsed ? parsed.status !== false : true);
+  return {
+    ok: isLogicalOk,
+    statusCode: code,
+    parsed: parsed,
+    rawText: rawText.slice(0, 400),
+    message: (parsed && parsed.message) ? String(parsed.message) : (isLogicalOk ? 'Berhasil' : ('WapiSender HTTP ' + code))
+  };
+}
+
+function dispatchWhatsAppViaGateway_(settingsMap, targetWa, message, mediaUrl, mediaOpts) {
   var provider = String(settingsMap.wa_gateway_provider || 'none').toLowerCase();
   var url = String(settingsMap.wa_gateway_url || '').trim();
   var token = String(settingsMap.wa_gateway_token || '').trim();
+  var deviceKey = String(settingsMap.wa_device_key || '').trim();
+  var mOpts = mediaOpts || {};
 
-  if (provider === 'none' || !url || !token) {
+  if (provider === 'none') {
     return {
       ok: false,
       gatewayNotConfigured: true,
-      error: 'Pengiriman otomatis WhatsApp belum dikonfigurasi. Gunakan tombol WhatsApp manual.'
+      error: 'Pengiriman otomatis WhatsApp belum diaktifkan. Aktifkan WapiSender di menu Pengaturan.'
     };
   }
 
   try {
+    if (provider === 'wapisender') {
+      if (!token || !deviceKey) {
+        return {
+          ok: false,
+          gatewayNotConfigured: true,
+          error: 'API Key atau Device Key WapiSender belum diisi di menu Pengaturan.'
+        };
+      }
+      var baseUrl = normalizeWapiBaseUrl_(url || 'https://wapisender.id/api');
+      var hasBase64 = Boolean(mOpts.base64 && String(mOpts.base64).trim());
+      var hasMediaUrl = Boolean(mediaUrl && String(mediaUrl).trim());
+      var wapiRes;
+
+      if (hasBase64) {
+        var rawB64 = String(mOpts.base64).trim();
+        var cleanB64 = rawB64.indexOf(',') !== -1 ? rawB64.split(',')[1] : rawB64;
+        var detectedMime = String(mOpts.mimetype || '');
+        if (!detectedMime && rawB64.indexOf('data:') === 0) {
+          var mm = rawB64.match(/^data:([^;]+);base64,/);
+          if (mm) detectedMime = mm[1];
+        }
+        wapiRes = callWapiApi_(baseUrl, '/message/media', {
+          api_key: token,
+          device_key: deviceKey,
+          to: targetWa,
+          caption: message,
+          filename: String(mOpts.filename || 'nota-tarbiyah-printing.png'),
+          mimetype: detectedMime || 'image/png',
+          media_data: cleanB64
+        });
+      } else if (hasMediaUrl) {
+        wapiRes = callWapiApi_(baseUrl, '/message/media', {
+          api_key: token,
+          device_key: deviceKey,
+          to: targetWa,
+          caption: message,
+          file_url: mediaUrl
+        });
+      } else {
+        wapiRes = callWapiApi_(baseUrl, '/message/send', {
+          api_key: token,
+          device_key: deviceKey,
+          to: targetWa,
+          message: message,
+          is_priority: true
+        });
+      }
+
+      var wData = (wapiRes.parsed && wapiRes.parsed.data) ? wapiRes.parsed.data : {};
+      return {
+        ok: wapiRes.ok,
+        statusCode: wapiRes.statusCode,
+        messageId: wData.message_id || '',
+        waStatus: wData.wa_status || '',
+        info: wapiRes.message,
+        error: wapiRes.ok ? '' : wapiRes.message
+      };
+    }
+
+    if (!url || !token) {
+      return {
+        ok: false,
+        gatewayNotConfigured: true,
+        error: 'URL Gateway atau API Token belum dikonfigurasi. Gunakan tombol WhatsApp manual.'
+      };
+    }
+
+    var safeUrl = validateGatewayBaseUrl_(url);
     var options;
     if (provider === 'fonnte') {
       var formPayload = { target: targetWa, message: message };
@@ -2434,7 +2608,7 @@ function dispatchWhatsAppViaGateway_(settingsMap, targetWa, message, mediaUrl) {
       };
     }
 
-    var resp = UrlFetchApp.fetch(url, options);
+    var resp = UrlFetchApp.fetch(safeUrl, options);
     var code = resp.getResponseCode();
     var text = resp.getContentText();
     return {
@@ -2446,6 +2620,264 @@ function dispatchWhatsAppViaGateway_(settingsMap, targetWa, message, mediaUrl) {
   } catch (err) {
     return { ok: false, error: 'Gagal menghubungi layanan WA: ' + err.message };
   }
+}
+
+/* ========================================================================== *
+ * 7B. WAPISENDER DEVICE MANAGEMENT, VALIDATION & WEBHOOK HANDLER
+ * ========================================================================== */
+
+function handleWapiDeviceStatus_(data) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+  var cfg = resolveWapiConfig_(settingsMap, data);
+  if (!cfg.apiKey) throw new Error('API Key WapiSender wajib diisi terlebih dahulu.');
+
+  var profileRes = callWapiApi_(cfg.baseUrl, '/me', { api_key: cfg.apiKey });
+  var deviceRes = cfg.deviceKey
+    ? callWapiApi_(cfg.baseUrl, '/device/info', { api_key: cfg.apiKey, device_key: cfg.deviceKey })
+    : { ok: false, message: 'Device Key belum diisi.', parsed: null };
+
+  return {
+    ok: profileRes.ok || deviceRes.ok,
+    profile: (profileRes.ok && profileRes.parsed && profileRes.parsed.data) ? profileRes.parsed.data : null,
+    profileError: profileRes.ok ? '' : profileRes.message,
+    device: (deviceRes.ok && deviceRes.parsed && deviceRes.parsed.data) ? deviceRes.parsed.data : null,
+    deviceError: deviceRes.ok ? '' : deviceRes.message
+  };
+}
+
+function handleWapiConnectQr_(data) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+  var cfg = resolveWapiConfig_(settingsMap, data);
+  if (!cfg.apiKey || !cfg.deviceKey) {
+    throw new Error('Isi API Key dan Device Key WapiSender terlebih dahulu.');
+  }
+  var res = callWapiApi_(cfg.baseUrl, '/device/connect', {
+    api_key: cfg.apiKey,
+    device_key: cfg.deviceKey
+  });
+  if (!res.ok) throw new Error(res.message || 'Gagal meminta QR Code WapiSender.');
+  var d = (res.parsed && res.parsed.data) ? res.parsed.data : {};
+  return {
+    ok: true,
+    code: String(d.code || d.qr || ''),
+    duration: Number(d.duration || 20000),
+    message: res.message
+  };
+}
+
+function handleWapiPairCode_(data) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+  var cfg = resolveWapiConfig_(settingsMap, data);
+  if (!cfg.apiKey || !cfg.deviceKey) {
+    throw new Error('Isi API Key dan Device Key WapiSender terlebih dahulu.');
+  }
+  var phoneCheck = validateIndonesianMobile_(data.phone || '');
+  if (!phoneCheck.valid) throw new Error(phoneCheck.error);
+
+  var res = callWapiApi_(cfg.baseUrl, '/device/pair', {
+    api_key: cfg.apiKey,
+    device_key: cfg.deviceKey,
+    phone: phoneCheck.normalized
+  });
+  if (!res.ok) throw new Error(res.message || 'Gagal meminta Pairing Code WapiSender.');
+  var d = (res.parsed && res.parsed.data) ? res.parsed.data : {};
+  return {
+    ok: true,
+    code: String(d.code || ''),
+    phone: phoneCheck.normalized,
+    message: res.message
+  };
+}
+
+function handleWapiDisconnect_(data, session) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+  var cfg = resolveWapiConfig_(settingsMap, data);
+  if (!cfg.apiKey || !cfg.deviceKey) {
+    throw new Error('Isi API Key dan Device Key WapiSender terlebih dahulu.');
+  }
+  var res = callWapiApi_(cfg.baseUrl, '/device/disconnect', {
+    api_key: cfg.apiKey,
+    device_key: cfg.deviceKey
+  });
+  if (!res.ok) throw new Error(res.message || 'Gagal memutuskan perangkat WapiSender.');
+  logActivity_(
+    ss,
+    session,
+    'SETTINGS',
+    'SETTINGS',
+    cfg.deviceKey,
+    'Perangkat WhatsApp WapiSender',
+    'Memutuskan koneksi perangkat WhatsApp (' + cfg.deviceKey + ').',
+    'Status perangkat diubah menjadi disconnected.',
+    null,
+    null
+  );
+  return { ok: true, message: res.message || 'Perangkat berhasil diputuskan.' };
+}
+
+function handleWapiValidateNumbers_(data) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+  var cfg = resolveWapiConfig_(settingsMap, data);
+  if (!cfg.apiKey || !cfg.deviceKey) {
+    throw new Error('Konfigurasi API Key & Device Key WapiSender belum lengkap.');
+  }
+  var rawList = Array.isArray(data.phones) ? data.phones : (data.phone ? [data.phone] : []);
+  var cleaned = [];
+  var seen = {};
+  for (var i = 0; i < rawList.length && cleaned.length < 50; i++) {
+    var check = validateIndonesianMobile_(rawList[i]);
+    if (check.valid && !seen[check.normalized]) {
+      seen[check.normalized] = true;
+      cleaned.push(check.normalized);
+    }
+  }
+  if (cleaned.length === 0) {
+    throw new Error('Masukkan minimal satu nomor WhatsApp Indonesia yang valid (628...).');
+  }
+
+  var payload = {
+    api_key: cfg.apiKey,
+    device_key: cfg.deviceKey
+  };
+  if (cleaned.length === 1) {
+    payload.phone = cleaned[0];
+  } else {
+    payload.phones = cleaned;
+  }
+
+  var res = callWapiApi_(cfg.baseUrl, '/device/validate', payload);
+  if (!res.ok) throw new Error(res.message || 'Gagal memvalidasi nomor WhatsApp.');
+  var d = (res.parsed && res.parsed.data) ? res.parsed.data : [];
+  var list = Array.isArray(d) ? d : [d];
+  return {
+    ok: true,
+    results: list.map(function (item) {
+      return {
+        phone: normalizeWa_(item.phone || cleaned[0]),
+        valid: Boolean(item.valid),
+        jid: String(item.jid || '')
+      };
+    }),
+    message: res.message
+  };
+}
+
+function handleWapiSendTest_(data, session) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+  var phoneCheck = validateIndonesianMobile_(data.targetWa || data.phone || '');
+  if (!phoneCheck.valid) throw new Error(phoneCheck.error);
+  var msg = String(data.message || '').trim() ||
+    ('Halo! Ini adalah pesan uji koneksi WapiSender dari *' + (settingsMap.business_name || 'Tarbiyah Printing') + '*. Koneksi WhatsApp otomatis aktif.');
+
+  var mergedSettings = {};
+  var k = Object.keys(settingsMap);
+  for (var i = 0; i < k.length; i++) mergedSettings[k[i]] = settingsMap[k[i]];
+  mergedSettings.wa_gateway_provider = 'wapisender';
+  if (data.waGatewayUrl) mergedSettings.wa_gateway_url = String(data.waGatewayUrl).trim();
+  if (data.waGatewayToken) mergedSettings.wa_gateway_token = String(data.waGatewayToken).trim();
+  if (data.waDeviceKey) mergedSettings.wa_device_key = String(data.waDeviceKey).trim();
+
+  var res = dispatchWhatsAppViaGateway_(mergedSettings, phoneCheck.normalized, msg, '');
+  if (!res.ok) throw new Error(res.error || 'Gagal mengirim pesan uji.');
+  logActivity_(
+    ss,
+    session,
+    'SETTINGS',
+    'SETTINGS',
+    phoneCheck.normalized,
+    'Uji Kirim WapiSender',
+    'Berhasil mengirim pesan uji WhatsApp ke ' + phoneCheck.normalized,
+    'Message ID: ' + (res.messageId || '-'),
+    null,
+    null
+  );
+  return res;
+}
+
+function handleWapiSenderWebhook_(payload) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+  var configuredDevice = String(settingsMap.wa_device_key || '').trim();
+  var incomingDevice = String(payload.device_id || payload.device_key || '').trim();
+
+  // Tolak webhook jika device_key belum dikonfigurasi atau tidak cocok dengan perangkat terdaftar
+  if (!configuredDevice || !incomingDevice || configuredDevice !== incomingDevice) {
+    return { ok: false, error: 'Device ID webhook tidak cocok atau belum dikonfigurasi.' };
+  }
+
+  // Abaikan pesan grup untuk mencegah balasan berulang di grup
+  if (payload.is_group === true || String(payload.chat_jid || '').indexOf('@g.us') !== -1) {
+    return { ok: true, ignored: true };
+  }
+
+  var phone = normalizeWa_(payload.phone || '');
+  var text = String(payload.message || '').trim();
+  var pushName = String(payload.push_name || '').trim();
+  var eventId = String(payload.event_id || '').trim();
+  var mimetype = String(payload.mimetype || '').trim();
+  var autoReplied = false;
+  var replySummary = '';
+
+  // Auto-reply opsional jika pelanggan mengetik "CEK <kode/wa>"
+  if (isTruthy_(settingsMap.wa_webhook_auto_reply) && phone && /^cek(\s+|$)/i.test(text)) {
+    var queryPart = text.replace(/^cek\s*/i, '').trim() || phone;
+    try {
+      var found = handleLookupPublicOrders_({ query: queryPart });
+      var orders = (found && Array.isArray(found.orders)) ? found.orders : [];
+      var brand = settingsMap.business_name || 'Tarbiyah Printing';
+      var replyMsg = '';
+      if (orders.length > 0) {
+        var topOrders = orders.slice(0, 3);
+        var lines = topOrders.map(function (o) {
+          return '• *' + o.orderCode + '*\n  Tahap: *' + orderStatusLabel_(o.orderStatus) + '*\n  Pembayaran: *' + statusLabel_(o.paymentStatus) + '* (Sisa Rp ' + formatNumberId_(o.remainingAmount) + ')';
+        });
+        replyMsg = [
+          "Assalamu'alaikum *" + (pushName || 'Pelanggan') + '*,',
+          'Berikut status pesanan terbaru Anda di *' + brand + '*:',
+          '',
+          lines.join('\n\n'),
+          '',
+          'Pantau detail lengkap di: https://tarbiyahprinting.web.id/#cek-pesanan'
+        ].join('\n');
+        replySummary = 'Auto-balas status ' + topOrders[0].orderCode;
+      } else {
+        replyMsg = "Assalamu'alaikum, pesanan untuk *" + queryPart + '* belum ditemukan. Pastikan kode pesanan (contoh: TP-...) atau nomor WhatsApp pemesan sudah benar.';
+        replySummary = 'Auto-balas: pesanan tidak ditemukan';
+      }
+      var repRes = dispatchWhatsAppViaGateway_(settingsMap, phone, replyMsg, '');
+      autoReplied = Boolean(repRes.ok);
+    } catch (autoErr) {
+      replySummary = 'Gagal auto-balas: ' + autoErr.message;
+    }
+  }
+
+  withLock_(function () {
+    var inboxSheet = ss.getSheetByName(TP_CONFIG.SHEETS.WA_INBOX);
+    if (!inboxSheet) {
+      inboxSheet = ss.insertSheet(TP_CONFIG.SHEETS.WA_INBOX);
+      inboxSheet.getRange(1, 1, 1, TP_HEADERS.WaInbox.length).setValues([TP_HEADERS.WaInbox]);
+    }
+    appendRowByHeaderMap_(inboxSheet, {
+      id: 'WIN-' + Utilities.getUuid().slice(0, 8).toUpperCase(),
+      received_at: nowIso_(),
+      event_id: eventId,
+      device_id: incomingDevice,
+      phone: phone,
+      push_name: pushName,
+      message: text.slice(0, 1000),
+      mimetype: mimetype,
+      auto_replied: autoReplied ? 'true' : 'false',
+      reply_summary: replySummary
+    });
+  });
+
+  return { ok: true, autoReplied: autoReplied };
 }
 
 /* ========================================================================== *
@@ -2472,6 +2904,8 @@ function handleSaveSettings_(data, session) {
       waGatewayProvider: 'wa_gateway_provider',
       waGatewayUrl: 'wa_gateway_url',
       waGatewayToken: 'wa_gateway_token',
+      waDeviceKey: 'wa_device_key',
+      waWebhookAutoReply: 'wa_webhook_auto_reply',
       invoiceFooterNote: 'invoice_footer_note'
     };
 
@@ -2490,6 +2924,12 @@ function handleSaveSettings_(data, session) {
           var waCheck = validateIndonesianMobile_(val);
           if (!waCheck.valid) throw new Error(waCheck.error);
           val = waCheck.normalized;
+        }
+        if (camel === 'waGatewayUrl' && val.trim()) {
+          val = validateGatewayBaseUrl_(val);
+        }
+        if (camel === 'waWebhookAutoReply') {
+          val = isTruthy_(data[camel]) ? 'true' : 'false';
         }
         if (camel === 'driveFolderId') {
           val = extractDriveFolderId_(val);

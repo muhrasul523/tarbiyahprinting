@@ -18,6 +18,8 @@ import type {
   Product,
   PublicBootstrapData,
   PublicOrderRecord,
+  WapiDeviceStatusResponse,
+  WapiValidationItem,
 } from '../types';
 import {
   extractDriveFolderId,
@@ -820,9 +822,11 @@ function buildInitialLocalDb(): LocalDatabase {
     invoiceFooterNote:
       'Terima kasih telah mempercayakan kebutuhan cetak & souvenir Anda kepada Tarbiyah Printing. Simpan nota ini sebagai bukti transaksi resmi.',
     driveFolderId: '',
-    waGatewayProvider: 'none',
-    waGatewayUrl: '',
+    waGatewayProvider: 'wapisender',
+    waGatewayUrl: 'https://wapisender.id/api',
     waGatewayToken: '',
+    waDeviceKey: '',
+    waWebhookAutoReply: false,
   };
 
   return {
@@ -2272,8 +2276,24 @@ export const api = {
 
   async sendWhatsApp(
     session: AuthSession,
-    payload: { targetWa: string; message: string; mediaUrl?: string; invoiceId?: string; isBroadcast?: boolean }
-  ): Promise<{ ok: boolean; gatewayNotConfigured?: boolean; error?: string; info?: string }> {
+    payload: {
+      targetWa: string;
+      message: string;
+      mediaUrl?: string;
+      mediaBase64?: string;
+      mediaFilename?: string;
+      mediaMimetype?: string;
+      invoiceId?: string;
+      isBroadcast?: boolean;
+    }
+  ): Promise<{
+    ok: boolean;
+    gatewayNotConfigured?: boolean;
+    error?: string;
+    info?: string;
+    messageId?: string;
+    waStatus?: string;
+  }> {
     if (session.mode === 'GAS' && isGasConnected()) {
       const url = getGasUrl();
       const resp = await fetch(url, {
@@ -2281,17 +2301,31 @@ export const api = {
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ action: 'sendWhatsApp', token: session.token, data: payload }),
       });
-      return (await resp.json()) as { ok: boolean; gatewayNotConfigured?: boolean; error?: string; info?: string };
+      return (await resp.json()) as {
+        ok: boolean;
+        gatewayNotConfigured?: boolean;
+        error?: string;
+        info?: string;
+        messageId?: string;
+        waStatus?: string;
+      };
     }
 
     const db = readLocalDb();
-    if (!db.settings.waGatewayProvider || db.settings.waGatewayProvider === 'none' || !db.settings.waGatewayUrl) {
+    const isWapiReady =
+      db.settings.waGatewayProvider === 'wapisender' &&
+      Boolean(db.settings.waGatewayToken && db.settings.waDeviceKey);
+    const isOtherReady =
+      Boolean(db.settings.waGatewayProvider && db.settings.waGatewayProvider !== 'none' && db.settings.waGatewayProvider !== 'wapisender') &&
+      Boolean(db.settings.waGatewayUrl && db.settings.waGatewayToken);
+
+    if (!isWapiReady && !isOtherReady) {
       return {
         ok: false,
         gatewayNotConfigured: true,
         error:
           session.user.role === 'SUPER_ADMIN'
-            ? 'WA Gateway belum aktif. Hubungkan di menu Pengaturan Super Admin atau kirim melalui WhatsApp manual.'
+            ? 'Koneksi WapiSender belum lengkap atau belum terhubung ke GAS Web App. Lengkapi API Key & Device Key di menu Pengaturan.'
             : 'Pengiriman otomatis belum diaktifkan. Gunakan tombol Buka WhatsApp untuk mengirim pesan secara langsung.',
       };
     }
@@ -2303,6 +2337,100 @@ export const api = {
       writeLocalDb(db);
     }
     return { ok: true, info: 'Pesan berhasil dikirim.' };
+  },
+
+  /* ---------- WAPISENDER DEVICE, QR, PAIRING, VALIDASI & TES ---------- */
+
+  async wapiDeviceStatus(
+    session: AuthSession,
+    overrides?: { waGatewayUrl?: string; waGatewayToken?: string; waDeviceKey?: string }
+  ): Promise<WapiDeviceStatusResponse> {
+    if (session.mode !== 'GAS' || !isGasConnected()) {
+      throw new Error('Hubungkan layanan GAS Web App terlebih dahulu agar WapiSender dapat diakses secara aman melalui server.');
+    }
+    return callGas<WapiDeviceStatusResponse>('wapiDeviceStatus', overrides || {}, session.token);
+  },
+
+  async wapiConnectQr(
+    session: AuthSession,
+    overrides?: { waGatewayUrl?: string; waGatewayToken?: string; waDeviceKey?: string }
+  ): Promise<{ ok: boolean; code: string; duration: number; message?: string }> {
+    if (session.mode !== 'GAS' || !isGasConnected()) {
+      throw new Error('Hubungkan layanan GAS Web App terlebih dahulu untuk memuat QR Code WapiSender.');
+    }
+    return callGas<{ ok: boolean; code: string; duration: number; message?: string }>(
+      'wapiConnectQr',
+      overrides || {},
+      session.token
+    );
+  },
+
+  async wapiPairCode(
+    session: AuthSession,
+    phone: string,
+    overrides?: { waGatewayUrl?: string; waGatewayToken?: string; waDeviceKey?: string }
+  ): Promise<{ ok: boolean; code: string; phone: string; message?: string }> {
+    if (session.mode !== 'GAS' || !isGasConnected()) {
+      throw new Error('Hubungkan layanan GAS Web App terlebih dahulu untuk meminta Pairing Code WapiSender.');
+    }
+    const waCheck = validateIndonesianMobile(phone);
+    if (!waCheck.valid) throw new Error(waCheck.error || 'Format nomor WhatsApp perangkat tidak valid.');
+    return callGas<{ ok: boolean; code: string; phone: string; message?: string }>(
+      'wapiPairCode',
+      { ...(overrides || {}), phone: waCheck.normalized },
+      session.token
+    );
+  },
+
+  async wapiDisconnect(
+    session: AuthSession,
+    overrides?: { waGatewayUrl?: string; waGatewayToken?: string; waDeviceKey?: string }
+  ): Promise<{ ok: boolean; message?: string }> {
+    if (session.mode !== 'GAS' || !isGasConnected()) {
+      throw new Error('Hubungkan layanan GAS Web App terlebih dahulu untuk memutuskan perangkat WapiSender.');
+    }
+    return callGas<{ ok: boolean; message?: string }>('wapiDisconnect', overrides || {}, session.token);
+  },
+
+  async wapiValidateNumbers(
+    session: AuthSession,
+    phones: string[],
+    overrides?: { waGatewayUrl?: string; waGatewayToken?: string; waDeviceKey?: string }
+  ): Promise<{ ok: boolean; results: WapiValidationItem[]; message?: string }> {
+    if (session.mode !== 'GAS' || !isGasConnected()) {
+      throw new Error(
+        session.user.role === 'SUPER_ADMIN'
+          ? 'Hubungkan layanan GAS Web App dan lengkapi kredensial WapiSender untuk validasi nomor WA.'
+          : 'Layanan pengecekan nomor WhatsApp aktif belum terhubung.'
+      );
+    }
+    return callGas<{ ok: boolean; results: WapiValidationItem[]; message?: string }>(
+      'wapiValidateNumbers',
+      { ...(overrides || {}), phones },
+      session.token
+    );
+  },
+
+  async wapiSendTest(
+    session: AuthSession,
+    payload: {
+      targetWa: string;
+      message?: string;
+      waGatewayUrl?: string;
+      waGatewayToken?: string;
+      waDeviceKey?: string;
+    }
+  ): Promise<{ ok: boolean; messageId?: string; waStatus?: string; info?: string; error?: string }> {
+    if (session.mode !== 'GAS' || !isGasConnected()) {
+      throw new Error('Hubungkan layanan GAS Web App terlebih dahulu untuk mengirim pesan tes WapiSender.');
+    }
+    const waCheck = validateIndonesianMobile(payload.targetWa);
+    if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp tujuan tidak valid.');
+    return callGas<{ ok: boolean; messageId?: string; waStatus?: string; info?: string; error?: string }>(
+      'wapiSendTest',
+      { ...payload, targetWa: waCheck.normalized },
+      session.token
+    );
   },
 
   async logBroadcastLocal(
@@ -2370,7 +2498,7 @@ export const api = {
     const cleanedFolder =
       payload.driveFolderId !== undefined ? extractDriveFolderId(payload.driveFolderId) : db.settings.driveFolderId;
 
-    const beforeSettings = { ...db.settings, waGatewayToken: '***' };
+    const beforeSettings = { ...db.settings, waGatewayToken: '***', waDeviceKey: '***' };
     db.settings = {
       ...db.settings,
       ...payload,
@@ -2390,7 +2518,7 @@ export const api = {
       'Memperbarui pengaturan usaha, identitas nota, atau koneksi layanan.',
       'Pengaturan diperbarui',
       beforeSettings,
-      { ...db.settings, waGatewayToken: '***' }
+      { ...db.settings, waGatewayToken: '***', waDeviceKey: '***' }
     );
     writeLocalDb(db);
   },
