@@ -10,28 +10,32 @@
     />
 
     <!-- Favicon & PWA Icons -->
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=2" />
+    <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png?v=2" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=2" />
+    <link rel="canonical" href="https://tarbiyahprinting.web.id/" />
     <meta name="theme-color" content="#1E2D7D" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="Tarbiyah" />
+    <meta name="apple-mobile-web-app-title" content="Tarbiyah Printing" />
 
-    <!-- Open Graph / WhatsApp Large Preview (1200x630) -->
+    <!-- Open Graph / WhatsApp Large Preview (1200x630 dengan Logo & Nama Usaha) -->
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="id_ID" />
     <meta property="og:site_name" content="Tarbiyah Printing" />
     <meta property="og:url" content="https://tarbiyahprinting.web.id/" />
     <meta property="og:title" content="Tarbiyah Printing — Percetakan & Souvenir Custom" />
     <meta
       property="og:description"
-      content="Cetak spanduk, buku, brosur, stiker label, mug, tumbler, dan souvenir custom berkualitas di Makassar. Cek patokan harga & pesan langsung dari HP."
+      content="Cetak spanduk, buku, brosur, stiker label, mug, tumbler, dan souvenir custom berkualitas di Makassar. Cek patokan harga, pesan mandiri, dan pantau status pesanan langsung dari HP."
     />
-    <meta property="og:image" content="https://tarbiyahprinting.web.id/og-preview.jpg" />
+    <meta property="og:image" content="https://tarbiyahprinting.web.id/og-preview.jpg?v=2" />
+    <meta property="og:image:secure_url" content="https://tarbiyahprinting.web.id/og-preview.jpg?v=2" />
+    <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Tarbiyah Printing — Percetakan & Souvenir Custom" />
+    <meta property="og:image:alt" content="Logo dan Profil Tarbiyah Printing — Percetakan & Souvenir Custom" />
 
     <!-- Twitter Card Large Image -->
     <meta name="twitter:card" content="summary_large_image" />
@@ -40,7 +44,7 @@
       name="twitter:description"
       content="Cetak spanduk, buku, brosur, stiker label, mug, tumbler, dan souvenir custom berkualitas dengan patokan harga jelas."
     />
-    <meta name="twitter:image" content="https://tarbiyahprinting.web.id/og-preview.jpg" />
+    <meta name="twitter:image" content="https://tarbiyahprinting.web.id/og-preview.jpg?v=2" />
 
     <!-- Google Fonts: Montserrat & JetBrains Mono -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -58,6 +62,8 @@
         "name": "Tarbiyah Printing",
         "description": "Percetakan & Souvenir Custom berkualitas di Makassar.",
         "url": "https://tarbiyahprinting.web.id/",
+        "logo": "https://tarbiyahprinting.web.id/pwa-512x512.png?v=2",
+        "image": "https://tarbiyahprinting.web.id/og-preview.jpg?v=2",
         "address": {
           "@type": "PostalAddress",
           "addressLocality": "Makassar",
@@ -67,7 +73,7 @@
       }
     </script>
 
-    <!-- Inisialisasi Tema Anti-FOUC (Terang / Gelap / Ikuti Sistem) -->
+    <!-- Inisialisasi Tema & Favicon Logo Terbaru Anti-FOUC -->
     <script>
       (function () {
         try {
@@ -81,6 +87,26 @@
           }
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute('content', isDark ? '#0B1120' : '#1E2D7D');
+
+          var rawBrand = localStorage.getItem('tp_brand_cache_v1');
+          if (rawBrand) {
+            var brand = JSON.parse(rawBrand);
+            if (brand && brand.businessName) {
+              document.title = brand.businessName + (brand.tagline ? ' — ' + brand.tagline : '');
+            }
+            if (brand && brand.logoDataUrl) {
+              var icons = document.querySelectorAll('link[rel="icon"], link[rel="shortcut icon"]');
+              for (var i = 0; i < icons.length; i++) {
+                icons[i].parentNode.removeChild(icons[i]);
+              }
+              var fav = document.createElement('link');
+              fav.rel = 'icon';
+              fav.href = brand.logoDataUrl;
+              document.head.appendChild(fav);
+              var apple = document.querySelector('link[rel="apple-touch-icon"]');
+              if (apple) apple.href = brand.logoDataUrl;
+            }
+          }
         } catch (e) {}
       })();
     </script>

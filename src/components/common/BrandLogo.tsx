@@ -1,21 +1,50 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { BRAND_UPDATED_EVENT, getCachedBrand, type BrandSnapshot } from '../../utils/branding';
 
 interface BrandLogoProps {
   logoDataUrl?: string;
+  businessName?: string;
   size?: 'sm' | 'md' | 'lg';
   className?: string;
 }
 
-export const BrandLogo: React.FC<BrandLogoProps> = ({ logoDataUrl, size = 'md', className = '' }) => {
+export const BrandLogo: React.FC<BrandLogoProps> = ({
+  logoDataUrl,
+  businessName,
+  size = 'md',
+  className = '',
+}) => {
+  const [cachedLogo, setCachedLogo] = useState<string>(() => getCachedBrand().logoDataUrl);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    const onBrandUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent<BrandSnapshot>).detail;
+      if (detail && detail.logoDataUrl !== undefined) {
+        setCachedLogo(detail.logoDataUrl);
+        setImgFailed(false);
+      }
+    };
+    window.addEventListener(BRAND_UPDATED_EVENT, onBrandUpdate);
+    return () => window.removeEventListener(BRAND_UPDATED_EVENT, onBrandUpdate);
+  }, []);
+
+  const resolvedSrc = logoDataUrl !== undefined ? (logoDataUrl || cachedLogo) : cachedLogo;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [resolvedSrc]);
+
   const dim =
     size === 'sm' ? 'h-8 w-8 rounded-lg' : size === 'lg' ? 'h-14 w-14 rounded-2xl' : 'h-10 w-10 rounded-xl';
 
-  if (logoDataUrl) {
+  if (resolvedSrc && !imgFailed) {
     return (
       <img
-        src={logoDataUrl}
-        alt="Logo Tarbiyah Printing"
+        src={resolvedSrc}
+        alt={`Logo ${businessName || 'Tarbiyah Printing'}`}
         referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
         className={`${dim} object-contain bg-white border border-slate-200 dark:border-slate-700 p-1 shrink-0 ${className}`}
       />
     );

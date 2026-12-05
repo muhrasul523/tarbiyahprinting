@@ -5,7 +5,6 @@ import {
   ArrowRight,
   Eye,
   EyeOff,
-  Info,
   KeyRound,
   Lock,
   Phone,
@@ -13,12 +12,14 @@ import {
   UserCheck,
 } from 'lucide-react';
 import type { AuthSession, LoginCheckResult, Role } from '../types';
-import { api, DEFAULT_SEEDED_ACCOUNTS } from '../services/api';
+import { api } from '../services/api';
 import { BrandLogo } from '../components/common/BrandLogo';
 import { PercentBar, TextShimmer, TypingDots } from '../components/common/LoadingEffects';
 import { formatWaDisplay, sanitizeWaInput, validateIndonesianMobile } from '../utils/formatters';
+import { getCachedBrand, type BrandSnapshot } from '../utils/branding';
 
 interface AdminLoginPageProps {
+  brand?: BrandSnapshot;
   onLoginSuccess: (session: AuthSession) => void;
   onBackPublic: () => void;
 }
@@ -29,7 +30,8 @@ function getRoleLabel(role: Role): string {
   return 'Admin';
 }
 
-export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onLoginSuccess, onBackPublic }) => {
+export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ brand, onLoginSuccess, onBackPublic }) => {
+  const activeBrand = brand || getCachedBrand();
   const [step, setStep] = useState<'IDENTIFY' | 'PASSWORD'>('IDENTIFY');
   const [identifier, setIdentifier] = useState('');
   const [accountInfo, setAccountInfo] = useState<LoginCheckResult | null>(null);
@@ -40,7 +42,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onLoginSuccess, 
   const [loading, setLoading] = useState(false);
   const [percent, setPercent] = useState(0);
   const [error, setError] = useState('');
-  const [showGuide, setShowGuide] = useState(false);
 
   const handleIdentifierChange = (raw: string) => {
     setError('');
@@ -141,8 +142,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onLoginSuccess, 
     setError('');
   };
 
-  const toLocalWaDisplay = (wa: string) => (wa.startsWith('62') ? `0${wa.slice(2)}` : wa);
-
   return (
     <div className="min-h-screen flex flex-col justify-center bg-slate-50 dark:bg-slate-950 px-4 py-10">
       <div className="mx-auto w-full max-w-md space-y-6">
@@ -157,11 +156,11 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onLoginSuccess, 
 
         <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-sm overflow-hidden">
           <div className="flex items-center gap-3.5">
-            <BrandLogo size="md" />
-            <div>
+            <BrandLogo logoDataUrl={activeBrand.logoDataUrl} businessName={activeBrand.businessName} size="md" />
+            <div className="min-w-0">
               <h1 className="text-xl font-extrabold text-slate-900 dark:text-white">Masuk Admin</h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Tarbiyah Printing · Percetakan &amp; Souvenir Custom
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {activeBrand.businessName} · {activeBrand.tagline}
               </p>
             </div>
           </div>
@@ -405,80 +404,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onLoginSuccess, 
               </motion.form>
             )}
           </AnimatePresence>
-
-          {step === 'IDENTIFY' && (
-            <div className="mt-6 border-t border-slate-100 dark:border-slate-800 pt-4">
-              <button
-                type="button"
-                onClick={() => setShowGuide((v) => !v)}
-                className="flex w-full items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-[#1E2D7D] dark:hover:text-blue-300 cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Info className="h-3.5 w-3.5" />
-                  Panduan Akses Awal (Masa Penyiapan)
-                </span>
-                <span>{showGuide ? 'Tutup' : 'Lihat'}</span>
-              </button>
-
-              <AnimatePresence>
-                {showGuide && (
-                  <motion.div
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: 'auto' }}
-                    exit={{ opacity: 0, height: 0 }}
-                    transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                    className="overflow-hidden"
-                  >
-                    <div className="mt-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3.5 text-xs space-y-2 text-slate-600 dark:text-slate-300">
-                      <p>Ketuk salah satu nomor awal berikut lalu buat kata sandi pribadi saat pertama kali masuk:</p>
-                      <div className="space-y-1.5 font-mono text-[11px]">
-                        <p>
-                          Super Admin (Khusus):{' '}
-                          <button
-                            type="button"
-                            onClick={() => setIdentifier(DEFAULT_SEEDED_ACCOUNTS.superAdminCode)}
-                            className="font-bold text-[#1E2D7D] dark:text-blue-300 underline cursor-pointer"
-                          >
-                            {DEFAULT_SEEDED_ACCOUNTS.superAdminCode}
-                          </button>
-                        </p>
-                        <p>
-                          Pemilik Usaha (WA):{' '}
-                          <button
-                            type="button"
-                            onClick={() => setIdentifier(toLocalWaDisplay(DEFAULT_SEEDED_ACCOUNTS.ownerWa))}
-                            className="font-bold text-emerald-700 dark:text-emerald-400 underline cursor-pointer"
-                          >
-                            {toLocalWaDisplay(DEFAULT_SEEDED_ACCOUNTS.ownerWa)}
-                          </button>
-                        </p>
-                        <p>
-                          Admin 1 (WA):{' '}
-                          <button
-                            type="button"
-                            onClick={() => setIdentifier(toLocalWaDisplay(DEFAULT_SEEDED_ACCOUNTS.adminWaList[0]))}
-                            className="font-bold text-[#D91B24] dark:text-rose-400 underline cursor-pointer"
-                          >
-                            {toLocalWaDisplay(DEFAULT_SEEDED_ACCOUNTS.adminWaList[0])}
-                          </button>
-                        </p>
-                        <p>
-                          Admin 2 (WA):{' '}
-                          <button
-                            type="button"
-                            onClick={() => setIdentifier(toLocalWaDisplay(DEFAULT_SEEDED_ACCOUNTS.adminWaList[1]))}
-                            className="font-bold text-[#D91B24] dark:text-rose-400 underline cursor-pointer"
-                          >
-                            {toLocalWaDisplay(DEFAULT_SEEDED_ACCOUNTS.adminWaList[1])}
-                          </button>
-                        </p>
-                      </div>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          )}
         </div>
       </div>
     </div>

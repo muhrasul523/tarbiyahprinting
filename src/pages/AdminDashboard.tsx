@@ -39,6 +39,7 @@ import {
   getOrderStatusMeta,
   getPaymentStatusMeta,
 } from '../utils/formatters';
+import { applyBrandToDocument } from '../utils/branding';
 import { requestBrowserNotifications, showBrowserNotification } from '../hooks/usePWAInstall';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { BackgroundTaskTray } from '../components/common/BackgroundTaskTray';
@@ -148,6 +149,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       else setLoading(true);
       try {
         const fresh = await api.getAdminBootstrap(session);
+        if (fresh?.settings) {
+          applyBrandToDocument({
+            businessName: fresh.settings.businessName,
+            tagline: fresh.settings.tagline,
+            city: fresh.settings.city,
+            logoDataUrl: fresh.settings.logoDataUrl,
+          });
+        }
         setData((prev) => {
           if (prev && fresh.notifications.length > prev.notifications.length) {
             const newest = fresh.notifications[0];

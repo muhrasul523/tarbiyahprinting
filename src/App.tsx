@@ -9,6 +9,7 @@ import { AdminLoginPage } from './pages/AdminLoginPage';
 import { PublicLandingPage } from './pages/PublicLandingPage';
 import { api, getSavedSession } from './services/api';
 import type { AuthSession } from './types';
+import { applyBrandToDocument, BRAND_UPDATED_EVENT, getCachedBrand, type BrandSnapshot } from './utils/branding';
 
 function resolveRouteFromLocation(): 'public' | 'admin' {
   const hash = window.location.hash.toLowerCase();
@@ -23,6 +24,7 @@ export default function App() {
   const [route, setRoute] = useState<'public' | 'admin'>(() => resolveRouteFromLocation());
   const [direction, setDirection] = useState<1 | -1>(1);
   const [session, setSession] = useState<AuthSession | null>(() => getSavedSession());
+  const [brand, setBrand] = useState<BrandSnapshot>(() => getCachedBrand());
   const [verifyingSession, setVerifyingSession] = useState<boolean>(() =>
     Boolean(resolveRouteFromLocation() === 'admin' && getSavedSession())
   );
@@ -30,6 +32,38 @@ export default function App() {
 
   const { theme, setTheme, containerWidth, setContainerWidth, containerClass } =
     useThemeAndLayout();
+
+  // Terapkan favicon & judul dari cache merek segera, lalu perbarui otomatis dari server
+  useEffect(() => {
+    applyBrandToDocument(getCachedBrand());
+    const onBrandUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent<BrandSnapshot>).detail;
+      if (detail) setBrand(detail);
+    };
+    window.addEventListener(BRAND_UPDATED_EVENT, onBrandUpdate);
+
+    let active = true;
+    api
+      .getPublicBootstrap()
+      .then((res) => {
+        if (!active || !res?.profile) return;
+        const updated = applyBrandToDocument({
+          businessName: res.profile.businessName,
+          tagline: res.profile.tagline,
+          city: res.profile.city,
+          logoDataUrl: res.profile.logoDataUrl,
+        });
+        setBrand(updated);
+      })
+      .catch(() => {
+        // Tetap gunakan cache merek lokal jika jaringan belum tersedia
+      });
+
+    return () => {
+      active = false;
+      window.removeEventListener(BRAND_UPDATED_EVENT, onBrandUpdate);
+    };
+  }, []);
 
   useEffect(() => {
     const syncRoute = () => setRoute(resolveRouteFromLocation());
@@ -155,6 +189,7 @@ export default function App() {
                 transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
               >
                 <AdminLoginPage
+                  brand={brand}
                   onLoginSuccess={(nextSession) => {
                     setDirection(1);
                     setSession(nextSession);

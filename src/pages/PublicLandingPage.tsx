@@ -2,10 +2,13 @@ import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
   ClipboardList,
   Clock,
+  Copy,
   ExternalLink,
+  Lock,
   Mail,
   MapPin,
   Menu,
@@ -43,6 +46,7 @@ import { BrandLogo } from '../components/common/BrandLogo';
 import { SearchableSelect } from '../components/common/SearchableSelect';
 import { PWAInstallButton } from '../components/common/PWAInstallButton';
 import { PercentBar, SkeletonCatalogGrid, TextShimmer, TypingDots } from '../components/common/LoadingEffects';
+import { applyBrandToDocument, getCachedBrand } from '../utils/branding';
 
 interface PublicLandingPageProps {
   theme: ThemeMode;
@@ -102,10 +106,22 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
   onNavigateAdmin,
 }) => {
   const cached = useMemo(() => getCachedPublicBootstrap(), []);
+  const cachedBrand = useMemo(() => getCachedBrand(), []);
   const [products, setProducts] = useState<Product[]>(cached?.products || []);
-  const [profile, setProfile] = useState<PublicProfile>(cached?.profile || DEFAULT_PROFILE);
+  const [profile, setProfile] = useState<PublicProfile>(() => {
+    const base = cached?.profile || DEFAULT_PROFILE;
+    return {
+      ...base,
+      businessName: base.businessName || cachedBrand.businessName,
+      tagline: base.tagline || cachedBrand.tagline,
+      city: base.city || cachedBrand.city,
+      logoDataUrl: base.logoDataUrl || cachedBrand.logoDataUrl,
+    };
+  });
   const [loadingCatalog, setLoadingCatalog] = useState(!cached);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [publicToast, setPublicToast] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
 
   // Katalog filter & pencarian tertunda
   const [selectedCategory, setSelectedCategory] = useState<string>('Semua');
@@ -134,6 +150,13 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
   const [submittedOrder, setSubmittedOrder] = useState<Order | null>(null);
   const [submittedWaDispatch, setSubmittedWaDispatch] = useState<WaDispatchStatus | null>(null);
 
+  const showToast = (msg: string) => {
+    setPublicToast(msg);
+    window.setTimeout(() => {
+      setPublicToast((prev) => (prev === msg ? '' : prev));
+    }, 3000);
+  };
+
   useEffect(() => {
     let active = true;
     api
@@ -142,6 +165,12 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         if (!active) return;
         setProducts(res.products);
         setProfile(res.profile);
+        applyBrandToDocument({
+          businessName: res.profile.businessName,
+          tagline: res.profile.tagline,
+          city: res.profile.city,
+          logoDataUrl: res.profile.logoDataUrl,
+        });
         setLoadingCatalog(false);
       })
       .catch(() => {
@@ -259,6 +288,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       return [...prev, newRow];
     });
     setSubmittedOrder(null);
+    showToast(`${product.name} ditambahkan ke formulir pesanan`);
     const el = document.getElementById('pesan-mandiri');
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -424,20 +454,22 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
     : '';
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      {/* Top Bar 3 Zona: Logo (klik ke Halaman Masuk Admin) — 4 Tautan Navigasi — 1 Tombol Utama */}
+    <div id="top" className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      {/* Top Bar 3 Zona: Logo — 4 Tautan Navigasi — 1 Tombol Utama */}
       <header className="sticky top-0 z-40 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
         <div className={`mx-auto ${containerClass} flex h-16 items-center justify-between gap-4 sm:gap-8 px-3.5 sm:px-6`}>
-          {/* Zona 1: Logo & Nama Usaha — diklik langsung menuju halaman masuk admin */}
-          <button
-            type="button"
-            onClick={onNavigateAdmin}
-            title="Ketuk logo untuk membuka Halaman Masuk Admin"
+          {/* Zona 1: Logo & Nama Usaha */}
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             className="inline-flex items-center gap-2.5 text-base sm:text-lg font-extrabold tracking-tight text-[#1E2D7D] dark:text-white whitespace-nowrap shrink-0 cursor-pointer transition-transform active:scale-95"
           >
-            <BrandLogo logoDataUrl={profile.logoDataUrl} size="sm" />
+            <BrandLogo logoDataUrl={profile.logoDataUrl} businessName={profile.businessName} size="sm" />
             <span>{profile.businessName}</span>
-          </button>
+          </a>
 
           {/* Zona 2: 4 Tautan Navigasi Ringkas */}
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300">
@@ -459,9 +491,14 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <a
               href="#pesan-mandiri"
-              className="hidden sm:inline-flex items-center justify-center rounded-xl bg-[#D91B24] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#B5151D] transition-colors whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#D91B24] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#B5151D] transition-colors whitespace-nowrap shrink-0"
             >
-              Pesan Sekarang
+              <span>Pesan Sekarang</span>
+              {cartRows.length > 0 && cartRows[0].rowId !== 'row-initial' && (
+                <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-md bg-white/20 px-1 font-mono text-[11px] tabular-nums">
+                  {cartRows.length}
+                </span>
+              )}
             </a>
             <button
               type="button"
@@ -754,7 +791,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                 Pantau Perkembangan Pesanan Anda di Sini
               </h2>
               <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                Masukkan <strong>Nomor WhatsApp</strong> yang Anda gunakan saat memesan atau ketik <strong>Kode Pesanan</strong> (misalnya <span className="font-mono text-xs">TP-20261204-002</span>) untuk melihat riwayat pesanan, tahap pengerjaan, serta rincian pembayaran.
+                Masukkan <strong>Nomor WhatsApp</strong> yang Anda gunakan saat memesan atau ketik <strong>Kode Pesanan</strong> (format <span className="font-mono text-xs">TP-...</span>) untuk melihat riwayat pesanan, tahap pengerjaan, serta rincian pembayaran.
               </p>
 
               <form onSubmit={handleLookupSubmit} className="space-y-3 pt-1">
@@ -1010,6 +1047,21 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                               </div>
                             </div>
                           )}
+
+                          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200/70 dark:border-slate-800 pt-3">
+                            <a
+                              href={buildWaMeUrl(
+                                profile.whatsappAdmin,
+                                `Assalamu'alaikum Admin ${profile.businessName}, saya ingin menanyakan perkembangan pesanan dengan kode *${ord.orderCode}* atas nama ${ord.customerName}. Terima kasih.`
+                              )}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-700 transition-colors"
+                            >
+                              <MessageCircle className="h-3.5 w-3.5" />
+                              <span>Tanya Admin via WhatsApp</span>
+                            </a>
+                          </div>
                         </div>
                       );
                     })}
@@ -1148,11 +1200,26 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                     </div>
 
                     <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-sm">
-                      <div className="flex justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-slate-500 dark:text-slate-400">Kode Pesanan</span>
-                        <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
-                          {submittedOrder.orderCode}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                            {submittedOrder.orderCode}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(submittedOrder.orderCode).catch(() => {});
+                              setCopiedCode(true);
+                              showToast(`Kode ${submittedOrder.orderCode} disalin`);
+                              window.setTimeout(() => setCopiedCode(false), 2000);
+                            }}
+                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                          >
+                            {copiedCode ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                            <span>{copiedCode ? 'Disalin' : 'Salin'}</span>
+                          </button>
+                        </div>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500 dark:text-slate-400">Pemesan</span>
@@ -1566,15 +1633,17 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       {/* BAGIAN BAWAH (FOOTER) */}
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-7">
         <div className={`mx-auto ${containerClass} px-3.5 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4`}>
-          <button
-            type="button"
-            onClick={onNavigateAdmin}
-            title="Ketuk logo untuk membuka Halaman Masuk Admin"
-            className="flex items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400 hover:text-[#1E2D7D] dark:hover:text-white transition-colors cursor-pointer"
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="flex items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400 hover:text-[#1E2D7D] dark:hover:text-white transition-colors"
           >
-            <BrandLogo logoDataUrl={profile.logoDataUrl} size="sm" />
+            <BrandLogo logoDataUrl={profile.logoDataUrl} businessName={profile.businessName} size="sm" />
             <span>© {new Date().getFullYear()} {profile.businessName} · {profile.tagline}</span>
-          </button>
+          </a>
 
           <div className="flex flex-wrap items-center gap-2.5">
             <PWAInstallButton compact />
@@ -1592,9 +1661,33 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
               )}
               <span>{theme === 'dark' ? 'Gelap' : theme === 'light' ? 'Terang' : 'Otomatis'}</span>
             </button>
+            <button
+              type="button"
+              onClick={onNavigateAdmin}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 px-3 text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-[#1E2D7D] dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>Portal Admin</span>
+            </button>
           </div>
         </div>
       </footer>
+
+      {/* Notifikasi Singkat Halaman Publik */}
+      <AnimatePresence>
+        {publicToast && (
+          <motion.div
+            initial={{ opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 18 }}
+            transition={{ duration: 0.2 }}
+            role="status"
+            className="fixed bottom-5 right-4 sm:right-6 z-50 max-w-xs rounded-2xl bg-[#1E2D7D] px-4 py-3 text-xs font-bold text-white shadow-xl"
+          >
+            {publicToast}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

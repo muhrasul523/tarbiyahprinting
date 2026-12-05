@@ -1,19 +1,29 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Download,
   FolderOpen,
   Globe,
+  Image as ImageIcon,
   KeyRound,
   Landmark,
   Plus,
   RotateCcw,
   Save,
+  Share2,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type { AppSettings, AuthSession, BankAccount } from '../../types';
 import { api, DEFAULT_GAS_WEBAPP_URL, getGasUrl, resetGasUrlToDefault, setGasUrl } from '../../services/api';
 import { extractDriveFolderId } from '../../utils/formatters';
+import {
+  applyBrandToDocument,
+  compressBrandImageForSheet,
+  renderSquareBrandIconDataUrl,
+  renderWhatsAppPreviewDataUrl,
+  triggerDownloadDataUrl,
+} from '../../utils/branding';
 import type { RunInBackgroundFn } from '../../hooks/useBackgroundTasks';
 import { TextShimmer, TypingDots } from '../common/LoadingEffects';
 
@@ -23,31 +33,6 @@ interface SuperAdminSettingsTabProps {
   onRefresh: () => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onRunBackground: RunInBackgroundFn;
-}
-
-function compressImageFile(file: File, maxDim = 480): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Format gambar tidak didukung.'));
-      img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const w = Math.round(img.width * scale);
-        const h = Math.round(img.height * scale);
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return reject(new Error('Canvas tidak tersedia.'));
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/png'));
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
 }
 
 export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
@@ -65,19 +50,94 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
   const [newSuperCode, setNewSuperCode] = useState('');
   const [testingGas, setTestingGas] = useState(false);
   const [uploadingAsset, setUploadingAsset] = useState<'logo' | 'stamp' | null>(null);
+  const [waPreviewUrl, setWaPreviewUrl] = useState<string>('');
+  const [exportingAssets, setExportingAssets] = useState<'og' | 'icons' | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    renderWhatsAppPreviewDataUrl({
+      businessName: form.businessName || 'Tarbiyah Printing',
+      tagline: form.tagline || 'Percetakan & Souvenir Custom',
+      city: form.city || 'Makassar',
+      logoDataUrl: form.logoDataUrl || '',
+    })
+      .then((url) => {
+        if (active) setWaPreviewUrl(url);
+      })
+      .catch(() => {
+        // Abaikan jika canvas gagal sementara
+      });
+    return () => {
+      active = false;
+    };
+  }, [form.businessName, form.tagline, form.city, form.logoDataUrl]);
 
   const handleImageUpload = async (field: 'logoDataUrl' | 'stampDataUrl', e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingAsset(field === 'logoDataUrl' ? 'logo' : 'stamp');
     try {
-      const dataUrl = await compressImageFile(file, field === 'logoDataUrl' ? 420 : 520);
+      const dataUrl = await compressBrandImageForSheet(file, {
+        maxDim: field === 'logoDataUrl' ? 360 : 420,
+        maxChars: 42000,
+        preferTransparent: true,
+      });
       setForm((prev) => ({ ...prev, [field]: dataUrl }));
-      onNotify(`${field === 'logoDataUrl' ? 'Logo' : 'Stempel / Tanda Tangan'} siap disimpan. Klik Simpan Semua Pengaturan.`);
+      if (field === 'logoDataUrl') {
+        applyBrandToDocument({
+          businessName: form.businessName,
+          tagline: form.tagline,
+          city: form.city,
+          logoDataUrl: dataUrl,
+        });
+      }
+      onNotify(
+        field === 'logoDataUrl'
+          ? 'Logo & favicon diperbarui pada pratinjau. Klik Simpan Semua Pengaturan agar tersimpan permanen ke semua perangkat.'
+          : 'Stempel / Tanda Tangan siap disimpan. Klik Simpan Semua Pengaturan.'
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal memproses gambar.', 'error');
     } finally {
       setUploadingAsset(null);
+      e.target.value = '';
+    }
+  };
+
+  const handleDownloadOgPreview = async () => {
+    setExportingAssets('og');
+    try {
+      const url = await renderWhatsAppPreviewDataUrl({
+        businessName: form.businessName || 'Tarbiyah Printing',
+        tagline: form.tagline || 'Percetakan & Souvenir Custom',
+        city: form.city || 'Makassar',
+        logoDataUrl: form.logoDataUrl || '',
+      });
+      triggerDownloadDataUrl(url, 'og-preview.jpg');
+      onNotify('Gambar preview WhatsApp (og-preview.jpg) berhasil diunduh.');
+    } catch {
+      onNotify('Gagal membuat gambar preview WhatsApp.', 'error');
+    } finally {
+      setExportingAssets(null);
+    }
+  };
+
+  const handleDownloadFaviconPack = async () => {
+    setExportingAssets('icons');
+    try {
+      const fav64 = await renderSquareBrandIconDataUrl(form.logoDataUrl || '', 64);
+      const apple180 = await renderSquareBrandIconDataUrl(form.logoDataUrl || '', 180);
+      const pwa192 = await renderSquareBrandIconDataUrl(form.logoDataUrl || '', 192);
+      const pwa512 = await renderSquareBrandIconDataUrl(form.logoDataUrl || '', 512);
+      triggerDownloadDataUrl(fav64, 'favicon.png');
+      window.setTimeout(() => triggerDownloadDataUrl(apple180, 'apple-touch-icon.png'), 180);
+      window.setTimeout(() => triggerDownloadDataUrl(pwa192, 'pwa-192x192.png'), 360);
+      window.setTimeout(() => triggerDownloadDataUrl(pwa512, 'pwa-512x512.png'), 540);
+      onNotify('Paket ikon favicon.png, apple-touch-icon.png, dan ikon PWA berhasil diunduh.');
+    } catch {
+      onNotify('Gagal membuat paket favicon.', 'error');
+    } finally {
+      setExportingAssets(null);
     }
   };
 
@@ -124,10 +184,18 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
     setNewSuperCode('');
 
     void onRunBackground({
-      label: 'Menyimpan pengaturan identitas nota, Drive & integrasi...',
-      doneLabel: 'Semua pengaturan berhasil disimpan',
+      label: 'Menyimpan pengaturan logo, identitas nota, Drive & integrasi...',
+      doneLabel: 'Semua pengaturan berhasil disimpan & logo disinkronkan',
       task: () => api.saveSettings(session, payload),
-      onSuccess: () => onRefresh(),
+      onSuccess: () => {
+        applyBrandToDocument({
+          businessName: payload.businessName,
+          tagline: payload.tagline,
+          city: payload.city,
+          logoDataUrl: payload.logoDataUrl,
+        });
+        onRefresh();
+      },
       onError: (err) => onNotify(err.message, 'error'),
     });
   };
@@ -234,19 +302,28 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
         </div>
       </section>
 
-      {/* 2. Logo & Stempel / Tanda Tangan */}
-      <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
-        <h3 className="text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300">
-          2. Logo Brand &amp; Stempel / Tanda Tangan Nota
-        </h3>
+      {/* 2. Logo, Favicon, Stempel & Preview Link WhatsApp */}
+      <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <h3 className="text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300">
+            2. Logo Aplikasi, Favicon, Stempel &amp; Preview Link WhatsApp
+          </h3>
+          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+            Logo yang diunggah otomatis diterapkan ke Header, Login, Nota &amp; Favicon Tab Browser
+          </span>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 space-y-3">
             <div className="flex items-center justify-between">
-              <p className="text-xs font-bold text-slate-900 dark:text-white">Logo Kop Nota &amp; Header</p>
+              <p className="text-xs font-bold text-slate-900 dark:text-white">Logo Aplikasi, Favicon &amp; Kop Nota</p>
               {form.logoDataUrl && (
                 <button
                   type="button"
-                  onClick={() => setForm({ ...form, logoDataUrl: '' })}
+                  onClick={() => {
+                    setForm({ ...form, logoDataUrl: '' });
+                    applyBrandToDocument({ logoDataUrl: '' });
+                  }}
                   className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
                 >
                   Reset Default
@@ -261,25 +338,30 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
                   <span className="text-xs font-bold text-slate-400">Default TP</span>
                 )}
               </div>
-              <label className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] cursor-pointer">
-                {uploadingAsset === 'logo' ? (
-                  <>
-                    <TypingDots dotClassName="bg-white" />
-                    <TextShimmer light>Memproses...</TextShimmer>
-                  </>
-                ) : (
-                  <>
-                    <Upload className="h-4 w-4" />
-                    <span>Unggah Logo PNG/JPG</span>
-                  </>
-                )}
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => handleImageUpload('logoDataUrl', e)}
-                  className="hidden"
-                />
-              </label>
+              <div className="space-y-2">
+                <label className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] cursor-pointer">
+                  {uploadingAsset === 'logo' ? (
+                    <>
+                      <TypingDots dotClassName="bg-white" />
+                      <TextShimmer light>Memproses...</TextShimmer>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="h-4 w-4" />
+                      <span>Unggah Logo PNG/JPG</span>
+                    </>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => handleImageUpload('logoDataUrl', e)}
+                    className="hidden"
+                  />
+                </label>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Disarankan PNG persegi (transparan) agar tajam di header, nota, dan ikon tab browser.
+                </p>
+              </div>
             </div>
           </div>
 
@@ -323,6 +405,63 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
                   className="hidden"
                 />
               </label>
+            </div>
+          </div>
+        </div>
+
+        {/* Kartu Preview Link WhatsApp (1200x630) & Ekspor Aset Statis GitHub */}
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 sm:p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                <Share2 className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Pratinjau Kartu Link WhatsApp (1200×630) &amp; Paket Favicon</span>
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Pratinjau otomatis menampilkan logo &amp; nama usaha terbaru. Unduh berkas di bawah lalu ganti di folder <code className="font-mono">public/</code> GitHub setiap kali mengganti logo agar crawler WhatsApp &amp; ikon install PWA ikut berubah.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+            <div className="lg:col-span-7 overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-900 aspect-[1200/630]">
+              {waPreviewUrl ? (
+                <img
+                  src={waPreviewUrl}
+                  alt="Pratinjau Kartu Link WhatsApp"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <div className="h-full w-full flex items-center justify-center text-xs text-slate-400">
+                  Menyiapkan pratinjau kartu WhatsApp...
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-5 space-y-2.5">
+              <button
+                type="button"
+                disabled={exportingAssets !== null}
+                onClick={() => void handleDownloadOgPreview()}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+              >
+                <Download className="h-4 w-4" />
+                <span>{exportingAssets === 'og' ? 'Menyiapkan...' : 'Unduh og-preview.jpg (Preview WA)'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={exportingAssets !== null}
+                onClick={() => void handleDownloadFaviconPack()}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+              >
+                <ImageIcon className="h-4 w-4" />
+                <span>{exportingAssets === 'icons' ? 'Menyiapkan...' : 'Unduh Paket Favicon & Ikon PWA'}</span>
+              </button>
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                Untuk pengguna yang sudah membuka situs, <strong>logo &amp; favicon tab browser langsung berubah otomatis</strong> begitu Anda menekan <em>Simpan Semua Pengaturan</em>.
+              </p>
             </div>
           </div>
         </div>
@@ -524,11 +663,11 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
             type="password"
             value={newSuperCode}
             onChange={(e) => setNewSuperCode(e.target.value)}
-            placeholder="Kosongkan jika tetap menggunakan kode saat ini (bawaan awal: .)"
+            placeholder="Kosongkan jika tetap menggunakan kode akses saat ini"
             className="w-full sm:w-96 h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 font-mono text-sm"
           />
           <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-            Demi keamanan, segera ganti kode sementara <code className="font-mono font-bold">.</code> dengan kode rahasia yang kuat setelah proses deploy selesai.
+            Gunakan kode akses yang kuat dan rahasia untuk menjaga keamanan pengaturan utama aplikasi.
           </p>
         </div>
       </section>

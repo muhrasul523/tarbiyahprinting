@@ -2477,6 +2477,11 @@ function handleSaveSettings_(data, session) {
 
     var changedKeys = [];
     var keys = Object.keys(mapping);
+    var activeSettingsMap = readSettingsMap_(sheet);
+    var activeDriveFolderId = extractDriveFolderId_(
+      data.driveFolderId || activeSettingsMap.drive_folder_id || props.getProperty('DRIVE_FOLDER_ID') || ''
+    );
+
     for (var i = 0; i < keys.length; i++) {
       var camel = keys[i];
       if (data[camel] !== undefined) {
@@ -2489,6 +2494,25 @@ function handleSaveSettings_(data, session) {
         if (camel === 'driveFolderId') {
           val = extractDriveFolderId_(val);
           props.setProperty('DRIVE_FOLDER_ID', val);
+          activeDriveFolderId = val;
+        }
+        // Cegah gagal simpan akibat batas 50.000 karakter per sel Google Sheets
+        if ((camel === 'logoDataUrl' || camel === 'stampDataUrl') && val.indexOf('data:image/') === 0 && val.length > 45000) {
+          var mimeMatch = val.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+          var mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
+          var ext = mimeType.indexOf('jpeg') !== -1 ? 'jpg' : mimeType.indexOf('webp') !== -1 ? 'webp' : 'png';
+          var rawBase64 = val.split(',')[1] || '';
+          var blob = Utilities.newBlob(
+            Utilities.base64Decode(rawBase64),
+            mimeType,
+            'tarbiyah_' + (camel === 'logoDataUrl' ? 'logo' : 'stamp') + '_' + new Date().getTime() + '.' + ext
+          );
+          var folder = activeDriveFolderId ? DriveApp.getFolderById(activeDriveFolderId) : DriveApp.getRootFolder();
+          var savedFile = folder.createFile(blob);
+          try {
+            savedFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+          } catch (e) {}
+          val = 'https://lh3.googleusercontent.com/d/' + savedFile.getId() + '=s512';
         }
         upsertSetting_(sheet, mapping[camel], val);
         changedKeys.push(camel);
