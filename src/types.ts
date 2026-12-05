@@ -146,6 +146,8 @@ export interface PublicProfile {
   email: string;
   operationalHours: string;
   logoDataUrl: string;
+  previewTitle?: string;
+  previewDescription?: string;
 }
 
 export interface AppSettings extends PublicProfile {
@@ -194,6 +196,20 @@ export interface WapiValidationItem {
   phone: string;
   valid: boolean;
   jid?: string;
+}
+
+export interface LiveChatMessage {
+  id: string;
+  receivedAt: string;
+  direction: 'IN' | 'OUT';
+  phone: string;
+  pushName: string;
+  message: string;
+  mimetype?: string;
+  sentBy?: string;
+  messageId?: string;
+  autoReplied?: boolean;
+  replySummary?: string;
 }
 
 export interface AdminUser {

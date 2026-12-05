@@ -1,17 +1,14 @@
-import React, { useEffect, useState } from 'react';
-import QRCode from 'qrcode';
+import React, { useState } from 'react';
 import {
   CheckCircle2,
   Copy,
-  Link2,
   MessageSquare,
   PhoneCall,
-  QrCode,
   RefreshCw,
+  Save,
   Send,
   ShieldCheck,
   Smartphone,
-  Unlink,
   Wallet,
   Webhook,
   XCircle,
@@ -29,6 +26,7 @@ interface WapiSenderControlPanelProps {
   waDeviceKey: string;
   waWebhookAutoReply: boolean;
   onChangeWebhookAutoReply: (val: boolean) => void;
+  onSaveNow: () => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
 }
 
@@ -40,22 +38,11 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
   waDeviceKey,
   waWebhookAutoReply,
   onChangeWebhookAutoReply,
+  onSaveNow,
   onNotify,
 }) => {
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusData, setStatusData] = useState<WapiDeviceStatusResponse | null>(null);
-
-  const [connectTab, setConnectTab] = useState<'qr' | 'pair'>('qr');
-  const [qrLoading, setQrLoading] = useState(false);
-  const [qrImageUrl, setQrImageUrl] = useState('');
-  const [qrSecondsLeft, setQrSecondsLeft] = useState(0);
-
-  const [pairPhone, setPairPhone] = useState('');
-  const [pairLoading, setPairLoading] = useState(false);
-  const [pairCode, setPairCode] = useState('');
-
-  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
-  const [disconnecting, setDisconnecting] = useState(false);
 
   const [testPhone, setTestPhone] = useState('');
   const [testMessage, setTestMessage] = useState('');
@@ -63,16 +50,7 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
   const [validationResult, setValidationResult] = useState<WapiValidationItem | null>(null);
   const [sendingTest, setSendingTest] = useState(false);
   const [testDeliveryInfo, setTestDeliveryInfo] = useState<string>('');
-
-  const [copiedKey, setCopiedKey] = useState<'webhook' | 'pair' | null>(null);
-
-  useEffect(() => {
-    if (qrSecondsLeft <= 0) return;
-    const timer = window.setInterval(() => {
-      setQrSecondsLeft((prev) => (prev > 1 ? prev - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [qrSecondsLeft]);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const buildOverrides = () => ({
     waGatewayUrl: waGatewayUrl.trim() || 'https://wapisender.id/api',
@@ -80,15 +58,15 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
     waDeviceKey: waDeviceKey.trim(),
   });
 
-  const handleCopyText = async (text: string, key: 'webhook' | 'pair') => {
-    if (!text) return;
+  const handleCopyWebhook = async () => {
+    if (!gasUrl) return;
     try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey(null), 1800);
-      onNotify(key === 'webhook' ? 'URL Webhook berhasil disalin.' : 'Pairing Code berhasil disalin.');
+      await navigator.clipboard.writeText(gasUrl);
+      setCopiedWebhook(true);
+      window.setTimeout(() => setCopiedWebhook(false), 1800);
+      onNotify('URL Webhook berhasil disalin. Tempel di pengaturan Device WapiSender.');
     } catch {
-      onNotify('Gagal menyalin teks ke clipboard.', 'error');
+      onNotify('Gagal menyalin URL Webhook.', 'error');
     }
   };
 
@@ -102,9 +80,6 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
       const res = await api.wapiDeviceStatus(session, buildOverrides());
       setStatusData(res);
       if (res.device?.status?.toLowerCase() === 'connected') {
-        setQrImageUrl('');
-        setQrSecondsLeft(0);
-        setPairCode('');
         onNotify(`Perangkat WapiSender terhubung (${res.device.phone || res.device.name || 'Aktif'}).`);
       } else if (res.deviceError && !res.profile) {
         onNotify(res.deviceError, 'error');
@@ -115,81 +90,6 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
       onNotify(err instanceof Error ? err.message : 'Gagal memeriksa status WapiSender.', 'error');
     } finally {
       setStatusLoading(false);
-    }
-  };
-
-  const handleLoadQr = async () => {
-    if (!waGatewayToken.trim() || !waDeviceKey.trim()) {
-      onNotify('Isi API Key dan Device Key WapiSender terlebih dahulu.', 'error');
-      return;
-    }
-    setQrLoading(true);
-    setQrImageUrl('');
-    try {
-      const res = await api.wapiConnectQr(session, buildOverrides());
-      if (!res.code) {
-        throw new Error(res.message || 'Kode QR tidak tersedia. Perangkat mungkin sudah terhubung.');
-      }
-      // Render QR sepenuhnya lokal di browser tanpa mengirim string QR ke server pihak ketiga
-      const localQrDataUrl = await QRCode.toDataURL(res.code, {
-        width: 260,
-        margin: 2,
-        errorCorrectionLevel: 'M',
-        color: {
-          dark: '#0f172a',
-          light: '#ffffff',
-        },
-      });
-      setQrImageUrl(localQrDataUrl);
-      const seconds = Math.max(15, Math.round((res.duration || 20000) / 1000));
-      setQrSecondsLeft(seconds);
-      onNotify('QR Code berhasil dibuat. Pindai melalui menu Perangkat Tertaut di WhatsApp.');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Gagal memuat QR Code WapiSender.', 'error');
-    } finally {
-      setQrLoading(false);
-    }
-  };
-
-  const handleRequestPairCode = async () => {
-    if (!waGatewayToken.trim() || !waDeviceKey.trim()) {
-      onNotify('Isi API Key dan Device Key WapiSender terlebih dahulu.', 'error');
-      return;
-    }
-    if (!pairPhone.trim()) {
-      onNotify('Masukkan nomor WhatsApp yang akan ditautkan.', 'error');
-      return;
-    }
-    setPairLoading(true);
-    setPairCode('');
-    try {
-      const res = await api.wapiPairCode(session, pairPhone, buildOverrides());
-      if (!res.code) throw new Error(res.message || 'Pairing Code tidak dikembalikan oleh WapiSender.');
-      setPairCode(res.code);
-      onNotify('Pairing Code 8 digit siap dimasukkan di aplikasi WhatsApp.');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Gagal meminta Pairing Code.', 'error');
-    } finally {
-      setPairLoading(false);
-    }
-  };
-
-  const handleDisconnect = async () => {
-    setDisconnecting(true);
-    try {
-      const res = await api.wapiDisconnect(session, buildOverrides());
-      setConfirmDisconnect(false);
-      setQrImageUrl('');
-      setQrSecondsLeft(0);
-      setPairCode('');
-      setStatusData((prev) =>
-        prev?.device ? { ...prev, device: { ...prev.device, status: 'disconnected' } } : prev
-      );
-      onNotify(res.message || 'Koneksi perangkat WhatsApp berhasil diputuskan.');
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Gagal memutuskan perangkat.', 'error');
-    } finally {
-      setDisconnecting(false);
     }
   };
 
@@ -256,7 +156,7 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-800 dark:text-emerald-300">
               <Smartphone className="h-4 w-4" />
-              <span>Panel Kontrol Perangkat WapiSender</span>
+              <span>Status Koneksi &amp; Pengujian WapiSender</span>
             </span>
             {statusData?.device && (
               <span
@@ -272,21 +172,21 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
             )}
           </div>
           <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
-            Kelola koneksi WhatsApp langsung dari panel ini. Semua permintaan dikirim aman melalui server Google Apps Script.
+            Penautan perangkat WhatsApp dikelola langsung di dashboard WapiSender. Gunakan tombol di bawah untuk menyimpan kredensial, memeriksa status, dan menguji pengiriman.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             disabled={statusLoading}
             onClick={() => void handleCheckStatus()}
-            className="h-10 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+            className="h-10 inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 px-3.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 disabled:opacity-60 cursor-pointer"
           >
             {statusLoading ? (
               <>
-                <TypingDots dotClassName="bg-white" />
-                <TextShimmer light>Memeriksa...</TextShimmer>
+                <TypingDots className="text-emerald-600" />
+                <TextShimmer>Memeriksa...</TextShimmer>
               </>
             ) : (
               <>
@@ -296,35 +196,14 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
             )}
           </button>
 
-          {!confirmDisconnect ? (
-            <button
-              type="button"
-              onClick={() => setConfirmDisconnect(true)}
-              className="h-10 inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-white dark:bg-slate-900 px-3 text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
-            >
-              <Unlink className="h-3.5 w-3.5" />
-              <span>Putuskan</span>
-            </button>
-          ) : (
-            <div className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 px-2.5 py-1.5">
-              <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300">Yakin putus?</span>
-              <button
-                type="button"
-                disabled={disconnecting}
-                onClick={() => void handleDisconnect()}
-                className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700 cursor-pointer"
-              >
-                {disconnecting ? '...' : 'Ya'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmDisconnect(false)}
-                className="rounded-lg bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
-              >
-                Batal
-              </button>
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={onSaveNow}
+            className="h-10 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] cursor-pointer"
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>Simpan Koneksi WA</span>
+          </button>
         </div>
       </div>
 
@@ -398,143 +277,8 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
         </div>
       )}
 
-      {/* Grid 2 Kolom: Tautkan Perangkat (QR / Pairing) & Uji Kirim / Validasi */}
+      {/* Grid 2 Kolom: Uji Kirim & Webhook Live Chat */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Tautkan Perangkat */}
-        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
-              <Link2 className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
-              <span>Tautkan WhatsApp</span>
-            </p>
-            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
-              <button
-                type="button"
-                onClick={() => setConnectTab('qr')}
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
-                  connectTab === 'qr'
-                    ? 'bg-white dark:bg-slate-900 text-[#1E2D7D] dark:text-blue-300 shadow-xs'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <QrCode className="h-3.5 w-3.5" />
-                <span>Scan QR</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setConnectTab('pair')}
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
-                  connectTab === 'pair'
-                    ? 'bg-white dark:bg-slate-900 text-[#1E2D7D] dark:text-blue-300 shadow-xs'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <Smartphone className="h-3.5 w-3.5" />
-                <span>Pairing Code</span>
-              </button>
-            </div>
-          </div>
-
-          {connectTab === 'qr' ? (
-            <div className="space-y-3">
-              <div className="flex flex-col sm:flex-row items-center gap-4">
-                <div className="h-44 w-44 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 flex items-center justify-center overflow-hidden p-2 shrink-0">
-                  {qrLoading ? (
-                    <div className="flex flex-col items-center gap-2 text-center">
-                      <TypingDots className="text-[#1E2D7D]" />
-                      <span className="text-[11px] font-semibold text-slate-500">Memuat QR...</span>
-                    </div>
-                  ) : qrImageUrl ? (
-                    <img src={qrImageUrl} alt="QR Code WhatsApp WapiSender" className="h-full w-full object-contain rounded-lg" />
-                  ) : (
-                    <div className="text-center px-3 space-y-1.5">
-                      <QrCode className="h-8 w-8 mx-auto text-slate-300 dark:text-slate-600" />
-                      <p className="text-[11px] text-slate-400">Klik tombol untuk menampilkan QR</p>
-                    </div>
-                  )}
-                </div>
-
-                <div className="space-y-2.5 text-center sm:text-left">
-                  <button
-                    type="button"
-                    disabled={qrLoading}
-                    onClick={() => void handleLoadQr()}
-                    className="h-10 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] disabled:opacity-60 cursor-pointer"
-                  >
-                    <QrCode className="h-4 w-4" />
-                    <span>{qrImageUrl ? 'Segarkan QR Code' : 'Tampilkan QR Code'}</span>
-                  </button>
-                  {qrImageUrl && (
-                    <p className="text-[11px] font-bold tabular-nums text-amber-700 dark:text-amber-400">
-                      {qrSecondsLeft > 0
-                        ? `Berlaku ± ${qrSecondsLeft} detik lagi`
-                        : 'QR kedaluwarsa — klik Segarkan QR Code'}
-                    </p>
-                  )}
-                  <ol className="text-[11px] text-slate-500 dark:text-slate-400 space-y-1 list-decimal list-inside text-left">
-                    <li>Buka WhatsApp di HP Admin.</li>
-                    <li>Pilih <strong>Perangkat Tertaut → Tautkan Perangkat</strong>.</li>
-                    <li>Pindai QR di samping, lalu klik <strong>Cek Status &amp; Saldo</strong>.</li>
-                  </ol>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="tel"
-                  inputMode="numeric"
-                  value={pairPhone}
-                  onChange={(e) => setPairPhone(sanitizeWaInput(e.target.value))}
-                  placeholder="628xxxxxxxxxx (Nomor WA perangkat)"
-                  className="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 font-mono text-xs tabular-nums"
-                />
-                <button
-                  type="button"
-                  disabled={pairLoading}
-                  onClick={() => void handleRequestPairCode()}
-                  className="h-10 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] disabled:opacity-60 whitespace-nowrap cursor-pointer"
-                >
-                  {pairLoading ? (
-                    <>
-                      <TypingDots dotClassName="bg-white" />
-                      <TextShimmer light>Meminta...</TextShimmer>
-                    </>
-                  ) : (
-                    <span>Minta Pairing Code</span>
-                  )}
-                </button>
-              </div>
-
-              {pairCode ? (
-                <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 p-3 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
-                      Kode Pairing 8 Digit Anda:
-                    </p>
-                    <p className="mt-0.5 text-xl font-black tracking-[0.2em] font-mono text-slate-900 dark:text-white tabular-nums">
-                      {pairCode}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyText(pairCode, 'pair')}
-                    className="h-9 inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer"
-                  >
-                    {copiedKey === 'pair' ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    <span>{copiedKey === 'pair' ? 'Disalin' : 'Salin'}</span>
-                  </button>
-                </div>
-              ) : (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Cocok jika menautkan WhatsApp dari HP yang sama: buka <strong>WhatsApp → Perangkat Tertaut → Tautkan Perangkat → Tautkan dengan Nomor Telepon</strong>, lalu masukkan kode 8 digit yang muncul.
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-
         {/* Uji Kirim & Cek Nomor WA Aktif */}
         <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
           <p className="text-xs font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
@@ -630,54 +374,52 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
             )}
           </div>
         </div>
-      </div>
 
-      {/* Webhook Masuk & Auto-Reply CEK */}
-      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        {/* Webhook Masuk untuk Live Chat & Auto-Reply CEK */}
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
           <div>
             <p className="text-xs font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
               <Webhook className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
-              <span>Webhook Pesan Masuk &amp; Auto-Balas Cek Pesanan</span>
+              <span>Webhook Live Chat &amp; Auto-Balas Cek Pesanan</span>
             </p>
-            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              Tempel URL di bawah ke kolom <strong>Webhook URL</strong> perangkat Anda di dashboard WapiSender agar pesan masuk dicatat ke sheet <code className="font-mono">WaInbox</code>.
+            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              Tempel URL di bawah ke kolom <strong>Webhook URL</strong> perangkat Anda di dashboard WapiSender agar semua chat pelanggan masuk ke menu <strong>Live Chat</strong> dan sheet <code className="font-mono">WaInbox</code>.
             </p>
           </div>
-        </div>
 
-        <div className="flex flex-col sm:flex-row gap-2">
-          <input
-            type="text"
-            readOnly
-            value={gasUrl || 'Isi URL Web App Google Apps Script terlebih dahulu'}
-            className="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 font-mono text-[11px] text-slate-700 dark:text-slate-300"
-          />
-          <button
-            type="button"
-            disabled={!gasUrl}
-            onClick={() => void handleCopyText(gasUrl, 'webhook')}
-            className="h-10 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap cursor-pointer"
-          >
-            {copiedKey === 'webhook' ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-            <span>{copiedKey === 'webhook' ? 'Tersalin' : 'Salin URL Webhook'}</span>
-          </button>
-        </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              readOnly
+              value={gasUrl || 'Isi URL Web App Google Apps Script terlebih dahulu'}
+              className="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 font-mono text-[11px] text-slate-700 dark:text-slate-300"
+            />
+            <button
+              type="button"
+              disabled={!gasUrl}
+              onClick={() => void handleCopyWebhook()}
+              className="h-10 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+            >
+              {copiedWebhook ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{copiedWebhook ? 'Tersalin' : 'Salin URL'}</span>
+            </button>
+          </div>
 
-        <label className="flex items-start gap-2.5 pt-1 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={waWebhookAutoReply}
-            onChange={(e) => onChangeWebhookAutoReply(e.target.checked)}
-            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#1E2D7D] focus:ring-[#1E2D7D]"
-          />
-          <span className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-            <strong>Aktifkan Auto-Balas Perintah &ldquo;CEK&rdquo;</strong> — Saat pelanggan mengirim pesan{' '}
-            <code className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[11px]">CEK</code> atau{' '}
-            <code className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[11px]">CEK TP-2026...</code>,
-            sistem otomatis membalas status terbaru pesanan (pesan grup diabaikan). Jangan lupa klik <em>Simpan Semua Pengaturan</em>.
-          </span>
-        </label>
+          <label className="flex items-start gap-2.5 pt-1 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={waWebhookAutoReply}
+              onChange={(e) => onChangeWebhookAutoReply(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#1E2D7D] focus:ring-[#1E2D7D]"
+            />
+            <span className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              <strong>Aktifkan Auto-Balas Perintah &ldquo;CEK&rdquo;</strong> — Pelanggan yang mengirim{' '}
+              <code className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[11px]">CEK</code> atau{' '}
+              <code className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[11px]">CEK TP-2026...</code>{' '}
+              otomatis dibalas status terbaru pesanannya (pesan grup diabaikan).
+            </span>
+          </label>
+        </div>
       </div>
     </div>
   );

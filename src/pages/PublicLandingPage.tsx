@@ -170,6 +170,8 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
           tagline: res.profile.tagline,
           city: res.profile.city,
           logoDataUrl: res.profile.logoDataUrl,
+          previewTitle: res.profile.previewTitle,
+          previewDescription: res.profile.previewDescription,
         });
         setLoadingCatalog(false);
       })

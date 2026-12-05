@@ -12,6 +12,7 @@ import {
   LogOut,
   Maximize2,
   Megaphone,
+  MessageCircle,
   Monitor,
   Moon,
   Package,
@@ -51,6 +52,7 @@ import { OrdersTab } from '../components/admin/OrdersTab';
 import { CustomersLeadsTab } from '../components/admin/CustomersLeadsTab';
 import { ProductsTab } from '../components/admin/ProductsTab';
 import { InvoicesTab } from '../components/admin/InvoicesTab';
+import { LiveChatTab } from '../components/admin/LiveChatTab';
 import { BroadcastTab } from '../components/admin/BroadcastTab';
 import { ActivityHistoryTab } from '../components/admin/ActivityHistoryTab';
 import { SuperAdminSettingsTab } from '../components/admin/SuperAdminSettingsTab';
@@ -59,10 +61,11 @@ import { CodeViewerTab } from '../components/admin/CodeViewerTab';
 
 type AdminTab =
   | 'overview'
-  | 'orders'
   | 'customers'
   | 'products'
+  | 'orders'
   | 'invoices'
+  | 'livechat'
   | 'broadcast'
   | 'history'
   | 'admins'
@@ -71,10 +74,11 @@ type AdminTab =
 
 const TAB_ORDER: AdminTab[] = [
   'overview',
-  'orders',
   'customers',
   'products',
+  'orders',
   'invoices',
+  'livechat',
   'broadcast',
   'history',
   'admins',
@@ -155,6 +159,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             tagline: fresh.settings.tagline,
             city: fresh.settings.city,
             logoDataUrl: fresh.settings.logoDataUrl,
+            previewTitle: fresh.settings.previewTitle,
+            previewDescription: fresh.settings.previewDescription,
           });
         }
         setData((prev) => {
@@ -204,27 +210,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return { totalRevenue, totalPaid, activeOrders, unpaidOrDp, uniqueCustomers };
   }, [data?.orders, data?.customers]);
 
-  const navItems = useMemo(() => {
-    const base: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-      { id: 'overview', label: 'Beranda', icon: Home },
-      { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
-      { id: 'customers', label: isSuperAdmin ? 'Database Pelanggan' : 'Pelanggan & Calon', icon: UserCheck },
+  const mainNavItems = useMemo(() => {
+    const items: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+      { id: 'overview', label: 'Dashboard', icon: Home },
+      { id: 'customers', label: isSuperAdmin ? 'Database' : 'Pelanggan & Calon', icon: UserCheck },
       { id: 'products', label: 'Barang Jualan', icon: Package },
+      { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
       { id: 'invoices', label: 'Nota', icon: FileText },
+      { id: 'livechat', label: 'Live Chat', icon: MessageCircle },
       { id: 'broadcast', label: isSuperAdmin ? 'Broadcast' : 'Siaran Pesan', icon: Megaphone },
-      { id: 'history', label: 'Riwayat Aktivitas', icon: History },
     ];
-    if (canManageAdmins) {
-      base.push({ id: 'admins', label: 'Tim Admin', icon: Users });
-    }
     if (isSuperAdmin) {
-      base.push(
-        { id: 'settings', label: 'Pengaturan', icon: Settings },
-        { id: 'code', label: 'Kode Code.gs', icon: Code2 }
-      );
+      items.push({ id: 'history', label: 'Riwayat Aktivitas', icon: History });
     }
-    return base;
+    return items;
+  }, [isSuperAdmin]);
+
+  const bottomNavItems = useMemo(() => {
+    const items: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [];
+    if (canManageAdmins) {
+      items.push({ id: 'admins', label: 'Tim Admin', icon: Users });
+    }
+    items.push({ id: 'settings', label: 'Pengaturan', icon: Settings });
+    if (isSuperAdmin) {
+      items.push({ id: 'code', label: 'Kode Code.gs', icon: Code2 });
+    }
+    return items;
   }, [canManageAdmins, isSuperAdmin]);
+
+  const allNavItems = useMemo(() => [...mainNavItems, ...bottomNavItems], [mainNavItems, bottomNavItems]);
 
   const handleEnableBrowserNotif = async () => {
     const perm = await requestBrowserNotifications();
@@ -290,31 +304,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {safeSettings.businessName}
             </p>
             <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
-              {isSuperAdmin ? 'Panel Super Admin' : isOwner ? 'Ruang Kerja Pemilik' : 'Ruang Kerja Admin'}
+              {session.user.name}
             </p>
           </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto p-3 space-y-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => switchTab(item.id)}
-                className={`flex w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#1E2D7D] text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
+        <nav className="flex-1 overflow-y-auto p-3 flex flex-col justify-between gap-4">
+          <div className="space-y-1">
+            {mainNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => switchTab(item.id)}
+                  className={`flex w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#1E2D7D] text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="border-t border-slate-200/80 dark:border-slate-800 pt-3 space-y-1">
+            <p className="px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              Pengelolaan
+            </p>
+            {bottomNavItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => switchTab(item.id)}
+                  className={`flex w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#1E2D7D] text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </nav>
 
         {/* Preferensi Tampilan & Keluar */}
@@ -394,7 +435,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
               <div className="min-w-0">
                 <p className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
-                  {navItems.find((n) => n.id === activeTab)?.label || 'Beranda'}
+                  {allNavItems.find((n) => n.id === activeTab)?.label || 'Dashboard'}
                 </p>
                 <p className="hidden sm:block text-[11px] text-slate-500 dark:text-slate-400 truncate">
                   {session.user.name} · {roleLabel}
@@ -688,6 +729,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <InvoicesTab invoices={data.invoices} onOpenInvoice={(inv) => setSelectedInvoice(inv)} />
               )}
 
+              {activeTab === 'livechat' && data && (
+                <LiveChatTab
+                  session={session}
+                  customers={data.customers || []}
+                  leads={data.leads || []}
+                  orders={data.orders || []}
+                  onNotify={notify}
+                />
+              )}
+
               {activeTab === 'broadcast' && data && (
                 <BroadcastTab
                   orders={data.orders}
@@ -702,7 +753,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               )}
 
-              {activeTab === 'history' && data && (
+              {activeTab === 'history' && isSuperAdmin && data && (
                 <ActivityHistoryTab history={data.activityHistory || []} session={session} />
               )}
 
@@ -716,7 +767,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               )}
 
-              {activeTab === 'settings' && isSuperAdmin && data && (
+              {activeTab === 'settings' && data && (
                 <SuperAdminSettingsTab
                   settings={safeSettings}
                   session={session}
@@ -737,10 +788,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="grid grid-cols-5 h-16 items-center">
           {(
             [
-              { id: 'overview', label: 'Beranda', icon: Home },
+              { id: 'overview', label: 'Dashboard', icon: Home },
               { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
+              { id: 'livechat', label: 'Live Chat', icon: MessageCircle },
               { id: 'invoices', label: 'Nota', icon: FileText },
-              { id: 'broadcast', label: isSuperAdmin ? 'Broadcast' : 'Siaran', icon: Megaphone },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -767,7 +818,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             type="button"
             onClick={() => setMobileMoreOpen(true)}
             className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
-              ['customers', 'products', 'history', 'admins', 'settings', 'code'].includes(activeTab)
+              ['customers', 'products', 'broadcast', 'history', 'admins', 'settings', 'code'].includes(activeTab)
                 ? 'text-[#1E2D7D] dark:text-blue-400'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
@@ -819,7 +870,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
                 >
                   <UserCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                  <span>{isSuperAdmin ? 'Database Pelanggan' : 'Pelanggan & Calon'}</span>
+                  <span>{isSuperAdmin ? 'Database' : 'Pelanggan & Calon'}</span>
                 </button>
 
                 <button
@@ -837,14 +888,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    switchTab('history');
+                    switchTab('broadcast');
                     setMobileMoreOpen(false);
                   }}
                   className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
                 >
-                  <History className="h-4 w-4 text-[#D91B24] dark:text-rose-400" />
-                  <span>Riwayat Aktivitas</span>
+                  <Megaphone className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                  <span>{isSuperAdmin ? 'Broadcast' : 'Siaran Pesan'}</span>
                 </button>
+
+                {isSuperAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      switchTab('history');
+                      setMobileMoreOpen(false);
+                    }}
+                    className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
+                  >
+                    <History className="h-4 w-4 text-[#D91B24] dark:text-rose-400" />
+                    <span>Riwayat Aktivitas</span>
+                  </button>
+                )}
 
                 {canManageAdmins && (
                   <button
@@ -860,31 +925,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </button>
                 )}
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    switchTab('settings');
+                    setMobileMoreOpen(false);
+                  }}
+                  className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
+                >
+                  <Settings className="h-4 w-4 text-[#D91B24]" />
+                  <span>Pengaturan</span>
+                </button>
+
                 {isSuperAdmin && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        switchTab('settings');
-                        setMobileMoreOpen(false);
-                      }}
-                      className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
-                    >
-                      <Settings className="h-4 w-4 text-[#D91B24]" />
-                      <span>Pengaturan</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        switchTab('code');
-                        setMobileMoreOpen(false);
-                      }}
-                      className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
-                    >
-                      <Code2 className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
-                      <span>Kode Code.gs</span>
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      switchTab('code');
+                      setMobileMoreOpen(false);
+                    }}
+                    className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
+                  >
+                    <Code2 className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
+                    <span>Kode Code.gs</span>
+                  </button>
                 )}
               </div>
 

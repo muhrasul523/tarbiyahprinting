@@ -3,6 +3,8 @@ export interface BrandSnapshot {
   tagline: string;
   city: string;
   logoDataUrl: string;
+  previewTitle?: string;
+  previewDescription?: string;
   updatedAt?: string;
 }
 
@@ -14,6 +16,8 @@ export const DEFAULT_BRAND: BrandSnapshot = {
   tagline: 'Percetakan & Souvenir Custom',
   city: 'Makassar',
   logoDataUrl: '',
+  previewTitle: 'Tarbiyah Printing — Percetakan & Souvenir Custom',
+  previewDescription: 'Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan · Spanduk, Buku, Brosur, Stiker, Mug & Tumbler Custom',
 };
 
 export function getCachedBrand(): BrandSnapshot {
@@ -26,6 +30,8 @@ export function getCachedBrand(): BrandSnapshot {
       tagline: String(parsed.tagline || DEFAULT_BRAND.tagline),
       city: String(parsed.city || DEFAULT_BRAND.city),
       logoDataUrl: String(parsed.logoDataUrl || ''),
+      previewTitle: String(parsed.previewTitle || ''),
+      previewDescription: String(parsed.previewDescription || ''),
       updatedAt: parsed.updatedAt,
     };
   } catch {
@@ -74,6 +80,11 @@ export function applyBrandToDocument(partial: Partial<BrandSnapshot>): BrandSnap
     tagline: (partial.tagline ?? prev.tagline).trim() || DEFAULT_BRAND.tagline,
     city: (partial.city ?? prev.city).trim() || DEFAULT_BRAND.city,
     logoDataUrl: partial.logoDataUrl !== undefined ? String(partial.logoDataUrl || '') : prev.logoDataUrl,
+    previewTitle: partial.previewTitle !== undefined ? String(partial.previewTitle || '').trim() : prev.previewTitle,
+    previewDescription:
+      partial.previewDescription !== undefined
+        ? String(partial.previewDescription || '').trim()
+        : prev.previewDescription,
     updatedAt: new Date().toISOString(),
   };
 
@@ -84,11 +95,17 @@ export function applyBrandToDocument(partial: Partial<BrandSnapshot>): BrandSnap
   }
 
   if (typeof document !== 'undefined') {
-    const fullTitle = `${next.businessName} — ${next.tagline}`;
+    const fullTitle = next.previewTitle || `${next.businessName} — ${next.tagline}`;
+    const fullDesc =
+      next.previewDescription ||
+      'Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan · Spanduk, Buku, Brosur, Stiker, Mug & Tumbler Custom';
     document.title = fullTitle;
+    setMetaContent('meta[name="description"]', fullDesc);
     setMetaContent('meta[property="og:title"]', fullTitle);
+    setMetaContent('meta[property="og:description"]', fullDesc);
     setMetaContent('meta[property="og:site_name"]', next.businessName);
     setMetaContent('meta[name="twitter:title"]', fullTitle);
+    setMetaContent('meta[name="twitter:description"]', fullDesc);
     setMetaContent('meta[name="apple-mobile-web-app-title"]', next.businessName);
 
     const iconLinks = document.querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="shortcut icon"]');
@@ -349,11 +366,19 @@ export async function renderWhatsAppPreviewDataUrl(brand: BrandSnapshot, siteDom
   ctx.fillStyle = 'rgba(255,255,255,0.22)';
   ctx.fillRect(textX, 356, 680, 2);
 
-  // Deskripsi layanan
+  // Deskripsi layanan (mengikuti teks preview link kustom bila diatur)
+  const rawDesc =
+    (brand.previewDescription || '').trim() ||
+    'Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan\nSpanduk, Buku, Brosur, Stiker Kemasan, Mug, Tumbler & Souvenir';
+  const descLines = rawDesc.includes('\n')
+    ? rawDesc.split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 2)
+    : rawDesc.length > 58
+      ? [rawDesc.slice(0, rawDesc.lastIndexOf(' ', 58) > 20 ? rawDesc.lastIndexOf(' ', 58) : 58).trim(), rawDesc.slice(rawDesc.lastIndexOf(' ', 58) > 20 ? rawDesc.lastIndexOf(' ', 58) : 58).trim()]
+      : [rawDesc];
   ctx.fillStyle = '#CBD5E1';
   ctx.font = '500 22px Montserrat, "Noto Sans", sans-serif';
-  ctx.fillText('Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan', textX, 382, 710);
-  ctx.fillText('Spanduk, Buku, Brosur, Stiker Kemasan, Mug, Tumbler & Souvenir', textX, 418, 710);
+  if (descLines[0]) ctx.fillText(descLines[0], textX, 382, 710);
+  if (descLines[1]) ctx.fillText(descLines[1], textX, 418, 710);
 
   // Bar bawah domain & status siap melayani
   drawRoundedRect(ctx, textX, 476, 370, 56, 16);

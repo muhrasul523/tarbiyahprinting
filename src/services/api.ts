@@ -10,6 +10,7 @@ import type {
   Gender,
   Invoice,
   Lead,
+  LiveChatMessage,
   LoginCheckResult,
   Order,
   OrderItem,
@@ -67,6 +68,7 @@ interface LocalDatabase {
   broadcastLogs: BroadcastLog[];
   activityHistory: ActivityHistoryRecord[];
   notifications: AppNotification[];
+  liveChats: LiveChatMessage[];
   settings: AppSettings;
 }
 
@@ -827,7 +829,31 @@ function buildInitialLocalDb(): LocalDatabase {
     waGatewayToken: '',
     waDeviceKey: '',
     waWebhookAutoReply: false,
+    previewTitle: 'Tarbiyah Printing — Percetakan & Souvenir Custom',
+    previewDescription:
+      'Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan · Spanduk, Buku, Brosur, Stiker, Mug & Tumbler Custom',
   };
+
+  const liveChats: LiveChatMessage[] = [
+    {
+      id: 'WIN-DEMO01',
+      receivedAt: h(3),
+      direction: 'IN',
+      phone: '6285299881122',
+      pushName: 'Ibu Nurul Hidayah',
+      message: "Assalamu'alaikum kak, spanduk Flexi Korea saya yang kode TP-20261204-002 kira-kira selesai jam berapa besok?",
+      sentBy: '',
+    },
+    {
+      id: 'WOUT-DEMO02',
+      receivedAt: h(2.5),
+      direction: 'OUT',
+      phone: '6285299881122',
+      pushName: 'Ibu Nurul Hidayah',
+      message: "Wa'alaikumussalam Ibu Nurul, alhamdulillah saat ini sedang proses cetak. InsyaAllah besok siang sekitar pukul 14.00 WITA sudah siap diambil ya Bu.",
+      sentBy: 'Admin Operasional 1',
+    },
+  ];
 
   return {
     products,
@@ -840,6 +866,7 @@ function buildInitialLocalDb(): LocalDatabase {
     broadcastLogs: [],
     activityHistory,
     notifications,
+    liveChats,
     settings,
   };
 }
@@ -856,6 +883,7 @@ function readLocalDb(): LocalDatabase {
         adminPasswords: parsed.adminPasswords || {},
         customers: Array.isArray(parsed.customers) ? parsed.customers : fallback.customers,
         activityHistory: Array.isArray(parsed.activityHistory) ? parsed.activityHistory : fallback.activityHistory,
+        liveChats: Array.isArray(parsed.liveChats) ? parsed.liveChats : fallback.liveChats,
         admins: (parsed.admins || fallback.admins).map((a) => ({
           ...a,
           hasPassword: Boolean((parsed.adminPasswords || {})[a.id]?.hash),
@@ -1139,6 +1167,8 @@ function buildLocalPublicBootstrap(): PublicBootstrapData {
       email: db.settings.email,
       operationalHours: db.settings.operationalHours,
       logoDataUrl: db.settings.logoDataUrl,
+      previewTitle: db.settings.previewTitle || '',
+      previewDescription: db.settings.previewDescription || '',
     },
     fetchedAt: new Date().toISOString(),
   };
@@ -1631,6 +1661,8 @@ export const api = {
           stampDataUrl: db.settings.stampDataUrl,
           bankAccounts: db.settings.bankAccounts,
           invoiceFooterNote: db.settings.invoiceFooterNote,
+          previewTitle: db.settings.previewTitle || '',
+          previewDescription: db.settings.previewDescription || '',
         };
     const visibleAdmins = isSuper
       ? db.admins
@@ -1645,7 +1677,9 @@ export const api = {
       customers: [...db.customers].sort((a, b) => (b.lastOrderAt || b.createdAt).localeCompare(a.lastOrderAt || a.createdAt)),
       leads: [...db.leads].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       broadcastLogs: [...db.broadcastLogs].sort((a, b) => b.sentAt.localeCompare(a.sentAt)),
-      activityHistory: [...db.activityHistory].sort((a, b) => b.timestamp.localeCompare(a.timestamp)),
+      activityHistory: isSuper
+        ? [...db.activityHistory].sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+        : [],
       notifications: [...db.notifications].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       settings: settingsOut,
       admins: visibleAdmins,
@@ -2481,32 +2515,116 @@ export const api = {
     return log;
   },
 
+  /* ---------- LIVE CHAT WHATSAPP BERSAMA ---------- */
+
+  async getLiveChats(
+    session: AuthSession,
+    limit = 500
+  ): Promise<{ ok: boolean; messages: LiveChatMessage[]; waReady: boolean; fetchedAt: string }> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ ok: boolean; messages: LiveChatMessage[]; waReady: boolean; fetchedAt: string }>(
+        'getLiveChats',
+        { limit },
+        session.token
+      );
+    }
+    const db = readLocalDb();
+    const waReady = Boolean(
+      (db.settings.waGatewayProvider === 'wapisender' && db.settings.waGatewayToken && db.settings.waDeviceKey) ||
+        (db.settings.waGatewayProvider &&
+          db.settings.waGatewayProvider !== 'none' &&
+          db.settings.waGatewayProvider !== 'wapisender' &&
+          db.settings.waGatewayUrl &&
+          db.settings.waGatewayToken)
+    );
+    const messages = [...(db.liveChats || [])]
+      .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt))
+      .slice(-limit);
+    return {
+      ok: true,
+      messages,
+      waReady,
+      fetchedAt: new Date().toISOString(),
+    };
+  },
+
+  async sendLiveChatReply(
+    session: AuthSession,
+    payload: { phone: string; message: string; pushName?: string }
+  ): Promise<{ ok: boolean; chatMessage: LiveChatMessage; messageId?: string }> {
+    const waCheck = validateIndonesianMobile(payload.phone);
+    if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp tidak valid.');
+    const cleanedMsg = payload.message.trim();
+    if (!cleanedMsg) throw new Error('Isi pesan tidak boleh kosong.');
+
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ ok: boolean; chatMessage: LiveChatMessage; messageId?: string }>(
+        'sendLiveChatReply',
+        { phone: waCheck.normalized, message: cleanedMsg, pushName: payload.pushName || '' },
+        session.token
+      );
+    }
+
+    const db = readLocalDb();
+    const msgObj: LiveChatMessage = {
+      id: `WOUT-${Date.now().toString(36).toUpperCase()}`,
+      receivedAt: new Date().toISOString(),
+      direction: 'OUT',
+      phone: waCheck.normalized,
+      pushName: payload.pushName || '',
+      message: cleanedMsg,
+      sentBy: session.user.name,
+    };
+    db.liveChats = [...(db.liveChats || []), msgObj];
+    writeLocalDb(db);
+    return { ok: true, chatMessage: msgObj };
+  },
+
   /* ---------- PENGATURAN & TIM ADMIN ---------- */
 
   async saveSettings(
     session: AuthSession,
     payload: Partial<AppSettings> & { newSuperAdminCode?: string }
   ): Promise<void> {
-    if (session.user.role !== 'SUPER_ADMIN') {
-      throw new Error('Hanya Super Admin yang dapat mengubah pengaturan ini.');
-    }
+    const isSuper = session.user.role === 'SUPER_ADMIN';
+    // Non-Super Admin hanya boleh mengirim pengaturan profil bisnis, nota & pratinjau link
+    const safePayload: Partial<AppSettings> & { newSuperAdminCode?: string } = isSuper
+      ? payload
+      : {
+          businessName: payload.businessName,
+          tagline: payload.tagline,
+          city: payload.city,
+          address: payload.address,
+          whatsappAdmin: payload.whatsappAdmin,
+          email: payload.email,
+          operationalHours: payload.operationalHours,
+          logoDataUrl: payload.logoDataUrl,
+          stampDataUrl: payload.stampDataUrl,
+          bankAccounts: payload.bankAccounts,
+          invoiceFooterNote: payload.invoiceFooterNote,
+          previewTitle: payload.previewTitle,
+          previewDescription: payload.previewDescription,
+        };
+
     if (session.mode === 'GAS' && isGasConnected()) {
-      await callGas('saveSettings', payload as Record<string, unknown>, session.token);
+      await callGas('saveSettings', safePayload as Record<string, unknown>, session.token);
       return;
     }
     const db = readLocalDb();
     const cleanedFolder =
-      payload.driveFolderId !== undefined ? extractDriveFolderId(payload.driveFolderId) : db.settings.driveFolderId;
+      isSuper && safePayload.driveFolderId !== undefined
+        ? extractDriveFolderId(safePayload.driveFolderId)
+        : db.settings.driveFolderId;
 
     const beforeSettings = { ...db.settings, waGatewayToken: '***', waDeviceKey: '***' };
     db.settings = {
       ...db.settings,
-      ...payload,
-      whatsappAdmin: payload.whatsappAdmin ? normalizeWa(payload.whatsappAdmin) : db.settings.whatsappAdmin,
+      ...safePayload,
+      whatsappAdmin: safePayload.whatsappAdmin ? normalizeWa(safePayload.whatsappAdmin) : db.settings.whatsappAdmin,
       driveFolderId: cleanedFolder,
     };
-    if (payload.newSuperAdminCode && payload.newSuperAdminCode.trim().length >= 1) {
-      localStorage.setItem(STORAGE_KEYS.LOCAL_SUPER_CODE, payload.newSuperAdminCode.trim());
+    if (isSuper && safePayload.newSuperAdminCode && safePayload.newSuperAdminCode.trim().length >= 1) {
+      localStorage.setItem(STORAGE_KEYS.LOCAL_SUPER_CODE, safePayload.newSuperAdminCode.trim());
     }
     pushLocalHistory(
       db,
@@ -2514,8 +2632,8 @@ export const api = {
       'SETTINGS',
       'SETTINGS',
       'APP_SETTINGS',
-      'Pengaturan Usaha & Nota',
-      'Memperbarui pengaturan usaha, identitas nota, atau koneksi layanan.',
+      isSuper ? 'Pengaturan Usaha & Sistem' : 'Pengaturan Profil Bisnis & Nota',
+      'Memperbarui pengaturan profil bisnis, nota, atau koneksi layanan.',
       'Pengaturan diperbarui',
       beforeSettings,
       { ...db.settings, waGatewayToken: '***', waDeviceKey: '***' }

@@ -87,8 +87,8 @@ var TP_HEADERS = {
     'summary', 'changes_detail', 'before_snapshot', 'after_snapshot'
   ],
   WaInbox: [
-    'id', 'received_at', 'event_id', 'device_id', 'phone',
-    'push_name', 'message', 'mimetype', 'auto_replied', 'reply_summary'
+    'id', 'received_at', 'direction', 'event_id', 'device_id', 'phone',
+    'push_name', 'message', 'mimetype', 'sent_by', 'message_id', 'auto_replied', 'reply_summary'
   ],
   Settings: [
     'key', 'value', 'updated_at'
@@ -199,6 +199,8 @@ function seedInitialData_(ss) {
       wa_gateway_token: '',
       wa_device_key: '',
       wa_webhook_auto_reply: 'false',
+      preview_title: 'Tarbiyah Printing — Percetakan & Souvenir Custom',
+      preview_description: 'Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan · Spanduk, Buku, Brosur, Stiker, Mug & Tumbler Custom',
       invoice_footer_note: 'Terima kasih telah mempercayakan kebutuhan cetak & souvenir Anda kepada Tarbiyah Printing. Mohon simpan nota ini sebagai bukti transaksi resmi.'
     };
     var keys = Object.keys(defaultSettings);
@@ -508,6 +510,12 @@ function doPost(e) {
         return jsonResponse_(handleRecordManualBroadcast_(data, session));
       case 'wapiValidateNumbers':
         return jsonResponse_(handleWapiValidateNumbers_(data));
+      case 'getLiveChats':
+        return jsonResponse_(handleGetLiveChats_(data));
+      case 'sendLiveChatReply':
+        return jsonResponse_(handleSendLiveChatReply_(data, session));
+      case 'saveSettings':
+        return jsonResponse_(handleSaveSettings_(data, session));
       case 'markNotificationsRead':
         return jsonResponse_(handleMarkNotificationsRead_(data));
 
@@ -523,9 +531,6 @@ function doPost(e) {
         return jsonResponse_(handleResetAdminPassword_(data, session));
 
       // Endpoint Khusus SUPER_ADMIN
-      case 'saveSettings':
-        requireAuth_(token, 'SUPER_ADMIN');
-        return jsonResponse_(handleSaveSettings_(data, session));
       case 'wapiDeviceStatus':
         requireAuth_(token, 'SUPER_ADMIN');
         return jsonResponse_(handleWapiDeviceStatus_(data));
@@ -950,7 +955,9 @@ function handleGetPublicBootstrap_() {
     whatsappAdmin: normalizeWa_(settingsMap.whatsapp_admin || ''),
     email: settingsMap.email || '',
     operationalHours: settingsMap.operational_hours || '',
-    logoDataUrl: settingsMap.logo_data_url || ''
+    logoDataUrl: settingsMap.logo_data_url || '',
+    previewTitle: settingsMap.preview_title || '',
+    previewDescription: settingsMap.preview_description || ''
   };
 
   var response = {
@@ -1001,7 +1008,9 @@ function handleGetAdminBootstrap_(session) {
     logoDataUrl: settingsMap.logo_data_url || '',
     stampDataUrl: settingsMap.stamp_data_url || '',
     bankAccounts: safeJsonParse_(settingsMap.bank_accounts_json, []),
-    invoiceFooterNote: settingsMap.invoice_footer_note || ''
+    invoiceFooterNote: settingsMap.invoice_footer_note || '',
+    previewTitle: settingsMap.preview_title || '',
+    previewDescription: settingsMap.preview_description || ''
   };
 
   var isSuper = session.role === 'SUPER_ADMIN';
@@ -1030,7 +1039,7 @@ function handleGetAdminBootstrap_(session) {
     customers: customers,
     leads: leads,
     broadcastLogs: broadcastLogs,
-    activityHistory: activityHistory.slice(0, 500),
+    activityHistory: isSuper ? activityHistory.slice(0, 500) : [],
     notifications: notifications.slice(0, 100),
     settings: settingsOut,
     admins: admins,
@@ -2824,6 +2833,8 @@ function handleWapiSenderWebhook_(payload) {
   var autoReplied = false;
   var replySummary = '';
 
+  var autoReplyText = '';
+
   // Auto-reply opsional jika pelanggan mengetik "CEK <kode/wa>"
   if (isTruthy_(settingsMap.wa_webhook_auto_reply) && phone && /^cek(\s+|$)/i.test(text)) {
     var queryPart = text.replace(/^cek\s*/i, '').trim() || phone;
@@ -2852,36 +2863,168 @@ function handleWapiSenderWebhook_(payload) {
       }
       var repRes = dispatchWhatsAppViaGateway_(settingsMap, phone, replyMsg, '');
       autoReplied = Boolean(repRes.ok);
+      if (autoReplied) autoReplyText = replyMsg;
     } catch (autoErr) {
       replySummary = 'Gagal auto-balas: ' + autoErr.message;
     }
   }
 
   withLock_(function () {
-    var inboxSheet = ss.getSheetByName(TP_CONFIG.SHEETS.WA_INBOX);
-    if (!inboxSheet) {
-      inboxSheet = ss.insertSheet(TP_CONFIG.SHEETS.WA_INBOX);
-      inboxSheet.getRange(1, 1, 1, TP_HEADERS.WaInbox.length).setValues([TP_HEADERS.WaInbox]);
-    }
+    var inboxSheet = ensureWaInboxSheet_(ss);
     appendRowByHeaderMap_(inboxSheet, {
       id: 'WIN-' + Utilities.getUuid().slice(0, 8).toUpperCase(),
       received_at: nowIso_(),
+      direction: 'IN',
       event_id: eventId,
       device_id: incomingDevice,
       phone: phone,
       push_name: pushName,
-      message: text.slice(0, 1000),
+      message: text.slice(0, 2000),
       mimetype: mimetype,
+      sent_by: '',
+      message_id: String(payload.message_id || ''),
       auto_replied: autoReplied ? 'true' : 'false',
       reply_summary: replySummary
     });
+
+    if (autoReplied && autoReplyText) {
+      appendRowByHeaderMap_(inboxSheet, {
+        id: 'WOUT-' + Utilities.getUuid().slice(0, 8).toUpperCase(),
+        received_at: nowIso_(),
+        direction: 'OUT',
+        event_id: '',
+        device_id: incomingDevice,
+        phone: phone,
+        push_name: pushName,
+        message: autoReplyText.slice(0, 2000),
+        mimetype: '',
+        sent_by: 'Auto-Balas',
+        message_id: '',
+        auto_replied: 'false',
+        reply_summary: replySummary
+      });
+    }
   });
 
   return { ok: true, autoReplied: autoReplied };
 }
 
+function ensureWaInboxSheet_(ss) {
+  var inboxSheet = ss.getSheetByName(TP_CONFIG.SHEETS.WA_INBOX);
+  if (!inboxSheet) {
+    inboxSheet = ss.insertSheet(TP_CONFIG.SHEETS.WA_INBOX);
+    inboxSheet.getRange(1, 1, 1, TP_HEADERS.WaInbox.length).setValues([TP_HEADERS.WaInbox]);
+  } else {
+    var lastCol = inboxSheet.getLastColumn();
+    var headers = lastCol > 0
+      ? inboxSheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h).trim(); })
+      : [];
+    for (var i = 0; i < TP_HEADERS.WaInbox.length; i++) {
+      if (headers.indexOf(TP_HEADERS.WaInbox[i]) === -1) {
+        headers.push(TP_HEADERS.WaInbox[i]);
+        inboxSheet.getRange(1, headers.length).setValue(TP_HEADERS.WaInbox[i]);
+      }
+    }
+  }
+  return inboxSheet;
+}
+
+function formatLiveChatRow_(r) {
+  var dir = String(r.direction || 'IN').toUpperCase();
+  return {
+    id: String(r.id || ''),
+    receivedAt: String(r.received_at || ''),
+    direction: dir === 'OUT' ? 'OUT' : 'IN',
+    phone: normalizeWa_(r.phone || ''),
+    pushName: String(r.push_name || ''),
+    message: String(r.message || ''),
+    mimetype: String(r.mimetype || ''),
+    sentBy: String(r.sent_by || ''),
+    messageId: String(r.message_id || ''),
+    autoReplied: isTruthy_(r.auto_replied),
+    replySummary: String(r.reply_summary || '')
+  };
+}
+
+function handleGetLiveChats_(data) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+  var provider = String(settingsMap.wa_gateway_provider || 'none').toLowerCase();
+  var token = String(settingsMap.wa_gateway_token || '').trim();
+  var deviceKey = String(settingsMap.wa_device_key || '').trim();
+  var waReady = (provider === 'wapisender' && Boolean(token && deviceKey)) ||
+    (provider !== 'none' && provider !== 'wapisender' && Boolean(settingsMap.wa_gateway_url && token));
+
+  var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.WA_INBOX);
+  if (!sheet) {
+    return { ok: true, messages: [], waReady: waReady, fetchedAt: nowIso_() };
+  }
+
+  var limit = Math.min(800, Math.max(50, Number((data && data.limit) || 500)));
+  var rows = readSheetAsObjects_(sheet).map(formatLiveChatRow_).filter(function (m) {
+    return Boolean(m.phone);
+  });
+
+  rows.sort(function (a, b) {
+    return String(a.receivedAt).localeCompare(String(b.receivedAt));
+  });
+
+  if (rows.length > limit) {
+    rows = rows.slice(rows.length - limit);
+  }
+
+  return {
+    ok: true,
+    messages: rows,
+    waReady: waReady,
+    fetchedAt: nowIso_()
+  };
+}
+
+function handleSendLiveChatReply_(data, session) {
+  var phoneCheck = validateIndonesianMobile_(data.phone || data.targetWa || '');
+  if (!phoneCheck.valid) throw new Error(phoneCheck.error);
+  var message = String(data.message || '').trim();
+  if (!message) throw new Error('Isi pesan balasan tidak boleh kosong.');
+  var pushName = String(data.pushName || '').trim();
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+  var sendRes = dispatchWhatsAppViaGateway_(settingsMap, phoneCheck.normalized, message, '');
+  if (!sendRes.ok) {
+    throw new Error(sendRes.error || 'Gagal mengirim balasan WhatsApp.');
+  }
+
+  var rowObj = {
+    id: 'WOUT-' + Utilities.getUuid().slice(0, 8).toUpperCase(),
+    received_at: nowIso_(),
+    direction: 'OUT',
+    event_id: '',
+    device_id: String(settingsMap.wa_device_key || ''),
+    phone: phoneCheck.normalized,
+    push_name: pushName,
+    message: message.slice(0, 2000),
+    mimetype: '',
+    sent_by: session.name || 'Admin',
+    message_id: String(sendRes.messageId || ''),
+    auto_replied: 'false',
+    reply_summary: ''
+  };
+
+  withLock_(function () {
+    var inboxSheet = ensureWaInboxSheet_(ss);
+    appendRowByHeaderMap_(inboxSheet, rowObj);
+  });
+
+  return {
+    ok: true,
+    chatMessage: formatLiveChatRow_(rowObj),
+    messageId: sendRes.messageId || ''
+  };
+}
+
 /* ========================================================================== *
- * 8. PENGATURAN SUPER ADMIN, GOOGLE DRIVE & MANAJEMEN AKUN ADMIN
+ * 8. PENGATURAN BISNIS (ADMIN+) & BACKEND (SUPER ADMIN), GOOGLE DRIVE & TIM ADMIN
  * ========================================================================== */
 
 function handleSaveSettings_(data, session) {
@@ -2889,8 +3032,10 @@ function handleSaveSettings_(data, session) {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS);
     var props = PropertiesService.getScriptProperties();
+    var isSuper = String(session.role || '').toUpperCase() === 'SUPER_ADMIN';
 
-    var mapping = {
+    // Pengaturan identitas bisnis, nota & pratinjau link (diizinkan untuk Admin, Owner, Super Admin)
+    var businessMapping = {
       businessName: 'business_name',
       tagline: 'tagline',
       city: 'city',
@@ -2900,20 +3045,38 @@ function handleSaveSettings_(data, session) {
       operationalHours: 'operational_hours',
       logoDataUrl: 'logo_data_url',
       stampDataUrl: 'stamp_data_url',
+      invoiceFooterNote: 'invoice_footer_note',
+      previewTitle: 'preview_title',
+      previewDescription: 'preview_description'
+    };
+
+    // Pengaturan backend, Drive & WA Gateway (KHUSUS SUPER_ADMIN)
+    var backendMapping = {
       driveFolderId: 'drive_folder_id',
       waGatewayProvider: 'wa_gateway_provider',
       waGatewayUrl: 'wa_gateway_url',
       waGatewayToken: 'wa_gateway_token',
       waDeviceKey: 'wa_device_key',
-      waWebhookAutoReply: 'wa_webhook_auto_reply',
-      invoiceFooterNote: 'invoice_footer_note'
+      waWebhookAutoReply: 'wa_webhook_auto_reply'
     };
+
+    var mapping = {};
+    var bKeys = Object.keys(businessMapping);
+    for (var bi = 0; bi < bKeys.length; bi++) {
+      mapping[bKeys[bi]] = businessMapping[bKeys[bi]];
+    }
+    if (isSuper) {
+      var sKeys = Object.keys(backendMapping);
+      for (var si = 0; si < sKeys.length; si++) {
+        mapping[sKeys[si]] = backendMapping[sKeys[si]];
+      }
+    }
 
     var changedKeys = [];
     var keys = Object.keys(mapping);
     var activeSettingsMap = readSettingsMap_(sheet);
     var activeDriveFolderId = extractDriveFolderId_(
-      data.driveFolderId || activeSettingsMap.drive_folder_id || props.getProperty('DRIVE_FOLDER_ID') || ''
+      (isSuper ? data.driveFolderId : '') || activeSettingsMap.drive_folder_id || props.getProperty('DRIVE_FOLDER_ID') || ''
     );
 
     for (var i = 0; i < keys.length; i++) {
@@ -2964,7 +3127,7 @@ function handleSaveSettings_(data, session) {
       changedKeys.push('bankAccounts');
     }
 
-    if (data.newSuperAdminCode && String(data.newSuperAdminCode).trim().length >= 1) {
+    if (isSuper && data.newSuperAdminCode && String(data.newSuperAdminCode).trim().length >= 1) {
       props.setProperty('SUPER_ADMIN_CODE', String(data.newSuperAdminCode).trim());
       changedKeys.push('superAdminCode');
     }
@@ -2975,7 +3138,7 @@ function handleSaveSettings_(data, session) {
       'SETTINGS',
       'SETTINGS',
       'APP_SETTINGS',
-      'Pengaturan Usaha & Sistem',
+      isSuper ? 'Pengaturan Usaha & Sistem' : 'Pengaturan Profil Bisnis & Nota',
       'Pengaturan aplikasi diperbarui.',
       'Bagian diperbarui: ' + changedKeys.join(', '),
       null,
