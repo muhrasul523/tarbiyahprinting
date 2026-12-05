@@ -3,7 +3,9 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   Copy,
+  Download,
   ExternalLink,
+  FileSpreadsheet,
   Plus,
   Search,
   Send,
@@ -13,14 +15,22 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { AppSettings, AuthSession, BroadcastLog, Lead, Order } from '../../types';
+import type { AppSettings, AuthSession, BroadcastLog, Customer, Gender, Lead, Order } from '../../types';
 import {
   buildWaMeUrl,
   formatDateTimeId,
+  formatGenderLabel,
   formatRupiah,
   formatWaDisplay,
   normalizeWa,
+  sanitizeWaInput,
+  validateIndonesianMobile,
 } from '../../utils/formatters';
+import {
+  downloadLeadsExcelTemplate,
+  parseExcelLeadsFile,
+  parsePastedLeadsText,
+} from '../../utils/excelLeads';
 import { api } from '../../services/api';
 import type { RunInBackgroundFn } from '../../hooks/useBackgroundTasks';
 import { PaginationBar, type PageSizeOption } from '../common/PaginationBar';
@@ -28,6 +38,7 @@ import { PercentBar, TextShimmer, TypingDots } from '../common/LoadingEffects';
 
 interface BroadcastTabProps {
   orders: Order[];
+  customers: Customer[];
   leads: Lead[];
   broadcastLogs: BroadcastLog[];
   settings: AppSettings;
@@ -40,23 +51,32 @@ interface BroadcastTabProps {
 interface BroadcastTarget {
   key: string;
   name: string;
+  gender: Gender;
   waNumber: string;
+  broadcastCount: number;
   subtitle: string;
   leadId?: string;
 }
 
 const DEFAULT_CUSTOMER_TEMPLATES = [
-  "Assalamu'alaikum Bapak/Ibu {nama},\nTerima kasih telah menjadi pelanggan setia *{brand}*. Bulan ini tersedia penawaran khusus cetak spanduk, buku agenda, dan cendera mata tumbler atau mug.\n\nBalas pesan ini jika ada kebutuhan cetak terbaru ya.",
-  "Halo Bapak/Ibu {nama}, salam hangat dari *{brand}* ({kota}).\nKami siap membantu kebutuhan cetak brosur, stiker kemasan, maupun cendera mata acara berikutnya dengan harga khusus pelanggan tetap.",
+  "Assalamu'alaikum {sapaan} {nama},\nTerima kasih telah menjadi pelanggan setia *{brand}*. Bulan ini tersedia penawaran khusus cetak spanduk, buku agenda, dan cendera mata tumbler atau mug.\n\nBalas pesan ini jika ada kebutuhan cetak terbaru ya.",
+  "Halo {sapaan} {nama}, salam hangat dari *{brand}* ({kota}).\nKami siap membantu kebutuhan cetak brosur, stiker kemasan, maupun cendera mata acara berikutnya dengan harga khusus pelanggan tetap.",
 ];
 
 const DEFAULT_PROSPECT_TEMPLATES = [
-  "Assalamu'alaikum Bapak/Ibu {nama},\nPerkenalkan kami dari *{brand}* ({kota}) — Percetakan & Souvenir Custom (spanduk, buku, brosur, stiker, mug, tumbler, tas kain).\n\nJika instansi atau usaha Bapak/Ibu membutuhkan penawaran harga cetak rapi dan cepat, silakan balas pesan ini.",
-  "Halo Bapak/Ibu {nama}, butuh percetakan atau cendera mata untuk acara di {kota}?\n*{brand}* melayani cetak satuan hingga partai besar dengan patokan harga jelas dan nota resmi.",
+  "Assalamu'alaikum {sapaan} {nama},\nPerkenalkan kami dari *{brand}* ({kota}) — Percetakan & Souvenir Custom (spanduk, buku, brosur, stiker, mug, tumbler, tas kain).\n\nJika instansi atau usaha {sapaan} membutuhkan penawaran harga cetak rapi dan cepat, silakan balas pesan ini.",
+  "Halo {sapaan} {nama}, butuh percetakan atau cendera mata untuk acara di {kota}?\n*{brand}* melayani cetak satuan hingga partai besar dengan patokan harga jelas dan nota resmi.",
 ];
+
+function getSapaan(gender: Gender): string {
+  if (gender === 'LAKI_LAKI') return 'Bapak';
+  if (gender === 'PEREMPUAN') return 'Ibu';
+  return 'Bapak/Ibu';
+}
 
 export const BroadcastTab: React.FC<BroadcastTabProps> = ({
   orders,
+  customers,
   leads,
   broadcastLogs,
   settings,
@@ -67,7 +87,7 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
 }) => {
   const isSuperAdmin = session.user.role === 'SUPER_ADMIN';
   const [audience, setAudience] = useState<'CUSTOMER' | 'PROSPECT'>('CUSTOMER');
-  const [customerFilter, setCustomerFilter] = useState<'ALL' | 'LUNAS' | 'UNPAID'>('ALL');
+  const [customerFilter, setCustomerFilter] = useState<'ALL' | 'COMPLETED' | 'NEVER_SENT'>('ALL');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [page, setPage] = useState(1);
@@ -85,57 +105,69 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
   const [showLeadModal, setShowLeadModal] = useState(false);
   const [leadTab, setLeadTab] = useState<'single' | 'bulk'>('single');
   const [singleName, setSingleName] = useState('');
+  const [singleGender, setSingleGender] = useState<Gender>('');
   const [singleWa, setSingleWa] = useState('');
   const [singleCat, setSingleCat] = useState('Umum');
   const [singleNotes, setSingleNotes] = useState('');
   const [bulkText, setBulkText] = useState('');
   const [bulkCategory, setBulkCategory] = useState('Calon Pelanggan');
 
+  const existingLeadWaSet = useMemo(() => new Set(leads.map((l) => normalizeWa(l.waNumber))), [leads]);
+  const existingCustomerWaSet = useMemo(() => new Set(customers.map((c) => normalizeWa(c.waNumber))), [customers]);
+
   const customerTargets = useMemo<BroadcastTarget[]>(() => {
-    const map = new Map<
-      string,
-      { name: string; wa: string; count: number; total: number; hasUnpaid: boolean; hasLunas: boolean }
-    >();
-    for (const o of orders) {
-      const wa = normalizeWa(o.customerWa);
-      if (!wa) continue;
-      const prev = map.get(wa);
-      if (prev) {
-        prev.count += 1;
-        prev.total += o.grandTotal;
-        if (o.paymentStatus === 'LUNAS') prev.hasLunas = true;
-        else prev.hasUnpaid = true;
-      } else {
-        map.set(wa, {
-          name: o.customerName,
-          wa,
-          count: 1,
-          total: o.grandTotal,
-          hasUnpaid: o.paymentStatus !== 'LUNAS',
-          hasLunas: o.paymentStatus === 'LUNAS',
-        });
-      }
-    }
-    const result: BroadcastTarget[] = [];
-    map.forEach((c) => {
-      if (customerFilter === 'LUNAS' && !c.hasLunas) return;
-      if (customerFilter === 'UNPAID' && !c.hasUnpaid) return;
-      result.push({
-        key: c.wa,
+    // Gunakan daftar pelanggan bersih; jika masih kosong saat transisi awal, bangun dari orders
+    const sourceList: Customer[] =
+      customers.length > 0
+        ? customers
+        : Array.from(
+            orders.reduce((map, o) => {
+              const wa = normalizeWa(o.customerWa);
+              if (!wa || map.has(wa)) return map;
+              map.set(wa, {
+                id: `TMP-${wa}`,
+                name: o.customerName,
+                gender: o.customerGender,
+                waNumber: wa,
+                address: o.customerAddress,
+                completedOrderCount: o.orderStatus === 'SELESAI' ? 1 : 0,
+                totalOrderCount: 1,
+                totalSpent: o.grandTotal,
+                broadcastCount: 0,
+                lastBroadcastAt: '',
+                lastOrderAt: o.createdAt,
+                notes: '',
+                createdAt: o.createdAt,
+                updatedAt: o.updatedAt,
+              });
+              return map;
+            }, new Map<string, Customer>()).values()
+          );
+
+    return sourceList
+      .filter((c) => {
+        if (customerFilter === 'COMPLETED') return c.completedOrderCount > 0;
+        if (customerFilter === 'NEVER_SENT') return (c.broadcastCount || 0) === 0;
+        return true;
+      })
+      .map((c) => ({
+        key: c.waNumber,
         name: c.name,
-        waNumber: c.wa,
-        subtitle: `${c.count} pesanan · Total ${formatRupiah(c.total)}`,
-      });
-    });
-    return result;
-  }, [orders, customerFilter]);
+        gender: c.gender,
+        waNumber: c.waNumber,
+        broadcastCount: Number(c.broadcastCount || 0),
+        subtitle: `${formatGenderLabel(c.gender)} · Selesai ${c.completedOrderCount}× · ${formatRupiah(c.totalSpent)}`,
+      }));
+  }, [customers, orders, customerFilter]);
 
   const prospectTargets = useMemo<BroadcastTarget[]>(() => {
     return leads.map((l) => ({
       key: l.waNumber,
       name: l.name,
+      gender: l.gender,
       waNumber: l.waNumber,
-      subtitle: `${l.category} · ${l.source || 'Calon Pelanggan'}`,
+      broadcastCount: Number(l.broadcastCount || 0),
+      subtitle: `${formatGenderLabel(l.gender)} · ${l.category} · ${l.source || 'Calon Pelanggan'}`,
       leadId: l.id,
     }));
   }, [leads]);
@@ -168,6 +200,7 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
     const validTemplates = templates.filter((t) => t.trim());
     const chosen = validTemplates.length > 0 ? validTemplates[index % validTemplates.length] : '';
     return chosen
+      .replace(/\{sapaan\}/gi, getSapaan(target.gender))
       .replace(/\{nama\}/gi, target.name)
       .replace(/\{brand\}/gi, settings.businessName || 'Tarbiyah Printing')
       .replace(/\{kota\}/gi, settings.city || 'Makassar');
@@ -176,8 +209,10 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
   const previewTarget: BroadcastTarget = selectedTargets[0] ||
     filteredTargets[0] || {
       key: 'preview',
-      name: 'Bapak/Ibu Ahmad',
+      name: 'Ahmad',
+      gender: 'LAKI_LAKI',
       waNumber: '6281234567890',
+      broadcastCount: 0,
       subtitle: 'Contoh pratinjau',
     };
 
@@ -210,6 +245,20 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
     });
   };
 
+  const handleManualWaClick = (target: BroadcastTarget) => {
+    void onRunBackground({
+      label: `Mencatat siaran manual ke ${target.name}...`,
+      doneLabel: `Hitungan siaran ${target.name} bertambah (+1)`,
+      task: () =>
+        api.recordManualBroadcast(session, {
+          waNumber: target.waNumber,
+          name: target.name,
+          audience,
+        }),
+      onSuccess: () => onRefresh(),
+    });
+  };
+
   const handleStartBroadcast = async () => {
     if (selectedTargets.length === 0) {
       onNotify('Pilih minimal satu kontak penerima terlebih dahulu.', 'error');
@@ -230,6 +279,7 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
       const res = await api.sendWhatsApp(session, {
         targetWa: target.waNumber,
         message: msg,
+        isBroadcast: true,
       });
 
       if (res.ok) {
@@ -266,13 +316,30 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
 
   const handleSaveSingleLead = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!singleName.trim()) {
+      onNotify('Nama calon pelanggan wajib diisi.', 'error');
+      return;
+    }
+    if (!singleGender) {
+      onNotify('Pilih jenis kelamin calon pelanggan terlebih dahulu.', 'error');
+      return;
+    }
+    const waCheck = validateIndonesianMobile(singleWa);
+    if (!waCheck.valid) {
+      onNotify(waCheck.error || 'Nomor WhatsApp tidak valid.', 'error');
+      return;
+    }
+
     const payload = {
-      name: singleName,
-      waNumber: singleWa,
+      name: singleName.trim(),
+      gender: singleGender,
+      waNumber: waCheck.normalized,
       category: singleCat,
+      source: 'Input Manual',
       notes: singleNotes,
     };
     setSingleName('');
+    setSingleGender('');
     setSingleWa('');
     setSingleNotes('');
     setShowLeadModal(false);
@@ -288,53 +355,80 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
 
   const handleSaveBulkLeads = (e: React.FormEvent) => {
     e.preventDefault();
-    const lines = bulkText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
+    const parsed = parsePastedLeadsText(bulkText, bulkCategory, existingLeadWaSet, existingCustomerWaSet);
+    const validOnly = parsed.filter((r) => r.status === 'VALID');
 
-    const parsed: Array<{ name: string; waNumber: string; category?: string }> = [];
-    for (const line of lines) {
-      const parts = line.split(/[,;\t|]+/).map((p) => p.trim());
-      if (parts.length >= 2) {
-        const waCandidate = normalizeWa(parts[1]).length >= 10 ? parts[1] : parts[0];
-        const nameCandidate = waCandidate === parts[1] ? parts[0] : parts[1];
-        parsed.push({ name: nameCandidate || 'Calon Pelanggan', waNumber: waCandidate, category: bulkCategory });
-      } else if (normalizeWa(parts[0]).length >= 10) {
-        parsed.push({ name: 'Calon Pelanggan', waNumber: parts[0], category: bulkCategory });
-      }
-    }
-
-    if (parsed.length === 0) {
-      onNotify('Tidak ditemukan nomor WhatsApp yang sesuai. Format: Nama, 0812xxxxxxxx per baris.', 'error');
+    if (validOnly.length === 0) {
+      onNotify(
+        'Tidak ditemukan nomor WhatsApp baru yang valid. Pastikan format: Nama, L/P, 0812xxxxxxxx dan nomor belum terdaftar.',
+        'error'
+      );
       return;
     }
 
     const cat = bulkCategory;
+    const payload = validOnly.map((r) => ({
+      name: r.name,
+      gender: r.gender,
+      waNumber: r.normalizedWa,
+      category: r.category,
+      notes: r.notes,
+    }));
     setBulkText('');
     setShowLeadModal(false);
 
     void onRunBackground({
-      label: `Menambahkan ${parsed.length} kontak calon pelanggan...`,
+      label: `Menambahkan ${payload.length} kontak calon pelanggan...`,
       doneLabel: `Daftar calon pelanggan berhasil disimpan`,
-      task: () => api.bulkSaveLeads(session, parsed, cat),
+      task: () => api.bulkSaveLeads(session, payload, cat, 'Tempel Massal'),
       onSuccess: (res) => {
         onRefresh();
-        onNotify(`${res.added.length} kontak ditambahkan (${res.skipped} ganda/tidak sesuai dilewati).`);
+        onNotify(
+          `${res.added.length} kontak ditambahkan (${res.skippedExistingCustomer} sudah pelanggan, ${res.skippedDuplicate} ganda, ${res.skippedInvalid} nomor tidak valid dilewati).`
+        );
       },
       onError: (err) => onNotify(err.message, 'error'),
     });
   };
 
-  const handleFileImport = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      setBulkText(String(reader.result || ''));
-      setLeadTab('bulk');
-    };
-    reader.readAsText(file);
+    try {
+      const parsed = await parseExcelLeadsFile(file, bulkCategory, existingLeadWaSet, existingCustomerWaSet);
+      const validOnly = parsed.filter((r) => r.status === 'VALID');
+      if (validOnly.length === 0) {
+        onNotify('Tidak ada kontak baru yang valid pada berkas Excel tersebut.', 'error');
+        return;
+      }
+      setShowLeadModal(false);
+      void onRunBackground({
+        label: `Mengimpor ${validOnly.length} calon pelanggan dari ${file.name}...`,
+        doneLabel: `${validOnly.length} calon pelanggan berhasil diimpor dari Excel`,
+        task: () =>
+          api.bulkSaveLeads(
+            session,
+            validOnly.map((r) => ({
+              name: r.name,
+              gender: r.gender,
+              waNumber: r.normalizedWa,
+              category: r.category,
+              notes: r.notes,
+            })),
+            bulkCategory,
+            `Impor Excel (${file.name})`
+          ),
+        onSuccess: (res) => {
+          onRefresh();
+          onNotify(`${res.added.length} calon pelanggan berhasil diimpor dari Excel.`);
+        },
+        onError: (err) => onNotify(err.message, 'error'),
+      });
+    } catch {
+      onNotify('Gagal membaca berkas Excel. Pastikan berkas berformat .xlsx, .xls, atau .csv.', 'error');
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleDeleteLead = (leadId: string) => {
@@ -357,7 +451,7 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
             {isSuperAdmin ? 'Broadcast Customer & Calon Customer' : 'Siaran Pesan Pelanggan & Calon Pelanggan'}
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Variasi pesan bergilir dengan jeda aman, bisa dikirim otomatis maupun lewat WhatsApp langsung per kontak.
+            Setiap pengiriman otomatis maupun lewat tombol WhatsApp langsung otomatis menambah hitungan siaran pada kontak tersebut.
           </p>
         </div>
 
@@ -405,12 +499,12 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
             {audience === 'CUSTOMER' ? (
               <select
                 value={customerFilter}
-                onChange={(e) => setCustomerFilter(e.target.value as 'ALL' | 'LUNAS' | 'UNPAID')}
+                onChange={(e) => setCustomerFilter(e.target.value as 'ALL' | 'COMPLETED' | 'NEVER_SENT')}
                 className="h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs font-semibold"
               >
                 <option value="ALL">Semua Pelanggan</option>
-                <option value="LUNAS">Pernah Lunas</option>
-                <option value="UNPAID">Masih DP / Belum Bayar</option>
+                <option value="COMPLETED">Ada Pesanan Selesai</option>
+                <option value="NEVER_SENT">Belum Pernah Disiar (0×)</option>
               </select>
             ) : (
               <button
@@ -458,7 +552,18 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                         className="h-4 w-4 rounded accent-[#1E2D7D] shrink-0"
                       />
                       <div className="min-w-0">
-                        <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{target.name}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{target.name}</p>
+                          <span
+                            className={`rounded-lg px-2 py-0.5 text-[10px] font-bold tabular-nums ${
+                              target.broadcastCount > 0
+                                ? 'bg-blue-50 dark:bg-blue-950/50 text-[#1E2D7D] dark:text-blue-300'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                            }`}
+                          >
+                            Disiar {target.broadcastCount}×
+                          </span>
+                        </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
                           {formatWaDisplay(target.waNumber)} · {target.subtitle}
                         </p>
@@ -481,7 +586,8 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                         href={buildWaMeUrl(target.waNumber, msg)}
                         target="_blank"
                         rel="noopener noreferrer"
-                        title="Buka WhatsApp"
+                        onClick={() => handleManualWaClick(target)}
+                        title="Buka WhatsApp & catat hitungan siaran"
                         className="inline-flex h-9 items-center gap-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100"
                       >
                         <span>WhatsApp</span>
@@ -530,9 +636,10 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Gunakan kata kunci <code className="font-mono text-[#D91B24]">{'{nama}'}</code>,{' '}
+              Kata kunci otomatis: <code className="font-mono text-[#D91B24]">{'{sapaan}'}</code> (Bapak/Ibu sesuai jenis kelamin),{' '}
+              <code className="font-mono text-[#D91B24]">{'{nama}'}</code>,{' '}
               <code className="font-mono text-[#D91B24]">{'{brand}'}</code>, dan{' '}
-              <code className="font-mono text-[#D91B24]">{'{kota}'}</code>. Setiap variasi pesan otomatis bergantian untuk penerima berikutnya.
+              <code className="font-mono text-[#D91B24]">{'{kota}'}</code>.
             </p>
 
             <div className="space-y-3">
@@ -775,7 +882,7 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                       leadTab === 'bulk' ? 'bg-white dark:bg-slate-900 text-[#1E2D7D] dark:text-white shadow-xs' : 'text-slate-500'
                     }`}
                   >
-                    Tempel Banyak / Unggah Daftar
+                    Tempel Banyak / Impor Excel
                   </button>
                 </div>
 
@@ -792,16 +899,41 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                         className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm"
                       />
                     </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1">Jenis Kelamin *</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(
+                          [
+                            { value: 'LAKI_LAKI', label: 'Laki-laki' },
+                            { value: 'PEREMPUAN', label: 'Perempuan' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setSingleGender(opt.value)}
+                            className={`h-10 rounded-xl border text-xs font-bold cursor-pointer ${
+                              singleGender === opt.value
+                                ? 'bg-[#1E2D7D] border-[#1E2D7D] text-white'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-bold mb-1">Nomor WhatsApp *</label>
                         <input
                           type="tel"
+                          inputMode="numeric"
                           required
                           value={singleWa}
-                          onChange={(e) => setSingleWa(e.target.value)}
-                          placeholder="0812xxxxxxxx"
-                          className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm"
+                          onChange={(e) => setSingleWa(sanitizeWaInput(e.target.value, false))}
+                          placeholder="081234567890"
+                          className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm tabular-nums"
                         />
                       </div>
                       <div>
@@ -834,19 +966,38 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                   </form>
                 ) : (
                   <form onSubmit={handleSaveBulkLeads} className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-bold">Daftar Kontak (1 baris = Nama, Nomor WA)</label>
-                      <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 cursor-pointer hover:underline">
-                        <Upload className="h-3.5 w-3.5" />
-                        <span>Pilih Berkas Daftar</span>
-                        <input type="file" accept=".csv,.txt" onChange={handleFileImport} className="hidden" />
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 p-3">
+                      <label className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer hover:underline">
+                        <FileSpreadsheet className="h-4 w-4" />
+                        <span>Impor Langsung File Excel (.xlsx / .csv)</span>
+                        <input
+                          type="file"
+                          accept=".xlsx,.xls,.csv"
+                          onChange={(e) => void handleExcelUpload(e)}
+                          className="hidden"
+                        />
                       </label>
+                      <button
+                        type="button"
+                        onClick={downloadLeadsExcelTemplate}
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1E2D7D] dark:text-blue-300 hover:underline cursor-pointer"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Unduh Contoh</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold">Atau Tempel Daftar (1 baris: Nama, L/P, Nomor WA)</label>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                        <Upload className="h-3 w-3" /> Otomatis cegah ganda
+                      </span>
                     </div>
                     <textarea
-                      rows={6}
+                      rows={5}
                       value={bulkText}
                       onChange={(e) => setBulkText(e.target.value)}
-                      placeholder={'SDIT Al-Azhar, 081234567891\nUMKM Kue Makmur, 085211223344\n082199887766'}
+                      placeholder={'Ahmad Fauzi, L, 081234567891\nIbu Rahma, P, 085211223344'}
                       className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-3 font-mono text-xs"
                     />
                     <div>

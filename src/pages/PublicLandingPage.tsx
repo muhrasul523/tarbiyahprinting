@@ -20,20 +20,24 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { Order, OrderItem, OrderStatus, Product, PublicOrderRecord, PublicProfile, ThemeMode } from '../types';
-import { api, getCachedPublicBootstrap } from '../services/api';
+import type { Gender, Order, OrderItem, Product, PublicOrderRecord, PublicProfile, ThemeMode } from '../types';
+import { api, getCachedPublicBootstrap, type WaDispatchStatus } from '../services/api';
 import {
   BRAND_IMAGES,
   buildWaMeUrl,
   formatDateId,
+  formatDateTimeId,
+  formatGenderLabel,
   formatNumber,
   formatRupiah,
   formatWaDisplay,
-  getProductImage,
-  isSafeHttpUrl,
-  normalizeWa,
+  getOrderProgressPercent,
   getOrderStatusMeta,
   getPaymentStatusMeta,
+  getProductImage,
+  ORDER_STATUS_PIPELINE,
+  sanitizeWaInput,
+  validateIndonesianMobile,
 } from '../utils/formatters';
 import { BrandLogo } from '../components/common/BrandLogo';
 import { SearchableSelect } from '../components/common/SearchableSelect';
@@ -70,19 +74,7 @@ const DEFAULT_PROFILE: PublicProfile = {
   logoDataUrl: '',
 };
 
-const PROGRESS_STEPS: Array<{ status: OrderStatus; label: string; percent: number }> = [
-  { status: 'BARU', label: 'Diterima', percent: 20 },
-  { status: 'DESAIN', label: 'Desain', percent: 45 },
-  { status: 'PRODUKSI', label: 'Pengerjaan', percent: 72 },
-  { status: 'SIAP_AMBIL', label: 'Siap Diambil', percent: 90 },
-  { status: 'SELESAI', label: 'Selesai', percent: 100 },
-];
 
-function getOrderProgressPercent(status: OrderStatus): number {
-  if (status === 'DIBATALKAN') return 0;
-  const found = PROGRESS_STEPS.find((s) => s.status === status);
-  return found ? found.percent : 20;
-}
 
 function readRecentLookups(): string[] {
   try {
@@ -132,14 +124,15 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
   // Formulir Pemesanan Mandiri
   const [cartRows, setCartRows] = useState<CartRow[]>([]);
   const [customerName, setCustomerName] = useState('');
+  const [customerGender, setCustomerGender] = useState<Gender>('');
   const [customerWa, setCustomerWa] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
-  const [designUrl, setDesignUrl] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitPercent, setSubmitPercent] = useState(0);
   const [formError, setFormError] = useState('');
   const [submittedOrder, setSubmittedOrder] = useState<Order | null>(null);
+  const [submittedWaDispatch, setSubmittedWaDispatch] = useState<WaDispatchStatus | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -343,17 +336,17 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
     setFormError('');
 
     const cleanName = customerName.trim();
-    const normWa = normalizeWa(customerWa);
     if (!cleanName) {
       setFormError('Mohon isi nama lengkap atau nama instansi Anda.');
       return;
     }
-    if (!normWa || normWa.length < 10 || normWa.length > 15) {
-      setFormError('Mohon masukkan nomor WhatsApp yang aktif (contoh: 081234567890).');
+    if (!customerGender) {
+      setFormError('Mohon pilih jenis kelamin pemesan (Laki-laki atau Perempuan).');
       return;
     }
-    if (designUrl.trim() && !isSafeHttpUrl(designUrl.trim())) {
-      setFormError('Tautan desain harus diawali https:// atau http://');
+    const waCheck = validateIndonesianMobile(customerWa);
+    if (!waCheck.valid) {
+      setFormError(waCheck.error || 'Mohon masukkan nomor WhatsApp Indonesia yang aktif (contoh: 081234567890).');
       return;
     }
 
@@ -381,19 +374,20 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
     try {
       const res = await api.createPublicOrder({
         customerName: cleanName,
-        customerWa: normWa,
+        customerGender,
+        customerWa: waCheck.normalized,
         customerAddress: customerAddress.trim(),
         items,
         notes: notes.trim(),
-        designUrl: designUrl.trim(),
       });
       setSubmitPercent(100);
       setSubmittedOrder(res.order);
+      setSubmittedWaDispatch(res.waDispatch || null);
       setRecentLookups(saveRecentLookup(res.order.orderCode));
       setCustomerName('');
+      setCustomerGender('');
       setCustomerWa('');
       setCustomerAddress('');
-      setDesignUrl('');
       setNotes('');
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Gagal mengirim pesanan. Silakan coba kembali.');
@@ -413,10 +407,20 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         `Assalamu'alaikum Admin ${profile.businessName},`,
         `Saya baru saja mengirim pesanan mandiri:`,
         `Kode Pesanan: *${submittedOrder.orderCode}*`,
-        `Nama: ${submittedOrder.customerName}`,
+        `Nama: ${submittedOrder.customerName} (${formatGenderLabel(submittedOrder.customerGender)})`,
+        `Nomor WA: ${submittedOrder.customerWa}`,
+        ``,
+        `Rincian Produk:`,
+        ...submittedOrder.items.map(
+          (it, idx) => `${idx + 1}. ${it.productName} (${it.sizeSpec}) — ${it.qty} ${it.unit}`
+        ),
         `Perkiraan Total: *${formatRupiah(submittedOrder.grandTotal)}*`,
-        `Mohon konfirmasi antrean desain dan pembayaran uang muka. Terima kasih.`,
-      ].join('\n')
+        submittedOrder.notes ? `Catatan: ${submittedOrder.notes}` : '',
+        ``,
+        `Berikut saya kirimkan berkas desain langsung melalui chat ini. Mohon konfirmasi antrean cetak dan uang muka. Terima kasih.`,
+      ]
+        .filter(Boolean)
+        .join('\n')
     : '';
 
   return (
@@ -889,32 +893,56 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                             </div>
                           </div>
 
-                          {/* Tahap Pengerjaan */}
+                          {/* Tahap Pengerjaan 7 Tahap */}
                           {ord.orderStatus !== 'DIBATALKAN' && (
-                            <div className="space-y-2 rounded-2xl bg-white dark:bg-slate-900 p-3.5 border border-slate-200/70 dark:border-slate-800">
+                            <div className="space-y-2.5 rounded-2xl bg-white dark:bg-slate-900 p-3.5 border border-slate-200/70 dark:border-slate-800">
                               <PercentBar
                                 percent={pct}
                                 label={`Tahap Pengerjaan: ${stMeta.label}`}
                                 tone={ord.orderStatus === 'SELESAI' ? 'emerald' : 'brand'}
                                 compact
                               />
-                              <div className="grid grid-cols-5 gap-1 pt-1 text-center text-[10px] font-semibold">
-                                {PROGRESS_STEPS.map((step) => {
+                              <div className="grid grid-cols-7 gap-1 pt-1 text-center text-[9px] sm:text-[10px] font-semibold">
+                                {ORDER_STATUS_PIPELINE.map((step) => {
                                   const reached = pct >= step.percent;
                                   return (
                                     <span
                                       key={step.status}
-                                      className={
+                                      className={`truncate ${
                                         reached
                                           ? 'text-[#1E2D7D] dark:text-blue-300 font-bold'
                                           : 'text-slate-400 dark:text-slate-600'
-                                      }
+                                      }`}
+                                      title={step.label}
                                     >
-                                      {step.label}
+                                      {step.shortLabel}
                                     </span>
                                   );
                                 })}
                               </div>
+                              {ord.statusNote && (
+                                <p className="rounded-xl bg-slate-50 dark:bg-slate-800/70 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-300">
+                                  <strong>Catatan Terkini:</strong> {ord.statusNote}
+                                </p>
+                              )}
+                              {ord.statusHistory && ord.statusHistory.length > 0 && (
+                                <details className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  <summary className="cursor-pointer font-semibold text-[#1E2D7D] dark:text-blue-300 hover:underline">
+                                    Lihat riwayat tahap ({ord.statusHistory.length})
+                                  </summary>
+                                  <ol className="mt-2 space-y-1.5 border-l-2 border-slate-200 dark:border-slate-700 pl-3">
+                                    {[...ord.statusHistory].reverse().map((entry, hIdx) => (
+                                      <li key={hIdx} className="leading-snug">
+                                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                                          {getOrderStatusMeta(entry.status).label}
+                                        </span>{' '}
+                                        <span className="text-slate-400">· {formatDateTimeId(entry.at)}</span>
+                                        {entry.note && <p className="text-slate-500 dark:text-slate-400">{entry.note}</p>}
+                                      </li>
+                                    ))}
+                                  </ol>
+                                </details>
+                              )}
                             </div>
                           )}
 
@@ -1025,8 +1053,8 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
               },
               {
                 num: '02',
-                title: 'Isi Formulir Pesanan',
-                desc: 'Masukkan data pemesan, nomor WhatsApp aktif, catatan ukuran, atau tautan berkas desain Anda.',
+                title: 'Isi Formulir & Kirim Desain via WA',
+                desc: 'Masukkan nama, jenis kelamin, dan nomor WhatsApp aktif Anda, lalu kirim berkas desain langsung lewat chat WhatsApp admin.',
               },
               {
                 num: '03',
@@ -1128,7 +1156,15 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500 dark:text-slate-400">Pemesan</span>
-                        <span className="font-semibold text-slate-900 dark:text-white">{submittedOrder.customerName}</span>
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {submittedOrder.customerName} ({formatGenderLabel(submittedOrder.customerGender)})
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500 dark:text-slate-400">Nomor WhatsApp</span>
+                        <span className="font-mono text-xs font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                          {formatWaDisplay(submittedOrder.customerWa)}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500 dark:text-slate-400">Perkiraan Total</span>
@@ -1138,6 +1174,16 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                       </div>
                     </div>
 
+                    {submittedWaDispatch && (submittedWaDispatch.customerSent || submittedWaDispatch.adminSent) ? (
+                      <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200">
+                        Pemberitahuan pesanan telah dikirim otomatis melalui WhatsApp. Silakan tekan tombol hijau di bawah untuk mengirimkan berkas desain Anda ke admin.
+                      </div>
+                    ) : (
+                      <div className="rounded-2xl border border-blue-200 dark:border-blue-800/60 bg-blue-50/70 dark:bg-blue-950/30 px-4 py-3 text-xs text-[#1E2D7D] dark:text-blue-200">
+                        Langkah berikutnya: ketuk tombol <strong>Kirim Rincian &amp; Berkas Desain via WhatsApp</strong> di bawah agar pesanan cepat dikonfirmasi admin beserta berkas desain Anda.
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap gap-3">
                       <a
                         href={buildWaMeUrl(profile.whatsappAdmin, confirmWaMessage)}
@@ -1146,7 +1192,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                         className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 transition-colors"
                       >
                         <MessageCircle className="h-4 w-4" />
-                        <span>Konfirmasi Lewat WhatsApp Admin</span>
+                        <span>Kirim Rincian &amp; Berkas Desain via WhatsApp</span>
                       </a>
                       <button
                         type="button"
@@ -1330,27 +1376,58 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                             required
                             value={customerName}
                             onChange={(e) => setCustomerName(e.target.value)}
-                            placeholder="Contoh: Bapak Ahmad / SDIT Al-Bina"
+                            placeholder="Contoh: Ahmad / SDIT Al-Bina"
                             className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
                           />
                         </div>
 
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                            Nomor WhatsApp Aktif <span className="text-[#D91B24]">*</span>
+                            Jenis Kelamin <span className="text-[#D91B24]">*</span>
                           </label>
-                          <input
-                            type="tel"
-                            required
-                            value={customerWa}
-                            onChange={(e) => setCustomerWa(e.target.value)}
-                            placeholder="0812xxxxxxxx"
-                            className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 font-mono text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
-                          />
+                          <div className="grid grid-cols-2 gap-2">
+                            {(
+                              [
+                                { value: 'LAKI_LAKI', label: 'Laki-laki' },
+                                { value: 'PEREMPUAN', label: 'Perempuan' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => setCustomerGender(opt.value)}
+                                className={`h-11 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                                  customerGender === opt.value
+                                    ? 'border-[#1E2D7D] bg-[#1E2D7D] text-white'
+                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            Nomor WhatsApp Aktif <span className="text-[#D91B24]">*</span>
+                          </label>
+                          <input
+                            type="tel"
+                            inputMode="numeric"
+                            required
+                            value={customerWa}
+                            onChange={(e) => setCustomerWa(sanitizeWaInput(e.target.value, false))}
+                            placeholder="081234567890 atau 6281234567890"
+                            className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+                          />
+                          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            Hanya angka nomor ponsel Indonesia (otomatis disimpan berformat 628...).
+                          </p>
+                        </div>
+
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                             Alamat / Lokasi Pengiriman
@@ -1363,19 +1440,13 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                             className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
                           />
                         </div>
+                      </div>
 
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                            Tautan Berkas Desain (Opsional)
-                          </label>
-                          <input
-                            type="url"
-                            value={designUrl}
-                            onChange={(e) => setDesignUrl(e.target.value)}
-                            placeholder="https://drive.google.com/..."
-                            className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
-                          />
-                        </div>
+                      <div className="flex items-start gap-3 rounded-2xl border border-emerald-200/80 dark:border-emerald-800/50 bg-emerald-50/60 dark:bg-emerald-950/25 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200">
+                        <MessageCircle className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+                        <p className="leading-relaxed">
+                          <strong>Pengiriman Berkas Desain:</strong> Tidak perlu mengunggah berkas di sini. Setelah menekan <em>Kirim Pesanan</em>, Anda dapat langsung mengirimkan berkas desain (PDF, CDR, AI, JPG, PNG) lewat chat WhatsApp admin.
+                        </p>
                       </div>
 
                       <div>

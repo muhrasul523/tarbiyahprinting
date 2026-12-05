@@ -2,11 +2,15 @@ export type Role = 'ADMIN' | 'OWNER' | 'SUPER_ADMIN';
 
 export type PaymentStatus = 'BELUM_BAYAR' | 'DP' | 'LUNAS';
 
+export type Gender = 'LAKI_LAKI' | 'PEREMPUAN' | '';
+
 export type OrderStatus =
-  | 'BARU'
-  | 'DESAIN'
-  | 'PRODUKSI'
-  | 'SIAP_AMBIL'
+  | 'MENUNGGU_KONFIRMASI'
+  | 'KONFIRMASI_DESAIN'
+  | 'ANTRIAN_CETAK'
+  | 'SEDANG_PRODUKSI'
+  | 'FINISHING_QC'
+  | 'SIAP_DIAMBIL'
   | 'SELESAI'
   | 'DIBATALKAN';
 
@@ -14,10 +18,18 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type ContainerWidth = 'full95' | 'standard' | 'full';
 
+export interface OrderStatusHistoryEntry {
+  status: OrderStatus;
+  note?: string;
+  by: string;
+  at: string;
+}
+
 export interface PublicOrderRecord {
   id: string;
   orderCode: string;
   customerName: string;
+  customerGender?: Gender;
   items: OrderItem[];
   totalQty: number;
   grandTotal: number;
@@ -25,6 +37,8 @@ export interface PublicOrderRecord {
   remainingAmount: number;
   paymentStatus: PaymentStatus;
   orderStatus: OrderStatus;
+  statusNote?: string;
+  statusHistory?: OrderStatusHistoryEntry[];
   createdAt: string;
   updatedAt: string;
   invoices: Array<{
@@ -72,6 +86,7 @@ export interface Order {
   orderCode: string;
   source: 'WEB' | 'ADMIN';
   customerName: string;
+  customerGender: Gender;
   customerWa: string;
   customerAddress: string;
   items: OrderItem[];
@@ -84,8 +99,9 @@ export interface Order {
   remainingAmount: number;
   paymentStatus: PaymentStatus;
   orderStatus: OrderStatus;
+  statusNote: string;
+  statusHistory: OrderStatusHistoryEntry[];
   notes: string;
-  designUrl: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -148,8 +164,19 @@ export interface AdminUser {
   waNumber: string;
   role: Role;
   isActive: boolean;
+  hasPassword: boolean;
   createdAt: string;
   lastLogin: string;
+}
+
+export interface LoginCheckResult {
+  exists: boolean;
+  hasPassword: boolean;
+  isActive: boolean;
+  displayName: string;
+  role: Role;
+  waNumber: string;
+  isSuperDot?: boolean;
 }
 
 export interface SessionUser {
@@ -166,15 +193,35 @@ export interface AuthSession {
   mode: 'GAS' | 'LOCAL';
 }
 
+export interface Customer {
+  id: string;
+  name: string;
+  gender: Gender;
+  waNumber: string;
+  address: string;
+  completedOrderCount: number;
+  totalOrderCount: number;
+  totalSpent: number;
+  broadcastCount: number;
+  lastBroadcastAt: string;
+  lastOrderAt: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Lead {
   id: string;
   name: string;
+  gender: Gender;
   waNumber: string;
   category: string;
   source: string;
   notes: string;
+  broadcastCount: number;
   lastBroadcastAt: string;
   createdAt: string;
+  updatedAt: string;
 }
 
 export interface BroadcastLog {
@@ -186,6 +233,42 @@ export interface BroadcastLog {
   templatePreview: string;
   sentBy: string;
   sentAt: string;
+}
+
+export interface ActivityHistoryRecord {
+  id: string;
+  timestamp: string;
+  actorName: string;
+  actorRole: string;
+  actorWa: string;
+  action:
+    | 'CREATE'
+    | 'UPDATE'
+    | 'DELETE'
+    | 'STATUS_CHANGE'
+    | 'PAYMENT_UPDATE'
+    | 'BROADCAST'
+    | 'PROMOTE'
+    | 'LOGIN'
+    | 'PASSWORD_SET'
+    | 'SETTINGS'
+    | string;
+  entityType:
+    | 'ORDER'
+    | 'CUSTOMER'
+    | 'LEAD'
+    | 'PRODUCT'
+    | 'INVOICE'
+    | 'ADMIN'
+    | 'BROADCAST'
+    | 'SETTINGS'
+    | string;
+  entityId: string;
+  entityLabel: string;
+  summary: string;
+  changesDetail: string;
+  beforeSnapshot: string;
+  afterSnapshot: string;
 }
 
 export interface AppNotification {
@@ -209,8 +292,10 @@ export interface AdminBootstrapData {
   orders: Order[];
   products: Product[];
   invoices: Invoice[];
+  customers: Customer[];
   leads: Lead[];
   broadcastLogs: BroadcastLog[];
+  activityHistory: ActivityHistoryRecord[];
   notifications: AppNotification[];
   settings: AppSettings;
   admins: AdminUser[];

@@ -29,8 +29,10 @@ var TP_CONFIG = {
     INVOICES: 'Invoices',
     ADMINS: 'Admins',
     SESSIONS: 'Sessions',
+    CUSTOMERS: 'Customers',
     LEADS: 'Leads',
     BROADCAST_LOGS: 'BroadcastLogs',
+    ACTIVITY_HISTORY: 'ActivityHistory',
     SETTINGS: 'Settings',
     NOTIFICATIONS: 'Notifications'
   }
@@ -38,11 +40,11 @@ var TP_CONFIG = {
 
 var TP_HEADERS = {
   Orders: [
-    'id', 'order_code', 'source', 'customer_name', 'customer_wa',
+    'id', 'order_code', 'source', 'customer_name', 'customer_gender', 'customer_wa',
     'customer_address', 'items_json', 'total_qty', 'subtotal', 'discount',
     'grand_total', 'dp_amount', 'paid_amount', 'remaining_amount',
-    'payment_status', 'order_status', 'notes', 'design_url',
-    'created_by', 'created_at', 'updated_at'
+    'payment_status', 'order_status', 'status_note', 'status_history_json',
+    'notes', 'created_by', 'created_at', 'updated_at'
   ],
   Products: [
     'id', 'code', 'name', 'category', 'unit', 'base_price',
@@ -57,19 +59,31 @@ var TP_HEADERS = {
     'sent_status', 'sent_at', 'notes'
   ],
   Admins: [
-    'id', 'name', 'wa_number', 'role', 'is_active', 'created_at', 'last_login'
+    'id', 'name', 'wa_number', 'role', 'is_active',
+    'password_hash', 'password_salt', 'created_at', 'last_login'
   ],
   Sessions: [
     'token', 'admin_id', 'name', 'wa_number', 'role',
     'created_at', 'expires_at', 'last_seen'
   ],
+  Customers: [
+    'id', 'name', 'gender', 'wa_number', 'address',
+    'completed_order_count', 'total_order_count', 'total_spent',
+    'broadcast_count', 'last_broadcast_at', 'last_order_at',
+    'notes', 'created_at', 'updated_at'
+  ],
   Leads: [
-    'id', 'name', 'wa_number', 'category', 'source',
-    'notes', 'last_broadcast_at', 'created_at'
+    'id', 'name', 'gender', 'wa_number', 'category', 'source',
+    'notes', 'broadcast_count', 'last_broadcast_at', 'created_at', 'updated_at'
   ],
   BroadcastLogs: [
     'id', 'audience', 'target_count', 'success_count', 'failed_count',
     'template_preview', 'sent_by', 'sent_at'
+  ],
+  ActivityHistory: [
+    'id', 'timestamp', 'actor_name', 'actor_role', 'actor_wa',
+    'action', 'entity_type', 'entity_id', 'entity_label',
+    'summary', 'changes_detail', 'before_snapshot', 'after_snapshot'
   ],
   Settings: [
     'key', 'value', 'updated_at'
@@ -80,8 +94,9 @@ var TP_HEADERS = {
 };
 
 var TEXT_COLUMNS = [
-  'customer_wa', 'wa_number', 'order_code', 'invoice_number',
-  'code', 'token', 'id', 'order_id', 'admin_id', 'ref_id'
+  'customer_wa', 'wa_number', 'actor_wa', 'order_code', 'invoice_number',
+  'code', 'token', 'id', 'order_id', 'admin_id', 'ref_id', 'entity_id',
+  'password_hash', 'password_salt'
 ];
 
 /* ========================================================================== *
@@ -136,6 +151,7 @@ function setupDatabase() {
     }
 
     seedInitialData_(ss);
+    syncExistingOrdersToCustomers_(ss);
     ensureDailyTriggers_();
     clearPublicCache_();
 
@@ -424,6 +440,12 @@ function doPost(e) {
     if (action === 'lookupPublicOrders') {
       return jsonResponse_(handleLookupPublicOrders_(data));
     }
+    if (action === 'checkLoginAccount') {
+      return jsonResponse_(handleCheckLoginAccount_(data));
+    }
+    if (action === 'setInitialPasswordAndLogin') {
+      return jsonResponse_(handleSetInitialPasswordAndLogin_(data));
+    }
     if (action === 'login') {
       return jsonResponse_(handleLogin_(data));
     }
@@ -434,14 +456,14 @@ function doPost(e) {
       return jsonResponse_(handleLogout_(token));
     }
 
-    // Endpoint Terproteksi (Admin & Super Admin)
+    // Endpoint Terproteksi (Admin, Owner & Super Admin)
     var session = requireAuth_(token, 'ADMIN');
 
     switch (action) {
       case 'getAdminBootstrap':
         return jsonResponse_(handleGetAdminBootstrap_(session));
       case 'createAdminOrder':
-        return jsonResponse_(handleCreateOrder_(data, 'ADMIN', session.name));
+        return jsonResponse_(handleCreateOrder_(data, 'ADMIN', session.name, session));
       case 'updateOrder':
         return jsonResponse_(handleUpdateOrder_(data, session));
       case 'updateOrderPayment':
@@ -449,23 +471,29 @@ function doPost(e) {
       case 'deleteOrder':
         return jsonResponse_(handleDeleteOrder_(data, session));
       case 'saveProduct':
-        return jsonResponse_(handleSaveProduct_(data));
+        return jsonResponse_(handleSaveProduct_(data, session));
       case 'deleteProduct':
-        return jsonResponse_(handleDeleteProduct_(data));
+        return jsonResponse_(handleDeleteProduct_(data, session));
       case 'createInvoiceVersion':
         return jsonResponse_(handleCreateInvoiceVersion_(data, session));
       case 'markInvoiceSent':
-        return jsonResponse_(handleMarkInvoiceSent_(data));
+        return jsonResponse_(handleMarkInvoiceSent_(data, session));
+      case 'saveCustomer':
+        return jsonResponse_(handleSaveCustomer_(data, session));
+      case 'deleteCustomer':
+        return jsonResponse_(handleDeleteCustomer_(data, session));
       case 'saveLead':
-        return jsonResponse_(handleSaveLead_(data));
+        return jsonResponse_(handleSaveLead_(data, session));
       case 'bulkSaveLeads':
-        return jsonResponse_(handleBulkSaveLeads_(data));
+        return jsonResponse_(handleBulkSaveLeads_(data, session));
       case 'deleteLead':
-        return jsonResponse_(handleDeleteLead_(data));
+        return jsonResponse_(handleDeleteLead_(data, session));
       case 'sendWhatsApp':
         return jsonResponse_(handleSendWhatsApp_(data, session));
       case 'sendBroadcastBatch':
         return jsonResponse_(handleSendBroadcastBatch_(data, session));
+      case 'recordManualBroadcast':
+        return jsonResponse_(handleRecordManualBroadcast_(data, session));
       case 'markNotificationsRead':
         return jsonResponse_(handleMarkNotificationsRead_(data));
 
@@ -476,11 +504,14 @@ function doPost(e) {
       case 'deleteAdmin':
         requireAuth_(token, 'OWNER');
         return jsonResponse_(handleDeleteAdmin_(data, session));
+      case 'resetAdminPassword':
+        requireAuth_(token, 'OWNER');
+        return jsonResponse_(handleResetAdminPassword_(data, session));
 
       // Endpoint Khusus SUPER_ADMIN
       case 'saveSettings':
         requireAuth_(token, 'SUPER_ADMIN');
-        return jsonResponse_(handleSaveSettings_(data));
+        return jsonResponse_(handleSaveSettings_(data, session));
       case 'uploadDriveAsset':
         requireAuth_(token, 'SUPER_ADMIN');
         return jsonResponse_(handleUploadDriveAsset_(data));
@@ -496,100 +527,212 @@ function doPost(e) {
 }
 
 /* ========================================================================== *
- * 3. AUTENTIKASI & SESI PERSISTEN ("CUKUP LOGIN SEKALI SAJA")
+ * 3. AUTENTIKASI 2-LANGKAH (WA + PASSWORD PER USER) & SESI PERSISTEN
  * ========================================================================== */
+
+function findLoginAccount_(ss, rawIdentifier) {
+  var adminsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS);
+  if (!adminsSheet) {
+    setupDatabase();
+    adminsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS);
+  }
+  var input = String(rawIdentifier || '').trim();
+  if (!input) {
+    throw new Error('Masukkan nomor WhatsApp terdaftar.');
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var superCode = String(props.getProperty('SUPER_ADMIN_CODE') || TP_CONFIG.DEFAULT_SUPER_ADMIN_CODE).trim();
+  var admins = readSheetAsObjects_(adminsSheet);
+
+  // Pengecualian khusus Super Admin: boleh menggunakan "." (atau kode akses super admin)
+  if (input === '.' || (superCode && input === superCode)) {
+    for (var i = 0; i < admins.length; i++) {
+      if (String(admins[i].role).toUpperCase() === 'SUPER_ADMIN' && isTruthy_(admins[i].is_active)) {
+        return { account: admins[i], isSuperDot: true, sheet: adminsSheet };
+      }
+    }
+    throw new Error('Akun Super Admin aktif tidak ditemukan.');
+  }
+
+  // Selain titik ".", input WA wajib angka saja (tidak boleh huruf atau tanda baca)
+  if (!/^\d+$/.test(input)) {
+    throw new Error('Isian hanya menerima angka nomor WhatsApp tanpa huruf atau tanda baca.');
+  }
+
+  var waCheck = validateIndonesianMobile_(input);
+  if (!waCheck.valid) {
+    throw new Error(waCheck.error);
+  }
+
+  for (var j = 0; j < admins.length; j++) {
+    if (normalizeWa_(admins[j].wa_number) === waCheck.normalized) {
+      return { account: admins[j], isSuperDot: false, sheet: adminsSheet };
+    }
+  }
+  return { account: null, isSuperDot: false, sheet: adminsSheet };
+}
+
+function handleCheckLoginAccount_(data) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var lookup = findLoginAccount_(ss, data.identifier);
+  if (!lookup.account) {
+    return {
+      ok: false,
+      exists: false,
+      error: 'Nomor WhatsApp belum terdaftar sebagai admin. Hubungi Pemilik atau Super Admin.'
+    };
+  }
+  var acc = lookup.account;
+  if (!isTruthy_(acc.is_active)) {
+    return {
+      ok: false,
+      exists: true,
+      isActive: false,
+      error: 'Akun ini sedang dinonaktifkan. Hubungi Pemilik atau Super Admin.'
+    };
+  }
+  var hasPassword = Boolean(String(acc.password_hash || '').trim());
+  return {
+    ok: true,
+    exists: true,
+    isActive: true,
+    hasPassword: hasPassword,
+    displayName: String(acc.name || 'Admin'),
+    role: String(acc.role || 'ADMIN').toUpperCase(),
+    waNumber: normalizeWa_(acc.wa_number || ''),
+    isSuperDot: lookup.isSuperDot
+  };
+}
+
+function createSessionForAccount_(ss, adminsSheet, acc) {
+  var sessionsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.SESSIONS);
+  var token = 'TP_' + Utilities.getUuid().replace(/-/g, '') + '_' + new Date().getTime();
+  var now = new Date();
+  var expires = new Date(now.getTime() + TP_CONFIG.SESSION_TTL_DAYS * 24 * 60 * 60 * 1000);
+
+  var sessionObj = {
+    token: token,
+    admin_id: String(acc.id || 'ADM'),
+    name: String(acc.name || 'Admin'),
+    wa_number: normalizeWa_(acc.wa_number || ''),
+    role: String(acc.role || 'ADMIN').toUpperCase(),
+    created_at: now.toISOString(),
+    expires_at: expires.toISOString(),
+    last_seen: now.toISOString()
+  };
+
+  appendRowByHeaderMap_(sessionsSheet, sessionObj);
+  updateRowByHeaderMap_(adminsSheet, 'id', acc.id, { last_login: now.toISOString() });
+
+  return {
+    ok: true,
+    token: token,
+    user: {
+      id: sessionObj.admin_id,
+      name: sessionObj.name,
+      waNumber: sessionObj.wa_number,
+      role: sessionObj.role
+    },
+    expiresAt: sessionObj.expires_at
+  };
+}
+
+function handleSetInitialPasswordAndLogin_(data) {
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var lookup = findLoginAccount_(ss, data.identifier);
+    if (!lookup.account) {
+      return { ok: false, error: 'Akun tidak ditemukan.' };
+    }
+    var acc = lookup.account;
+    if (!isTruthy_(acc.is_active)) {
+      return { ok: false, error: 'Akun ini sedang dinonaktifkan.' };
+    }
+    if (String(acc.password_hash || '').trim()) {
+      return { ok: false, error: 'Kata sandi akun ini sudah pernah dibuat. Silakan masuk menggunakan kata sandi Anda.' };
+    }
+
+    var password = String(data.password || '');
+    var confirmPassword = String(data.confirmPassword || '');
+    if (password.length < 6) {
+      return { ok: false, error: 'Kata sandi minimal 6 karakter.' };
+    }
+    if (password !== confirmPassword) {
+      return { ok: false, error: 'Konfirmasi kata sandi tidak cocok.' };
+    }
+
+    var salt = Utilities.getUuid().replace(/-/g, '');
+    var hash = hashPassword_(password, salt);
+
+    updateRowByHeaderMap_(lookup.sheet, 'id', acc.id, {
+      password_hash: hash,
+      password_salt: salt
+    });
+
+    var res = createSessionForAccount_(ss, lookup.sheet, acc);
+    logActivity_(
+      ss,
+      res.user,
+      'PASSWORD_SET',
+      'ADMIN',
+      acc.id,
+      acc.name,
+      'Kata sandi awal dibuat untuk akun ' + acc.name + ' dan berhasil masuk.',
+      'Status kata sandi: Belum diatur → Sudah diatur',
+      null,
+      { id: acc.id, name: acc.name, waNumber: normalizeWa_(acc.wa_number), role: acc.role }
+    );
+    return res;
+  });
+}
 
 function handleLogin_(data) {
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var adminsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS);
-    var sessionsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.SESSIONS);
-    if (!adminsSheet || !sessionsSheet) {
-      setupDatabase();
-      adminsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS);
-      sessionsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.SESSIONS);
+    var lookup = findLoginAccount_(ss, data.identifier);
+    if (!lookup.account) {
+      return { ok: false, error: 'Nomor WhatsApp belum terdaftar.' };
+    }
+    var acc = lookup.account;
+    if (!isTruthy_(acc.is_active)) {
+      return { ok: false, error: 'Akun ini sedang dinonaktifkan. Hubungi Pemilik atau Super Admin.' };
     }
 
-    var input = String(data.identifier || '').trim();
-    if (!input) {
-      return { ok: false, error: 'Masukkan Nomor WA terdaftar atau Kode Akses.' };
+    var storedHash = String(acc.password_hash || '').trim();
+    var storedSalt = String(acc.password_salt || '').trim();
+    if (!storedHash) {
+      return {
+        ok: false,
+        needsPasswordSetup: true,
+        error: 'Kata sandi belum dibuat untuk akun ini. Silakan buat kata sandi terlebih dahulu.'
+      };
     }
 
-    var props = PropertiesService.getScriptProperties();
-    var superCode = String(props.getProperty('SUPER_ADMIN_CODE') || TP_CONFIG.DEFAULT_SUPER_ADMIN_CODE).trim();
-
-    var matchedAdmin = null;
-    var admins = readSheetAsObjects_(adminsSheet);
-
-    // 1. Cek apakah input cocok dengan Kode Akses Super Admin
-    if (superCode && input === superCode) {
-      for (var i = 0; i < admins.length; i++) {
-        if (String(admins[i].role).toUpperCase() === 'SUPER_ADMIN' && isTruthy_(admins[i].is_active)) {
-          matchedAdmin = admins[i];
-          break;
-        }
-      }
-      if (!matchedAdmin) {
-        matchedAdmin = {
-          id: 'SUPER-ROOT',
-          name: 'Super Admin',
-          wa_number: '',
-          role: 'SUPER_ADMIN'
-        };
-      }
-    } else {
-      // 2. Cek berdasarkan Nomor WA terdaftar & aktif
-      var normWa = normalizeWa_(input);
-      if (!normWa || normWa.length < 10) {
-        return { ok: false, error: 'Nomor WA atau Kode Akses tidak valid.' };
-      }
-      for (var j = 0; j < admins.length; j++) {
-        if (normalizeWa_(admins[j].wa_number) === normWa) {
-          if (!isTruthy_(admins[j].is_active)) {
-            return { ok: false, error: 'Akun admin ini sedang dinonaktifkan. Hubungi Super Admin.' };
-          }
-          matchedAdmin = admins[j];
-          break;
-        }
-      }
+    var password = String(data.password || '');
+    if (!password) {
+      return { ok: false, error: 'Masukkan kata sandi Anda.' };
     }
 
-    if (!matchedAdmin) {
-      return { ok: false, error: 'Nomor WA tidak terdaftar atau Kode Akses salah.' };
+    var computedHash = hashPassword_(password, storedSalt);
+    if (!safeCompare_(computedHash, storedHash)) {
+      return { ok: false, error: 'Kata sandi salah. Periksa kembali dan coba lagi.' };
     }
 
-    var token = 'TP_' + Utilities.getUuid().replace(/-/g, '') + '_' + new Date().getTime();
-    var now = new Date();
-    var expires = new Date(now.getTime() + TP_CONFIG.SESSION_TTL_DAYS * 24 * 60 * 60 * 1000);
-
-    var sessionObj = {
-      token: token,
-      admin_id: String(matchedAdmin.id || 'ADM'),
-      name: String(matchedAdmin.name || 'Admin'),
-      wa_number: normalizeWa_(matchedAdmin.wa_number || ''),
-      role: String(matchedAdmin.role || 'ADMIN').toUpperCase(),
-      created_at: now.toISOString(),
-      expires_at: expires.toISOString(),
-      last_seen: now.toISOString()
-    };
-
-    appendRowByHeaderMap_(sessionsSheet, sessionObj);
-
-    if (matchedAdmin.id && matchedAdmin.id !== 'SUPER-ROOT') {
-      updateRowByHeaderMap_(adminsSheet, 'id', matchedAdmin.id, { last_login: now.toISOString() });
-    }
-
-    return {
-      ok: true,
-      token: token,
-      user: {
-        id: sessionObj.admin_id,
-        name: sessionObj.name,
-        waNumber: sessionObj.wa_number,
-        role: sessionObj.role
-      },
-      expiresAt: sessionObj.expires_at
-    };
+    var res = createSessionForAccount_(ss, lookup.sheet, acc);
+    logActivity_(
+      ss,
+      res.user,
+      'LOGIN',
+      'ADMIN',
+      acc.id,
+      acc.name,
+      acc.name + ' masuk ke ruang kerja.',
+      '',
+      null,
+      null
+    );
+    return res;
   });
 }
 
@@ -722,6 +865,7 @@ function handleLookupPublicOrders_(data) {
         id: formatted.id,
         orderCode: formatted.orderCode,
         customerName: formatted.customerName,
+        customerGender: formatted.customerGender,
         items: formatted.items,
         totalQty: formatted.totalQty,
         grandTotal: formatted.grandTotal,
@@ -729,6 +873,8 @@ function handleLookupPublicOrders_(data) {
         remainingAmount: formatted.remainingAmount,
         paymentStatus: formatted.paymentStatus,
         orderStatus: formatted.orderStatus,
+        statusNote: formatted.statusNote,
+        statusHistory: formatted.statusHistory,
         createdAt: formatted.createdAt,
         updatedAt: formatted.updatedAt,
         invoices: relatedInvs
@@ -800,13 +946,18 @@ function handleGetAdminBootstrap_(session) {
   var orders = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ORDERS)).map(formatOrderOut_);
   var products = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.PRODUCTS)).map(formatProductOut_);
   var invoices = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.INVOICES)).map(formatInvoiceOut_);
+  var customers = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS)).map(formatCustomerOut_);
   var leads = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.LEADS)).map(formatLeadOut_);
   var broadcastLogs = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_LOGS)).map(formatBroadcastLogOut_);
+  var activityHistory = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ACTIVITY_HISTORY)).map(formatActivityHistoryOut_);
   var notifications = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.NOTIFICATIONS)).map(formatNotificationOut_);
   var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
 
   orders.sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
   invoices.sort(function (a, b) { return String(b.issuedAt).localeCompare(String(a.issuedAt)); });
+  customers.sort(function (a, b) { return String(b.lastOrderAt || b.createdAt).localeCompare(String(a.lastOrderAt || a.createdAt)); });
+  leads.sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+  activityHistory.sort(function (a, b) { return String(b.timestamp).localeCompare(String(a.timestamp)); });
   notifications.sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
   products.sort(function (a, b) { return a.sortOrder - b.sortOrder; });
 
@@ -845,8 +996,10 @@ function handleGetAdminBootstrap_(session) {
     orders: orders,
     products: products,
     invoices: invoices,
+    customers: customers,
     leads: leads,
     broadcastLogs: broadcastLogs,
+    activityHistory: activityHistory.slice(0, 500),
     notifications: notifications.slice(0, 100),
     settings: settingsOut,
     admins: admins,
@@ -858,20 +1011,23 @@ function handleGetAdminBootstrap_(session) {
  * 5. PESANAN & RIWAYAT NOTA (BELUM BAYAR -> DP -> LUNAS)
  * ========================================================================== */
 
-function handleCreateOrder_(data, source, actorName) {
+function handleCreateOrder_(data, source, actorName, session) {
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var ordersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.ORDERS);
     var invoicesSheet = ss.getSheetByName(TP_CONFIG.SHEETS.INVOICES);
+    var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
 
     var customerName = String(data.customerName || '').trim();
-    var customerWa = normalizeWa_(data.customerWa || '');
+    var customerGender = normalizeGender_(data.customerGender || '');
+    var waCheck = validateIndonesianMobile_(data.customerWa || '');
     var items = Array.isArray(data.items) ? data.items : [];
 
     if (!customerName) throw new Error('Nama pelanggan wajib diisi.');
-    if (!customerWa || customerWa.length < 10) throw new Error('Nomor WhatsApp pelanggan tidak valid.');
+    if (!waCheck.valid) throw new Error(waCheck.error);
     if (items.length === 0) throw new Error('Minimal satu produk harus dipilih.');
 
+    var customerWa = waCheck.normalized;
     var totalQty = 0;
     var subtotal = 0;
     var normalizedItems = [];
@@ -908,12 +1064,16 @@ function handleCreateOrder_(data, source, actorName) {
     var now = nowIso_();
     var id = 'ORD-' + Utilities.getUuid().slice(0, 8).toUpperCase();
     var orderCode = generateOrderCode_(ordersSheet);
+    var initStatus = normalizeOrderStatus_(data.orderStatus || 'MENUNGGU_KONFIRMASI');
+    var statusNote = String(data.statusNote || (source === 'WEB' ? 'Pesanan mandiri diterima.' : 'Pesanan dicatat oleh admin.')).trim();
+    var statusHistory = [{ status: initStatus, note: statusNote, by: actorName, at: now }];
 
     var orderRow = {
       id: id,
       order_code: orderCode,
       source: source,
       customer_name: customerName,
+      customer_gender: customerGender,
       customer_wa: customerWa,
       customer_address: String(data.customerAddress || '').trim(),
       items_json: JSON.stringify(normalizedItems),
@@ -925,9 +1085,10 @@ function handleCreateOrder_(data, source, actorName) {
       paid_amount: paidAmount,
       remaining_amount: remainingAmount,
       payment_status: paymentStatus,
-      order_status: String(data.orderStatus || 'BARU').toUpperCase(),
+      order_status: initStatus,
+      status_note: statusNote,
+      status_history_json: JSON.stringify(statusHistory),
       notes: String(data.notes || '').trim(),
-      design_url: String(data.designUrl || '').trim(),
       created_by: actorName,
       created_at: now,
       updated_at: now
@@ -938,6 +1099,10 @@ function handleCreateOrder_(data, source, actorName) {
     // Otomatis terbitkan Nota Versi 1 sesuai status pembayaran awal
     var invoiceRow = createInvoiceRecord_(invoicesSheet, orderRow, 1, actorName, 'Nota awal diterbitkan otomatis.');
 
+    // Otomatis simpan/promosikan ke Database Pelanggan (hapus dari Calon Pelanggan jika sebelumnya prospek)
+    var actor = session || { name: actorName, role: source === 'WEB' ? 'PUBLIK' : 'ADMIN', waNumber: customerWa };
+    upsertCustomerFromOrder_(ss, orderRow, actor);
+
     // Catat Notifikasi
     addNotification_(
       ss,
@@ -947,10 +1112,28 @@ function handleCreateOrder_(data, source, actorName) {
       id
     );
 
+    // Catat Riwayat Aktivitas Global
+    logActivity_(
+      ss,
+      actor,
+      'CREATE',
+      'ORDER',
+      id,
+      orderCode + ' · ' + customerName,
+      'Pesanan baru ' + orderCode + ' dari ' + customerName + ' (Rp ' + formatNumberId_(grandTotal) + ').',
+      'Status: ' + orderStatusLabel_(initStatus) + '; Pembayaran: ' + statusLabel_(paymentStatus),
+      null,
+      formatOrderOut_(orderRow)
+    );
+
+    // Kirim pemberitahuan pesanan masuk via WhatsApp Gateway (ke Pelanggan & Admin)
+    var waDispatch = sendNewOrderWhatsAppNotifications_(settingsMap, orderRow, normalizedItems);
+
     return {
       ok: true,
       order: formatOrderOut_(orderRow),
-      invoice: formatInvoiceOut_(invoiceRow)
+      invoice: formatInvoiceOut_(invoiceRow),
+      waDispatch: waDispatch
     };
   });
 }
@@ -972,13 +1155,39 @@ function handleUpdateOrder_(data, session) {
     }
     if (!existing) throw new Error('Pesanan tidak ditemukan.');
 
-    var patch = { updated_at: nowIso_() };
+    var beforeOut = formatOrderOut_(existing);
+    var now = nowIso_();
+    var patch = { updated_at: now };
     if (data.customerName !== undefined) patch.customer_name = String(data.customerName).trim();
-    if (data.customerWa !== undefined) patch.customer_wa = normalizeWa_(data.customerWa);
+    if (data.customerGender !== undefined) patch.customer_gender = normalizeGender_(data.customerGender);
+    if (data.customerWa !== undefined) {
+      var waCheck = validateIndonesianMobile_(data.customerWa);
+      if (!waCheck.valid) throw new Error(waCheck.error);
+      patch.customer_wa = waCheck.normalized;
+    }
     if (data.customerAddress !== undefined) patch.customer_address = String(data.customerAddress).trim();
-    if (data.orderStatus !== undefined) patch.order_status = String(data.orderStatus).toUpperCase();
     if (data.notes !== undefined) patch.notes = String(data.notes).trim();
-    if (data.designUrl !== undefined) patch.design_url = String(data.designUrl).trim();
+
+    var statusChanged = false;
+    if (data.orderStatus !== undefined) {
+      var nextStatus = normalizeOrderStatus_(data.orderStatus);
+      var prevStatus = normalizeOrderStatus_(existing.order_status);
+      var noteText = data.statusNote !== undefined ? String(data.statusNote || '').trim() : '';
+      patch.order_status = nextStatus;
+      if (data.statusNote !== undefined) patch.status_note = noteText;
+      if (nextStatus !== prevStatus || noteText) {
+        statusChanged = nextStatus !== prevStatus;
+        var hist = safeJsonParse_(existing.status_history_json, []);
+        if (!Array.isArray(hist)) hist = [];
+        hist.push({
+          status: nextStatus,
+          note: noteText || ('Status diperbarui ke ' + orderStatusLabel_(nextStatus)),
+          by: session.name,
+          at: now
+        });
+        patch.status_history_json = JSON.stringify(hist);
+      }
+    }
 
     if (Array.isArray(data.items) && data.items.length > 0) {
       var totalQty = 0;
@@ -1013,7 +1222,69 @@ function handleUpdateOrder_(data, session) {
     updateRowByHeaderMap_(ordersSheet, 'id', id, patch);
 
     var updated = Object.assign({}, existing, patch);
-    return { ok: true, order: formatOrderOut_(updated) };
+    var afterOut = formatOrderOut_(updated);
+
+    // Hitung ulang statistik pelanggan (terutama jumlah pesanan SELESAI)
+    recalculateCustomerStats_(ss, normalizeWa_(updated.customer_wa));
+    if (normalizeWa_(existing.customer_wa) !== normalizeWa_(updated.customer_wa)) {
+      recalculateCustomerStats_(ss, normalizeWa_(existing.customer_wa));
+    }
+
+    var diffText = buildDiffSummary_(
+      {
+        customerName: beforeOut.customerName,
+        customerWa: beforeOut.customerWa,
+        orderStatus: orderStatusLabel_(beforeOut.orderStatus),
+        statusNote: beforeOut.statusNote,
+        grandTotal: beforeOut.grandTotal,
+        notes: beforeOut.notes
+      },
+      {
+        customerName: afterOut.customerName,
+        customerWa: afterOut.customerWa,
+        orderStatus: orderStatusLabel_(afterOut.orderStatus),
+        statusNote: afterOut.statusNote,
+        grandTotal: afterOut.grandTotal,
+        notes: afterOut.notes
+      },
+      {
+        customerName: 'Nama',
+        customerWa: 'Nomor WA',
+        orderStatus: 'Status Pesanan',
+        statusNote: 'Catatan Progres',
+        grandTotal: 'Total Tagihan',
+        notes: 'Catatan'
+      }
+    );
+
+    logActivity_(
+      ss,
+      session,
+      statusChanged ? 'STATUS_CHANGE' : 'UPDATE',
+      'ORDER',
+      id,
+      afterOut.orderCode + ' · ' + afterOut.customerName,
+      statusChanged
+        ? 'Status pesanan ' + afterOut.orderCode + ' diubah: ' + orderStatusLabel_(beforeOut.orderStatus) + ' → ' + orderStatusLabel_(afterOut.orderStatus)
+        : 'Data pesanan ' + afterOut.orderCode + ' diperbarui.',
+      diffText,
+      beforeOut,
+      afterOut
+    );
+
+    if (statusChanged && data.notifyWa) {
+      var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+      var waMsg = [
+        "Assalamu'alaikum Bapak/Ibu " + afterOut.customerName + ',',
+        'Pembaruan pesanan *' + afterOut.orderCode + '* di *' + (settingsMap.business_name || 'Tarbiyah Printing') + '*:',
+        'Tahap saat ini: *' + orderStatusLabel_(afterOut.orderStatus) + '*',
+        afterOut.statusNote ? ('Catatan: ' + afterOut.statusNote) : '',
+        'Terima kasih.'
+      ].filter(Boolean).join('\n');
+      dispatchWhatsAppViaGateway_(settingsMap, afterOut.customerWa, waMsg, '');
+    }
+
+    return { ok: true, order: afterOut };
   });
 }
 
@@ -1039,6 +1310,7 @@ function handleUpdateOrderPayment_(data, session) {
     }
     if (!existing) throw new Error('Pesanan tidak ditemukan.');
 
+    var beforeOut = formatOrderOut_(existing);
     var grandTotal = Number(existing.grand_total || 0);
     var paidAmount = 0;
     if (newStatus === 'LUNAS') {
@@ -1058,8 +1330,8 @@ function handleUpdateOrderPayment_(data, session) {
 
     updateRowByHeaderMap_(ordersSheet, 'id', orderId, patch);
     var updatedOrder = Object.assign({}, existing, patch);
+    var afterOut = formatOrderOut_(updatedOrder);
 
-    // Hitung versi nota berikutnya untuk pesanan yang sama (Alur DP -> Lunas menerbitkan nota baru)
     var allInvoices = readSheetAsObjects_(invoicesSheet);
     var maxVersion = 0;
     for (var k = 0; k < allInvoices.length; k++) {
@@ -1088,9 +1360,22 @@ function handleUpdateOrderPayment_(data, session) {
       orderId
     );
 
+    logActivity_(
+      ss,
+      session,
+      'PAYMENT_UPDATE',
+      'ORDER',
+      orderId,
+      afterOut.orderCode + ' · ' + afterOut.customerName,
+      'Pembayaran ' + afterOut.orderCode + ' diubah: ' + statusLabel_(beforeOut.paymentStatus) + ' → ' + statusLabel_(newStatus) + ' (terbit ' + newInvoice.invoice_number + ').',
+      'Pembayaran: ' + statusLabel_(beforeOut.paymentStatus) + ' → ' + statusLabel_(newStatus) + '; Dibayar: Rp ' + formatNumberId_(beforeOut.paidAmount) + ' → Rp ' + formatNumberId_(paidAmount),
+      beforeOut,
+      afterOut
+    );
+
     return {
       ok: true,
-      order: formatOrderOut_(updatedOrder),
+      order: afterOut,
       invoice: formatInvoiceOut_(newInvoice)
     };
   });
@@ -1127,20 +1412,45 @@ function handleCreateInvoiceVersion_(data, session) {
       session.name,
       String(data.notes || 'Revisi nota diterbitkan manual oleh admin.')
     );
+    logActivity_(
+      ss,
+      session,
+      'CREATE',
+      'INVOICE',
+      inv.id,
+      inv.invoice_number,
+      'Revisi nota ' + inv.invoice_number + ' diterbitkan untuk ' + order.customer_name + '.',
+      'Versi nota: V' + inv.version,
+      null,
+      formatInvoiceOut_(inv)
+    );
     return { ok: true, invoice: formatInvoiceOut_(inv) };
   });
 }
 
-function handleMarkInvoiceSent_(data) {
+function handleMarkInvoiceSent_(data, session) {
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.INVOICES);
     var invoiceId = String(data.invoiceId || '');
     if (!invoiceId) throw new Error('ID nota wajib diisi.');
+    var channel = String(data.channel || 'TERKIRIM');
     updateRowByHeaderMap_(sheet, 'id', invoiceId, {
-      sent_status: String(data.channel || 'TERKIRIM'),
+      sent_status: channel,
       sent_at: nowIso_()
     });
+    logActivity_(
+      ss,
+      session,
+      'UPDATE',
+      'INVOICE',
+      invoiceId,
+      invoiceId,
+      'Status pengiriman nota ditandai: ' + channel,
+      'Status kirim: ' + channel,
+      null,
+      { id: invoiceId, sentStatus: channel }
+    );
     return { ok: true };
   });
 }
@@ -1151,7 +1461,33 @@ function handleDeleteOrder_(data, session) {
     var ordersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.ORDERS);
     var id = String(data.id || '');
     if (!id) throw new Error('ID pesanan wajib diisi.');
+
+    var rows = readSheetAsObjects_(ordersSheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === id) {
+        target = rows[i];
+        break;
+      }
+    }
+    if (!target) throw new Error('Pesanan tidak ditemukan.');
+
+    var beforeOut = formatOrderOut_(target);
     deleteRowByKey_(ordersSheet, 'id', id);
+    recalculateCustomerStats_(ss, beforeOut.customerWa);
+
+    logActivity_(
+      ss,
+      session,
+      'DELETE',
+      'ORDER',
+      id,
+      beforeOut.orderCode + ' · ' + beforeOut.customerName,
+      'Pesanan ' + beforeOut.orderCode + ' (' + beforeOut.customerName + ', Rp ' + formatNumberId_(beforeOut.grandTotal) + ') dihapus.',
+      'Data pesanan dihapus (rekaman lengkap tersimpan di riwayat ini).',
+      beforeOut,
+      null
+    );
     return { ok: true };
   });
 }
@@ -1189,13 +1525,22 @@ function createInvoiceRecord_(invoicesSheet, orderRow, version, actorName, notes
  * 6. MANAJEMEN PRODUK / BARANG JUALAN
  * ========================================================================== */
 
-function handleSaveProduct_(data) {
+function handleSaveProduct_(data, session) {
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.PRODUCTS);
     var id = String(data.id || '').trim();
     var isNew = !id;
-    if (isNew) {
+    var existingRow = null;
+    if (!isNew) {
+      var all = readSheetAsObjects_(sheet);
+      for (var i = 0; i < all.length; i++) {
+        if (String(all[i].id) === id) {
+          existingRow = all[i];
+          break;
+        }
+      }
+    } else {
       id = 'PRD-' + Utilities.getUuid().slice(0, 6).toUpperCase();
     }
 
@@ -1225,102 +1570,660 @@ function handleSaveProduct_(data) {
       if (!updated) appendRowByHeaderMap_(sheet, rowObj);
     }
 
+    var beforeOut = existingRow ? formatProductOut_(existingRow) : null;
+    var afterOut = formatProductOut_(rowObj);
+    var diff = beforeOut
+      ? buildDiffSummary_(
+          { name: beforeOut.name, category: beforeOut.category, basePrice: beforeOut.basePrice, isActive: beforeOut.isActive ? 'Aktif' : 'Nonaktif' },
+          { name: afterOut.name, category: afterOut.category, basePrice: afterOut.basePrice, isActive: afterOut.isActive ? 'Aktif' : 'Nonaktif' },
+          { name: 'Nama Produk', category: 'Kategori', basePrice: 'Harga Dasar', isActive: 'Status' }
+        )
+      : 'Produk baru ditambahkan (Rp ' + formatNumberId_(afterOut.basePrice) + '/' + afterOut.unit + ')';
+
+    logActivity_(
+      ss,
+      session,
+      isNew ? 'CREATE' : 'UPDATE',
+      'PRODUCT',
+      id,
+      afterOut.name,
+      (isNew ? 'Menambahkan produk ' : 'Memperbarui produk ') + afterOut.name,
+      diff,
+      beforeOut,
+      afterOut
+    );
+
     clearPublicCache_();
-    return { ok: true, product: formatProductOut_(rowObj) };
+    return { ok: true, product: afterOut };
   });
 }
 
-function handleDeleteProduct_(data) {
+function handleDeleteProduct_(data, session) {
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.PRODUCTS);
     var id = String(data.id || '');
     if (!id) throw new Error('ID produk wajib diisi.');
+
+    var rows = readSheetAsObjects_(sheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === id) {
+        target = rows[i];
+        break;
+      }
+    }
+    var beforeOut = target ? formatProductOut_(target) : null;
     deleteRowByKey_(sheet, 'id', id);
     clearPublicCache_();
+
+    logActivity_(
+      ss,
+      session,
+      'DELETE',
+      'PRODUCT',
+      id,
+      beforeOut ? beforeOut.name : id,
+      'Menghapus produk ' + (beforeOut ? beforeOut.name : id),
+      'Data produk dihapus (rekaman lengkap tersimpan di riwayat ini).',
+      beforeOut,
+      null
+    );
     return { ok: true };
   });
 }
 
 /* ========================================================================== *
- * 7. PROSPEK (CALON CUSTOMER) & BROADCAST WHATSAPP / EMAIL
+ * 7. DATABASE PELANGGAN (CUSTOMERS) & CALON PELANGGAN (LEADS) TANPA DUPLIKAT
  * ========================================================================== */
 
-function handleSaveLead_(data) {
+function syncExistingOrdersToCustomers_(ss) {
+  var ordersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.ORDERS);
+  var customersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS);
+  var leadsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.LEADS);
+  if (!ordersSheet || !customersSheet) return;
+
+  var orders = readSheetAsObjects_(ordersSheet);
+  var customers = readSheetAsObjects_(customersSheet);
+  var leads = leadsSheet ? readSheetAsObjects_(leadsSheet) : [];
+
+  var customerMap = {};
+  for (var i = 0; i < customers.length; i++) {
+    var cWa = normalizeWa_(customers[i].wa_number);
+    if (cWa) customerMap[cWa] = customers[i];
+  }
+  var leadMap = {};
+  for (var j = 0; j < leads.length; j++) {
+    var lWa = normalizeWa_(leads[j].wa_number);
+    if (lWa) leadMap[lWa] = leads[j];
+  }
+
+  var grouped = {};
+  for (var k = 0; k < orders.length; k++) {
+    var o = orders[k];
+    var waCheck = validateIndonesianMobile_(o.customer_wa || '');
+    if (!waCheck.valid) continue;
+    var wa = waCheck.normalized;
+    var st = normalizeOrderStatus_(o.order_status);
+    if (!grouped[wa]) {
+      grouped[wa] = {
+        name: String(o.customer_name || 'Pelanggan').trim(),
+        gender: normalizeGender_(o.customer_gender || ''),
+        address: String(o.customer_address || '').trim(),
+        completedCount: 0,
+        totalCount: 0,
+        totalSpent: 0,
+        lastOrderAt: String(o.created_at || nowIso_())
+      };
+    }
+    if (st !== 'DIBATALKAN') {
+      grouped[wa].totalCount += 1;
+      grouped[wa].totalSpent += Number(o.grand_total || 0);
+    }
+    if (st === 'SELESAI') {
+      grouped[wa].completedCount += 1;
+    }
+    if (String(o.created_at || '') > grouped[wa].lastOrderAt) {
+      grouped[wa].lastOrderAt = String(o.created_at || '');
+      if (o.customer_name) grouped[wa].name = String(o.customer_name).trim();
+      if (o.customer_gender) grouped[wa].gender = normalizeGender_(o.customer_gender);
+      if (o.customer_address) grouped[wa].address = String(o.customer_address).trim();
+    }
+  }
+
+  var waKeys = Object.keys(grouped);
+  for (var m = 0; m < waKeys.length; m++) {
+    var waKey = waKeys[m];
+    var g = grouped[waKey];
+    var fromLead = leadMap[waKey];
+    if (customerMap[waKey]) {
+      updateRowByHeaderMap_(customersSheet, 'id', customerMap[waKey].id, {
+        completed_order_count: g.completedCount,
+        total_order_count: g.totalCount,
+        total_spent: g.totalSpent,
+        last_order_at: g.lastOrderAt,
+        updated_at: nowIso_()
+      });
+    } else {
+      appendRowByHeaderMap_(customersSheet, {
+        id: 'CUS-' + Utilities.getUuid().slice(0, 6).toUpperCase(),
+        name: g.name,
+        gender: g.gender || (fromLead ? normalizeGender_(fromLead.gender) : ''),
+        wa_number: waKey,
+        address: g.address,
+        completed_order_count: g.completedCount,
+        total_order_count: g.totalCount,
+        total_spent: g.totalSpent,
+        broadcast_count: fromLead ? Number(fromLead.broadcast_count || 0) : 0,
+        last_broadcast_at: fromLead ? String(fromLead.last_broadcast_at || '') : '',
+        last_order_at: g.lastOrderAt,
+        notes: fromLead ? String(fromLead.notes || '') : '',
+        created_at: nowIso_(),
+        updated_at: nowIso_()
+      });
+    }
+    if (fromLead && leadsSheet) {
+      deleteRowByKey_(leadsSheet, 'id', fromLead.id);
+    }
+  }
+}
+
+function upsertCustomerFromOrder_(ss, orderRow, actor) {
+  var customersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS);
+  var leadsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.LEADS);
+  if (!customersSheet) return;
+
+  var wa = normalizeWa_(orderRow.customer_wa);
+  var customers = readSheetAsObjects_(customersSheet);
+  var existingCustomer = null;
+  for (var i = 0; i < customers.length; i++) {
+    if (normalizeWa_(customers[i].wa_number) === wa) {
+      existingCustomer = customers[i];
+      break;
+    }
+  }
+
+  // Cek apakah nomor WA ini sebelumnya ada di Calon Pelanggan (Leads) -> promosikan otomatis!
+  var promotedLead = null;
+  if (leadsSheet) {
+    var leads = readSheetAsObjects_(leadsSheet);
+    for (var j = 0; j < leads.length; j++) {
+      if (normalizeWa_(leads[j].wa_number) === wa) {
+        promotedLead = leads[j];
+        deleteRowByKey_(leadsSheet, 'id', leads[j].id);
+        break;
+      }
+    }
+  }
+
+  var now = nowIso_();
+  var nextGender = normalizeGender_(orderRow.customer_gender || '') ||
+    (existingCustomer ? normalizeGender_(existingCustomer.gender) : '') ||
+    (promotedLead ? normalizeGender_(promotedLead.gender) : '');
+
+  if (existingCustomer) {
+    updateRowByHeaderMap_(customersSheet, 'id', existingCustomer.id, {
+      name: String(orderRow.customer_name || existingCustomer.name).trim(),
+      gender: nextGender,
+      address: String(orderRow.customer_address || existingCustomer.address || '').trim(),
+      broadcast_count: Number(existingCustomer.broadcast_count || 0) + (promotedLead ? Number(promotedLead.broadcast_count || 0) : 0),
+      last_order_at: now,
+      updated_at: now
+    });
+  } else {
+    var newCustomerRow = {
+      id: 'CUS-' + Utilities.getUuid().slice(0, 6).toUpperCase(),
+      name: String(orderRow.customer_name || 'Pelanggan').trim(),
+      gender: nextGender,
+      wa_number: wa,
+      address: String(orderRow.customer_address || '').trim(),
+      completed_order_count: 0,
+      total_order_count: 0,
+      total_spent: 0,
+      broadcast_count: promotedLead ? Number(promotedLead.broadcast_count || 0) : 0,
+      last_broadcast_at: promotedLead ? String(promotedLead.last_broadcast_at || '') : '',
+      last_order_at: now,
+      notes: promotedLead ? String(promotedLead.notes || '') : '',
+      created_at: now,
+      updated_at: now
+    };
+    appendRowByHeaderMap_(customersSheet, newCustomerRow);
+  }
+
+  recalculateCustomerStats_(ss, wa);
+
+  if (promotedLead) {
+    logActivity_(
+      ss,
+      actor,
+      'PROMOTE',
+      'CUSTOMER',
+      wa,
+      String(orderRow.customer_name || promotedLead.name),
+      'Nomor ' + wa + ' otomatis naik status dari Calon Pelanggan menjadi Pelanggan karena membuat pesanan ' + orderRow.order_code + '.',
+      'Status Kontak: Calon Pelanggan → Pelanggan (riwayat siaran ' + Number(promotedLead.broadcast_count || 0) + 'x dipertahankan)',
+      formatLeadOut_(promotedLead),
+      { waNumber: wa, name: orderRow.customer_name, status: 'PELANGGAN' }
+    );
+  }
+}
+
+function recalculateCustomerStats_(ss, rawWa) {
+  var wa = normalizeWa_(rawWa);
+  if (!wa) return;
+  var ordersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.ORDERS);
+  var customersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS);
+  if (!ordersSheet || !customersSheet) return;
+
+  var orders = readSheetAsObjects_(ordersSheet);
+  var completedCount = 0;
+  var totalCount = 0;
+  var totalSpent = 0;
+  var lastOrderAt = '';
+
+  for (var i = 0; i < orders.length; i++) {
+    if (normalizeWa_(orders[i].customer_wa) !== wa) continue;
+    var st = normalizeOrderStatus_(orders[i].order_status);
+    if (st !== 'DIBATALKAN') {
+      totalCount += 1;
+      totalSpent += Number(orders[i].grand_total || 0);
+    }
+    if (st === 'SELESAI') {
+      completedCount += 1;
+    }
+    if (String(orders[i].created_at || '') > lastOrderAt) {
+      lastOrderAt = String(orders[i].created_at || '');
+    }
+  }
+
+  var customers = readSheetAsObjects_(customersSheet);
+  for (var j = 0; j < customers.length; j++) {
+    if (normalizeWa_(customers[j].wa_number) === wa) {
+      updateRowByHeaderMap_(customersSheet, 'id', customers[j].id, {
+        completed_order_count: completedCount,
+        total_order_count: totalCount,
+        total_spent: totalSpent,
+        last_order_at: lastOrderAt || customers[j].last_order_at,
+        updated_at: nowIso_()
+      });
+      break;
+    }
+  }
+}
+
+function handleSaveCustomer_(data, session) {
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.LEADS);
-    var wa = normalizeWa_(data.waNumber || '');
-    if (!wa || wa.length < 10) throw new Error('Nomor WA calon customer tidak valid.');
+    var customersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS);
+    var leadsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.LEADS);
 
-    var existing = readSheetAsObjects_(sheet);
-    for (var i = 0; i < existing.length; i++) {
-      if (normalizeWa_(existing[i].wa_number) === wa && String(existing[i].id) !== String(data.id || '')) {
-        throw new Error('Nomor WA ' + wa + ' sudah ada di daftar calon customer.');
+    var name = String(data.name || '').trim();
+    var gender = normalizeGender_(data.gender || '');
+    var waCheck = validateIndonesianMobile_(data.waNumber || '');
+    if (!name) throw new Error('Nama pelanggan wajib diisi.');
+    if (!waCheck.valid) throw new Error(waCheck.error);
+    var wa = waCheck.normalized;
+
+    var id = String(data.id || '').trim();
+    var existingCustomers = readSheetAsObjects_(customersSheet);
+    var existingRow = null;
+    for (var i = 0; i < existingCustomers.length; i++) {
+      if (String(existingCustomers[i].id) === id) existingRow = existingCustomers[i];
+      if (normalizeWa_(existingCustomers[i].wa_number) === wa && String(existingCustomers[i].id) !== id) {
+        throw new Error('Nomor WA ' + wa + ' sudah terdaftar pada data pelanggan lain (tidak boleh duplikat).');
       }
     }
 
-    var id = String(data.id || '').trim() || ('LD-' + Utilities.getUuid().slice(0, 6).toUpperCase());
+    // Jika nomor WA ada di Calon Pelanggan, hapus dari Leads agar tidak dobel status
+    if (leadsSheet) {
+      var leads = readSheetAsObjects_(leadsSheet);
+      for (var j = 0; j < leads.length; j++) {
+        if (normalizeWa_(leads[j].wa_number) === wa) {
+          deleteRowByKey_(leadsSheet, 'id', leads[j].id);
+        }
+      }
+    }
+
+    var isNew = !id || !existingRow;
+    if (!id) id = 'CUS-' + Utilities.getUuid().slice(0, 6).toUpperCase();
+    var now = nowIso_();
+
     var row = {
       id: id,
-      name: String(data.name || 'Calon Pelanggan').trim(),
+      name: name,
+      gender: gender,
       wa_number: wa,
-      category: String(data.category || 'Umum').trim(),
-      source: String(data.source || 'Input Manual').trim(),
+      address: String(data.address || (existingRow ? existingRow.address : '') || '').trim(),
+      completed_order_count: existingRow ? Number(existingRow.completed_order_count || 0) : 0,
+      total_order_count: existingRow ? Number(existingRow.total_order_count || 0) : 0,
+      total_spent: existingRow ? Number(existingRow.total_spent || 0) : 0,
+      broadcast_count: existingRow ? Number(existingRow.broadcast_count || 0) : 0,
+      last_broadcast_at: existingRow ? String(existingRow.last_broadcast_at || '') : '',
+      last_order_at: existingRow ? String(existingRow.last_order_at || '') : '',
       notes: String(data.notes || '').trim(),
-      last_broadcast_at: String(data.lastBroadcastAt || ''),
-      created_at: String(data.createdAt || nowIso_())
+      created_at: existingRow ? String(existingRow.created_at || now) : now,
+      updated_at: now
     };
 
-    var updated = updateRowByHeaderMap_(sheet, 'id', id, row);
-    if (!updated) appendRowByHeaderMap_(sheet, row);
-    return { ok: true, lead: formatLeadOut_(row) };
+    if (isNew) {
+      appendRowByHeaderMap_(customersSheet, row);
+    } else {
+      updateRowByHeaderMap_(customersSheet, 'id', id, row);
+    }
+
+    var beforeOut = existingRow ? formatCustomerOut_(existingRow) : null;
+    var afterOut = formatCustomerOut_(row);
+    var diff = beforeOut
+      ? buildDiffSummary_(
+          { name: beforeOut.name, gender: beforeOut.gender, waNumber: beforeOut.waNumber, address: beforeOut.address, notes: beforeOut.notes },
+          { name: afterOut.name, gender: afterOut.gender, waNumber: afterOut.waNumber, address: afterOut.address, notes: afterOut.notes },
+          { name: 'Nama', gender: 'Jenis Kelamin', waNumber: 'Nomor WA', address: 'Alamat', notes: 'Catatan' }
+        )
+      : 'Data pelanggan baru disimpan.';
+
+    logActivity_(
+      ss,
+      session,
+      isNew ? 'CREATE' : 'UPDATE',
+      'CUSTOMER',
+      id,
+      afterOut.name + ' (' + wa + ')',
+      (isNew ? 'Menambahkan data pelanggan ' : 'Memperbarui data pelanggan ') + afterOut.name,
+      diff,
+      beforeOut,
+      afterOut
+    );
+
+    return { ok: true, customer: afterOut };
   });
 }
 
-function handleBulkSaveLeads_(data) {
+function handleDeleteCustomer_(data, session) {
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS);
+    var id = String(data.id || '');
+    if (!id) throw new Error('ID pelanggan wajib diisi.');
+    var rows = readSheetAsObjects_(sheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === id) {
+        target = rows[i];
+        break;
+      }
+    }
+    var beforeOut = target ? formatCustomerOut_(target) : null;
+    deleteRowByKey_(sheet, 'id', id);
+
+    logActivity_(
+      ss,
+      session,
+      'DELETE',
+      'CUSTOMER',
+      id,
+      beforeOut ? (beforeOut.name + ' (' + beforeOut.waNumber + ')') : id,
+      'Menghapus data pelanggan ' + (beforeOut ? beforeOut.name : id),
+      'Data pelanggan dihapus (rekaman lengkap tersimpan di riwayat ini).',
+      beforeOut,
+      null
+    );
+    return { ok: true };
+  });
+}
+
+function handleSaveLead_(data, session) {
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.LEADS);
-    var items = Array.isArray(data.leads) ? data.leads : [];
+    var customersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS);
+
+    var name = String(data.name || '').trim();
+    var gender = normalizeGender_(data.gender || '');
+    var waCheck = validateIndonesianMobile_(data.waNumber || '');
+    if (!name) throw new Error('Nama calon pelanggan wajib diisi.');
+    if (!waCheck.valid) throw new Error(waCheck.error);
+    var wa = waCheck.normalized;
+
+    // Cek bentrok dengan Database Pelanggan (tidak boleh berstatus ganda!)
+    var customers = customersSheet ? readSheetAsObjects_(customersSheet) : [];
+    for (var c = 0; c < customers.length; c++) {
+      if (normalizeWa_(customers[c].wa_number) === wa) {
+        throw new Error('Nomor WA ' + wa + ' sudah terdaftar sebagai Pelanggan (' + customers[c].name + '). Tidak dapat dimasukkan ke Calon Pelanggan.');
+      }
+    }
+
+    // Cek duplikat di Calon Pelanggan
     var existing = readSheetAsObjects_(sheet);
-    var seen = {};
+    var existingRow = null;
+    var id = String(data.id || '').trim();
     for (var i = 0; i < existing.length; i++) {
-      seen[normalizeWa_(existing[i].wa_number)] = true;
+      if (String(existing[i].id) === id) existingRow = existing[i];
+      if (normalizeWa_(existing[i].wa_number) === wa && String(existing[i].id) !== id) {
+        throw new Error('Nomor WA ' + wa + ' sudah ada di daftar Calon Pelanggan (tidak boleh duplikat).');
+      }
+    }
+
+    var isNew = !id || !existingRow;
+    if (!id) id = 'LD-' + Utilities.getUuid().slice(0, 6).toUpperCase();
+    var now = nowIso_();
+
+    var row = {
+      id: id,
+      name: name,
+      gender: gender,
+      wa_number: wa,
+      category: String(data.category || 'Umum').trim(),
+      source: String(data.source || (existingRow ? existingRow.source : 'Input Manual')).trim(),
+      notes: String(data.notes || '').trim(),
+      broadcast_count: existingRow ? Number(existingRow.broadcast_count || 0) : 0,
+      last_broadcast_at: existingRow ? String(existingRow.last_broadcast_at || '') : String(data.lastBroadcastAt || ''),
+      created_at: existingRow ? String(existingRow.created_at || now) : now,
+      updated_at: now
+    };
+
+    if (isNew) {
+      appendRowByHeaderMap_(sheet, row);
+    } else {
+      updateRowByHeaderMap_(sheet, 'id', id, row);
+    }
+
+    var beforeOut = existingRow ? formatLeadOut_(existingRow) : null;
+    var afterOut = formatLeadOut_(row);
+    var diff = beforeOut
+      ? buildDiffSummary_(
+          { name: beforeOut.name, gender: beforeOut.gender, waNumber: beforeOut.waNumber, category: beforeOut.category, notes: beforeOut.notes },
+          { name: afterOut.name, gender: afterOut.gender, waNumber: afterOut.waNumber, category: afterOut.category, notes: afterOut.notes },
+          { name: 'Nama', gender: 'Jenis Kelamin', waNumber: 'Nomor WA', category: 'Kelompok', notes: 'Catatan' }
+        )
+      : 'Calon pelanggan baru ditambahkan (' + wa + ')';
+
+    logActivity_(
+      ss,
+      session,
+      isNew ? 'CREATE' : 'UPDATE',
+      'LEAD',
+      id,
+      afterOut.name + ' (' + wa + ')',
+      (isNew ? 'Menambahkan calon pelanggan ' : 'Memperbarui calon pelanggan ') + afterOut.name,
+      diff,
+      beforeOut,
+      afterOut
+    );
+
+    return { ok: true, lead: afterOut };
+  });
+}
+
+function handleBulkSaveLeads_(data, session) {
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.LEADS);
+    var customersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS);
+    var items = Array.isArray(data.leads) ? data.leads : [];
+    var sourceLabel = String(data.source || 'Import Massal').trim();
+
+    var existingLeads = readSheetAsObjects_(sheet);
+    var existingCustomers = customersSheet ? readSheetAsObjects_(customersSheet) : [];
+    var leadSeen = {};
+    for (var i = 0; i < existingLeads.length; i++) {
+      leadSeen[normalizeWa_(existingLeads[i].wa_number)] = true;
+    }
+    var customerSeen = {};
+    for (var c = 0; c < existingCustomers.length; c++) {
+      customerSeen[normalizeWa_(existingCustomers[c].wa_number)] = true;
     }
 
     var added = [];
-    var skipped = 0;
+    var skippedDuplicate = 0;
+    var skippedExistingCustomer = 0;
+    var skippedInvalid = 0;
+    var now = nowIso_();
+
     for (var j = 0; j < items.length; j++) {
-      var wa = normalizeWa_(items[j].waNumber || '');
-      if (!wa || wa.length < 10 || seen[wa]) {
-        skipped++;
+      var waCheck = validateIndonesianMobile_(items[j].waNumber || '');
+      if (!waCheck.valid) {
+        skippedInvalid++;
         continue;
       }
-      seen[wa] = true;
+      var wa = waCheck.normalized;
+      if (customerSeen[wa]) {
+        skippedExistingCustomer++;
+        continue;
+      }
+      if (leadSeen[wa]) {
+        skippedDuplicate++;
+        continue;
+      }
+      leadSeen[wa] = true;
       var row = {
         id: 'LD-' + Utilities.getUuid().slice(0, 6).toUpperCase(),
         name: String(items[j].name || 'Calon Pelanggan').trim(),
+        gender: normalizeGender_(items[j].gender || ''),
         wa_number: wa,
-        category: String(items[j].category || data.category || 'Prospek').trim(),
-        source: String(items[j].source || 'Import Massal').trim(),
+        category: String(items[j].category || data.category || 'Calon Pelanggan').trim(),
+        source: String(items[j].source || sourceLabel).trim(),
         notes: String(items[j].notes || '').trim(),
+        broadcast_count: 0,
         last_broadcast_at: '',
-        created_at: nowIso_()
+        created_at: now,
+        updated_at: now
       };
       appendRowByHeaderMap_(sheet, row);
       added.push(formatLeadOut_(row));
     }
 
-    return { ok: true, added: added, skipped: skipped };
+    var totalSkipped = skippedDuplicate + skippedExistingCustomer + skippedInvalid;
+    logActivity_(
+      ss,
+      session,
+      'CREATE',
+      'LEAD',
+      'BULK-' + now,
+      'Import ' + added.length + ' Calon Pelanggan',
+      'Menambahkan ' + added.length + ' calon pelanggan via ' + sourceLabel + '.',
+      'Ditambahkan: ' + added.length + '; Sudah Pelanggan: ' + skippedExistingCustomer + '; Duplikat: ' + skippedDuplicate + '; Nomor tidak valid: ' + skippedInvalid,
+      null,
+      { addedCount: added.length, skippedExistingCustomer: skippedExistingCustomer, skippedDuplicate: skippedDuplicate, skippedInvalid: skippedInvalid }
+    );
+
+    return {
+      ok: true,
+      added: added,
+      skipped: totalSkipped,
+      skippedDuplicate: skippedDuplicate,
+      skippedExistingCustomer: skippedExistingCustomer,
+      skippedInvalid: skippedInvalid
+    };
   });
 }
 
-function handleDeleteLead_(data) {
+function handleDeleteLead_(data, session) {
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.LEADS);
-    deleteRowByKey_(sheet, 'id', String(data.id || ''));
+    var id = String(data.id || '');
+    var rows = readSheetAsObjects_(sheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === id) {
+        target = rows[i];
+        break;
+      }
+    }
+    var beforeOut = target ? formatLeadOut_(target) : null;
+    deleteRowByKey_(sheet, 'id', id);
+
+    logActivity_(
+      ss,
+      session,
+      'DELETE',
+      'LEAD',
+      id,
+      beforeOut ? (beforeOut.name + ' (' + beforeOut.waNumber + ')') : id,
+      'Menghapus calon pelanggan ' + (beforeOut ? beforeOut.name : id),
+      'Data calon pelanggan dihapus (rekaman lengkap tersimpan di riwayat ini).',
+      beforeOut,
+      null
+    );
+    return { ok: true };
+  });
+}
+
+function incrementBroadcastCountForWa_(ss, rawWa, timestampIso) {
+  var wa = normalizeWa_(rawWa);
+  if (!wa) return;
+  var now = timestampIso || nowIso_();
+
+  var customersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS);
+  if (customersSheet) {
+    var customers = readSheetAsObjects_(customersSheet);
+    for (var i = 0; i < customers.length; i++) {
+      if (normalizeWa_(customers[i].wa_number) === wa) {
+        updateRowByHeaderMap_(customersSheet, 'id', customers[i].id, {
+          broadcast_count: Number(customers[i].broadcast_count || 0) + 1,
+          last_broadcast_at: now,
+          updated_at: now
+        });
+        return;
+      }
+    }
+  }
+
+  var leadsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.LEADS);
+  if (leadsSheet) {
+    var leads = readSheetAsObjects_(leadsSheet);
+    for (var j = 0; j < leads.length; j++) {
+      if (normalizeWa_(leads[j].wa_number) === wa) {
+        updateRowByHeaderMap_(leadsSheet, 'id', leads[j].id, {
+          broadcast_count: Number(leads[j].broadcast_count || 0) + 1,
+          last_broadcast_at: now,
+          updated_at: now
+        });
+        return;
+      }
+    }
+  }
+}
+
+function handleRecordManualBroadcast_(data, session) {
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var waCheck = validateIndonesianMobile_(data.waNumber || '');
+    if (!waCheck.valid) throw new Error(waCheck.error);
+    var now = nowIso_();
+    incrementBroadcastCountForWa_(ss, waCheck.normalized, now);
+    logActivity_(
+      ss,
+      session,
+      'BROADCAST',
+      'BROADCAST',
+      waCheck.normalized,
+      String(data.name || waCheck.normalized),
+      'Siaran manual via WhatsApp ke ' + String(data.name || waCheck.normalized) + ' (' + waCheck.normalized + ').',
+      'Hitungan siaran kontak +1',
+      null,
+      { waNumber: waCheck.normalized, audience: data.audience || '' }
+    );
     return { ok: true };
   });
 }
@@ -1328,15 +2231,15 @@ function handleDeleteLead_(data) {
 function handleSendWhatsApp_(data, session) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
-  var target = normalizeWa_(data.targetWa || '');
+  var waCheck = validateIndonesianMobile_(data.targetWa || '');
   var message = String(data.message || '').trim();
   var mediaUrl = String(data.mediaUrl || '').trim();
   var emailTo = String(data.emailTo || '').trim();
 
-  if (!target || !message) {
-    throw new Error('Nomor tujuan dan isi pesan wajib diisi.');
+  if (!waCheck.valid || !message) {
+    throw new Error(!waCheck.valid ? waCheck.error : 'Isi pesan wajib diisi.');
   }
-
+  var target = waCheck.normalized;
   var sendResult = dispatchWhatsAppViaGateway_(settingsMap, target, message, mediaUrl);
 
   if (emailTo && emailTo.indexOf('@') !== -1) {
@@ -1349,12 +2252,17 @@ function handleSendWhatsApp_(data, session) {
     } catch (mailErr) {}
   }
 
-  if (data.invoiceId && sendResult.ok) {
+  if (sendResult.ok) {
     withLock_(function () {
-      updateRowByHeaderMap_(ss.getSheetByName(TP_CONFIG.SHEETS.INVOICES), 'id', String(data.invoiceId), {
-        sent_status: 'TERKIRIM_WA_APP',
-        sent_at: nowIso_()
-      });
+      if (data.invoiceId) {
+        updateRowByHeaderMap_(ss.getSheetByName(TP_CONFIG.SHEETS.INVOICES), 'id', String(data.invoiceId), {
+          sent_status: 'TERKIRIM_WA_APP',
+          sent_at: nowIso_()
+        });
+      }
+      if (data.isBroadcast) {
+        incrementBroadcastCountForWa_(ss, target, nowIso_());
+      }
     });
   }
 
@@ -1368,11 +2276,12 @@ function handleSendBroadcastBatch_(data, session) {
   var audience = String(data.audience || 'CUSTOMER');
   var delayMs = Math.min(10000, Math.max(500, Number(data.delayMs || 1500)));
 
-  if (recipients.length === 0) throw new Error('Daftar penerima broadcast kosong.');
+  if (recipients.length === 0) throw new Error('Daftar penerima siaran kosong.');
 
   var successCount = 0;
   var failedCount = 0;
   var details = [];
+  var succeededWas = [];
 
   for (var i = 0; i < recipients.length; i++) {
     var r = recipients[i];
@@ -1381,6 +2290,7 @@ function handleSendBroadcastBatch_(data, session) {
     var res = dispatchWhatsAppViaGateway_(settingsMap, wa, msg, String(r.mediaUrl || ''));
     if (res.ok) {
       successCount++;
+      succeededWas.push(wa);
     } else {
       failedCount++;
     }
@@ -1391,6 +2301,11 @@ function handleSendBroadcastBatch_(data, session) {
   }
 
   withLock_(function () {
+    var now = nowIso_();
+    for (var s = 0; s < succeededWas.length; s++) {
+      incrementBroadcastCountForWa_(ss, succeededWas[s], now);
+    }
+
     var logsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_LOGS);
     appendRowByHeaderMap_(logsSheet, {
       id: 'BC-' + Utilities.getUuid().slice(0, 6).toUpperCase(),
@@ -1400,15 +2315,28 @@ function handleSendBroadcastBatch_(data, session) {
       failed_count: failedCount,
       template_preview: String(data.templatePreview || '').slice(0, 240),
       sent_by: session.name,
-      sent_at: nowIso_()
+      sent_at: now
     });
 
     addNotification_(
       ss,
       'BROADCAST',
-      'Broadcast ' + (audience === 'CUSTOMER' ? 'Customer' : 'Calon Customer') + ' Selesai',
+      'Siaran ' + (audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan') + ' Selesai',
       'Berhasil: ' + successCount + ', Gagal: ' + failedCount + ' dari ' + recipients.length + ' kontak.',
       ''
+    );
+
+    logActivity_(
+      ss,
+      session,
+      'BROADCAST',
+      'BROADCAST',
+      'BC-' + now,
+      audience === 'CUSTOMER' ? 'Siaran Pelanggan' : 'Siaran Calon Pelanggan',
+      'Mengirim siaran pesan ke ' + recipients.length + ' kontak (' + successCount + ' berhasil, ' + failedCount + ' gagal).',
+      'Hitungan siaran diperbarui untuk ' + succeededWas.length + ' nomor WA.',
+      null,
+      { audience: audience, targetCount: recipients.length, successCount: successCount, failedCount: failedCount }
     );
   });
 
@@ -1420,6 +2348,50 @@ function handleSendBroadcastBatch_(data, session) {
   };
 }
 
+function sendNewOrderWhatsAppNotifications_(settingsMap, orderRow, items) {
+  var provider = String(settingsMap.wa_gateway_provider || 'none').toLowerCase();
+  var url = String(settingsMap.wa_gateway_url || '').trim();
+  var token = String(settingsMap.wa_gateway_token || '').trim();
+  if (provider === 'none' || !url || !token) {
+    return { gatewayConfigured: false, customerSent: false, adminSent: false };
+  }
+
+  var brand = settingsMap.business_name || 'Tarbiyah Printing';
+  var itemLines = items.map(function (it, idx) {
+    return (idx + 1) + '. ' + it.productName + ' (' + it.sizeSpec + ') — ' + it.qty + ' ' + it.unit + ' × Rp ' + formatNumberId_(it.unitPrice);
+  }).join('\n');
+
+  var customerMsg = [
+    "Assalamu'alaikum Bapak/Ibu *" + orderRow.customer_name + '*,',
+    'Terima kasih, pesanan Anda di *' + brand + '* telah kami terima.',
+    '',
+    'Kode Pesanan: *' + orderRow.order_code + '*',
+    itemLines,
+    'Perkiraan Total: *Rp ' + formatNumberId_(orderRow.grand_total) + '*',
+    'Status Pembayaran: *' + statusLabel_(orderRow.payment_status) + '*',
+    '',
+    'Untuk berkas desain, silakan kirim langsung melalui chat WhatsApp ini agar tim kami segera memprosesnya. Terima kasih.'
+  ].join('\n');
+
+  var adminMsg = [
+    '*PESANAN BARU MASUK — ' + brand + '*',
+    'Kode: *' + orderRow.order_code + '* (' + (orderRow.source === 'WEB' ? 'Pesan Mandiri' : 'Input Admin') + ')',
+    'Pelanggan: ' + orderRow.customer_name + ' (' + orderRow.customer_wa + ')',
+    itemLines,
+    'Total: *Rp ' + formatNumberId_(orderRow.grand_total) + '* (' + statusLabel_(orderRow.payment_status) + ')',
+    orderRow.notes ? ('Catatan: ' + orderRow.notes) : ''
+  ].filter(Boolean).join('\n');
+
+  var custRes = dispatchWhatsAppViaGateway_(settingsMap, orderRow.customer_wa, customerMsg, '');
+  var adminWa = normalizeWa_(settingsMap.whatsapp_admin || '');
+  var adminSent = false;
+  if (adminWa && adminWa !== orderRow.customer_wa) {
+    var admRes = dispatchWhatsAppViaGateway_(settingsMap, adminWa, adminMsg, '');
+    adminSent = Boolean(admRes.ok);
+  }
+  return { gatewayConfigured: true, customerSent: Boolean(custRes.ok), adminSent: adminSent };
+}
+
 function dispatchWhatsAppViaGateway_(settingsMap, targetWa, message, mediaUrl) {
   var provider = String(settingsMap.wa_gateway_provider || 'none').toLowerCase();
   var url = String(settingsMap.wa_gateway_url || '').trim();
@@ -1429,7 +2401,7 @@ function dispatchWhatsAppViaGateway_(settingsMap, targetWa, message, mediaUrl) {
     return {
       ok: false,
       gatewayNotConfigured: true,
-      error: 'WA Gateway belum dikonfigurasi di Pengaturan Super Admin. Gunakan tombol kirim manual wa.me.'
+      error: 'Pengiriman otomatis WhatsApp belum dikonfigurasi. Gunakan tombol WhatsApp manual.'
     };
   }
 
@@ -1472,7 +2444,7 @@ function dispatchWhatsAppViaGateway_(settingsMap, targetWa, message, mediaUrl) {
       error: code >= 200 && code < 300 ? '' : ('Gateway merespons HTTP ' + code)
     };
   } catch (err) {
-    return { ok: false, error: 'Gagal menghubungi WA Gateway: ' + err.message };
+    return { ok: false, error: 'Gagal menghubungi layanan WA: ' + err.message };
   }
 }
 
@@ -1480,7 +2452,7 @@ function dispatchWhatsAppViaGateway_(settingsMap, targetWa, message, mediaUrl) {
  * 8. PENGATURAN SUPER ADMIN, GOOGLE DRIVE & MANAJEMEN AKUN ADMIN
  * ========================================================================== */
 
-function handleSaveSettings_(data) {
+function handleSaveSettings_(data, session) {
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS);
@@ -1503,27 +2475,48 @@ function handleSaveSettings_(data) {
       invoiceFooterNote: 'invoice_footer_note'
     };
 
+    var changedKeys = [];
     var keys = Object.keys(mapping);
     for (var i = 0; i < keys.length; i++) {
       var camel = keys[i];
       if (data[camel] !== undefined) {
         var val = String(data[camel]);
-        if (camel === 'whatsappAdmin') val = normalizeWa_(val);
+        if (camel === 'whatsappAdmin' && val.trim()) {
+          var waCheck = validateIndonesianMobile_(val);
+          if (!waCheck.valid) throw new Error(waCheck.error);
+          val = waCheck.normalized;
+        }
         if (camel === 'driveFolderId') {
           val = extractDriveFolderId_(val);
           props.setProperty('DRIVE_FOLDER_ID', val);
         }
         upsertSetting_(sheet, mapping[camel], val);
+        changedKeys.push(camel);
       }
     }
 
     if (Array.isArray(data.bankAccounts)) {
       upsertSetting_(sheet, 'bank_accounts_json', JSON.stringify(data.bankAccounts));
+      changedKeys.push('bankAccounts');
     }
 
     if (data.newSuperAdminCode && String(data.newSuperAdminCode).trim().length >= 1) {
       props.setProperty('SUPER_ADMIN_CODE', String(data.newSuperAdminCode).trim());
+      changedKeys.push('superAdminCode');
     }
+
+    logActivity_(
+      ss,
+      session,
+      'SETTINGS',
+      'SETTINGS',
+      'APP_SETTINGS',
+      'Pengaturan Usaha & Sistem',
+      'Pengaturan aplikasi diperbarui.',
+      'Bagian diperbarui: ' + changedKeys.join(', '),
+      null,
+      null
+    );
 
     clearPublicCache_();
     return { ok: true, message: 'Pengaturan berhasil disimpan.' };
@@ -1574,34 +2567,36 @@ function handleSaveAdmin_(data, session) {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS);
     var name = String(data.name || '').trim();
-    var wa = normalizeWa_(data.waNumber || '');
+    var waCheck = validateIndonesianMobile_(data.waNumber || '');
     var rawRole = String(data.role || 'ADMIN').toUpperCase();
     var role = rawRole === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : (rawRole === 'OWNER' ? 'OWNER' : 'ADMIN');
 
     var isSuper = session && session.role === 'SUPER_ADMIN';
-    if (!isSuper) {
-      // Pemilik (OWNER) hanya dapat mengelola akun ADMIN
-      if (role !== 'ADMIN') {
-        throw new Error('Pemilik hanya dapat menambah atau mengubah akun Admin.');
-      }
+    if (!isSuper && role !== 'ADMIN') {
+      throw new Error('Pemilik hanya dapat menambah atau mengubah akun Admin.');
     }
 
     if (!name) throw new Error('Nama admin wajib diisi.');
-    if (!wa || wa.length < 10) throw new Error('Nomor WhatsApp admin tidak valid.');
+    if (!waCheck.valid) throw new Error(waCheck.error);
+    var wa = waCheck.normalized;
 
     var id = String(data.id || '').trim();
     var existing = readSheetAsObjects_(sheet);
+    var existingRow = null;
     for (var i = 0; i < existing.length; i++) {
-      if (String(existing[i].id) === id && !isSuper && String(existing[i].role).toUpperCase() !== 'ADMIN') {
-        throw new Error('Pemilik tidak dapat mengubah akun dengan peran lebih tinggi.');
+      if (String(existing[i].id) === id) {
+        existingRow = existing[i];
+        if (!isSuper && String(existing[i].role).toUpperCase() !== 'ADMIN') {
+          throw new Error('Pemilik tidak dapat mengubah akun dengan peran lebih tinggi.');
+        }
       }
       if (normalizeWa_(existing[i].wa_number) === wa && String(existing[i].id) !== id) {
         throw new Error('Nomor WhatsApp tersebut sudah terdaftar pada akun lain.');
       }
     }
 
-    var isNew = !id;
-    if (isNew) id = 'ADM-' + Utilities.getUuid().slice(0, 6).toUpperCase();
+    var isNew = !id || !existingRow;
+    if (!id) id = 'ADM-' + Utilities.getUuid().slice(0, 6).toUpperCase();
 
     var row = {
       id: id,
@@ -1609,17 +2604,82 @@ function handleSaveAdmin_(data, session) {
       wa_number: wa,
       role: role,
       is_active: data.isActive === false ? 'FALSE' : 'TRUE',
-      created_at: String(data.createdAt || nowIso_()),
-      last_login: String(data.lastLogin || '')
+      password_hash: existingRow ? String(existingRow.password_hash || '') : '',
+      password_salt: existingRow ? String(existingRow.password_salt || '') : '',
+      created_at: existingRow ? String(existingRow.created_at || nowIso_()) : nowIso_(),
+      last_login: existingRow ? String(existingRow.last_login || '') : ''
     };
 
     if (isNew) {
       appendRowByHeaderMap_(sheet, row);
     } else {
-      var updated = updateRowByHeaderMap_(sheet, 'id', id, row);
-      if (!updated) appendRowByHeaderMap_(sheet, row);
+      updateRowByHeaderMap_(sheet, 'id', id, row);
     }
-    return { ok: true, admin: formatAdminOut_(row) };
+
+    var beforeOut = existingRow ? formatAdminOut_(existingRow) : null;
+    var afterOut = formatAdminOut_(row);
+    var diff = beforeOut
+      ? buildDiffSummary_(
+          { name: beforeOut.name, waNumber: beforeOut.waNumber, role: beforeOut.role, isActive: beforeOut.isActive ? 'Aktif' : 'Nonaktif' },
+          { name: afterOut.name, waNumber: afterOut.waNumber, role: afterOut.role, isActive: afterOut.isActive ? 'Aktif' : 'Nonaktif' },
+          { name: 'Nama', waNumber: 'Nomor WA', role: 'Peran', isActive: 'Status' }
+        )
+      : 'Akun baru dibuat (' + afterOut.role + ' · ' + wa + ')';
+
+    logActivity_(
+      ss,
+      session,
+      isNew ? 'CREATE' : 'UPDATE',
+      'ADMIN',
+      id,
+      afterOut.name,
+      (isNew ? 'Menambahkan akun tim ' : 'Memperbarui akun tim ') + afterOut.name,
+      diff,
+      beforeOut,
+      afterOut
+    );
+
+    return { ok: true, admin: afterOut };
+  });
+}
+
+function handleResetAdminPassword_(data, session) {
+  return withLock_(function () {
+    var id = String(data.id || '');
+    if (!id) throw new Error('ID akun wajib diisi.');
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS);
+    var rows = readSheetAsObjects_(sheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === id) {
+        target = rows[i];
+        break;
+      }
+    }
+    if (!target) throw new Error('Akun tidak ditemukan.');
+    if (session.role !== 'SUPER_ADMIN' && String(target.role).toUpperCase() !== 'ADMIN') {
+      throw new Error('Pemilik hanya dapat mengatur ulang kata sandi akun Admin.');
+    }
+
+    updateRowByHeaderMap_(sheet, 'id', id, {
+      password_hash: '',
+      password_salt: ''
+    });
+
+    logActivity_(
+      ss,
+      session,
+      'PASSWORD_SET',
+      'ADMIN',
+      id,
+      target.name,
+      'Kata sandi akun ' + target.name + ' diatur ulang (pengguna diminta membuat kata sandi baru saat masuk berikutnya).',
+      'Status kata sandi: Sudah diatur → Dikosongkan untuk buat baru',
+      formatAdminOut_(target),
+      null
+    );
+    return { ok: true };
   });
 }
 
@@ -1630,15 +2690,33 @@ function handleDeleteAdmin_(data, session) {
     if (id === session.id) throw new Error('Tidak dapat menghapus akun yang sedang digunakan.');
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS);
-    if (session.role !== 'SUPER_ADMIN') {
-      var rows = readSheetAsObjects_(sheet);
-      for (var i = 0; i < rows.length; i++) {
-        if (String(rows[i].id) === id && String(rows[i].role).toUpperCase() !== 'ADMIN') {
-          throw new Error('Pemilik hanya dapat menghapus akun Admin.');
-        }
+    var rows = readSheetAsObjects_(sheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === id) {
+        target = rows[i];
+        break;
       }
     }
+    if (!target) throw new Error('Akun tidak ditemukan.');
+    if (session.role !== 'SUPER_ADMIN' && String(target.role).toUpperCase() !== 'ADMIN') {
+      throw new Error('Pemilik hanya dapat menghapus akun Admin.');
+    }
+    var beforeOut = formatAdminOut_(target);
     deleteRowByKey_(sheet, 'id', id);
+
+    logActivity_(
+      ss,
+      session,
+      'DELETE',
+      'ADMIN',
+      id,
+      beforeOut.name,
+      'Menghapus akun tim ' + beforeOut.name + ' (' + beforeOut.waNumber + ').',
+      'Akun dihapus (rekaman tersimpan di riwayat ini).',
+      beforeOut,
+      null
+    );
     return { ok: true };
   });
 }
@@ -1787,6 +2865,135 @@ function normalizeWa_(raw) {
   return digits;
 }
 
+function validateIndonesianMobile_(raw) {
+  var trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    return { valid: false, normalized: '', error: 'Nomor WhatsApp wajib diisi.' };
+  }
+  var normalized = normalizeWa_(trimmed);
+  if (normalized.indexOf('628') !== 0) {
+    return { valid: false, normalized: normalized, error: 'Nomor WhatsApp harus menggunakan format ponsel Indonesia (08... atau 628...).' };
+  }
+  if (!/^628[1-9][0-9]{7,12}$/.test(normalized)) {
+    return { valid: false, normalized: normalized, error: 'Format nomor WhatsApp tidak valid (harus 10–14 digit, contoh: 6281234567890).' };
+  }
+  return { valid: true, normalized: normalized };
+}
+
+function normalizeGender_(raw) {
+  var s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s === 'l' || s === 'lk' || s === 'laki' || s === 'laki-laki' || s === 'laki laki' || s === 'laki_laki' || s === 'pria' || s === 'bapak' || s === 'ikhwan' || s === 'male' || s === 'm') {
+    return 'LAKI_LAKI';
+  }
+  if (s === 'p' || s === 'pr' || s === 'perempuan' || s === 'wanita' || s === 'ibu' || s === 'akhwat' || s === 'female' || s === 'f') {
+    return 'PEREMPUAN';
+  }
+  return '';
+}
+
+function normalizeOrderStatus_(raw) {
+  var s = String(raw || '').trim().toUpperCase();
+  switch (s) {
+    case 'BARU':
+    case 'MENUNGGU_KONFIRMASI': return 'MENUNGGU_KONFIRMASI';
+    case 'DESAIN':
+    case 'KONFIRMASI_DESAIN': return 'KONFIRMASI_DESAIN';
+    case 'ANTRIAN_CETAK': return 'ANTRIAN_CETAK';
+    case 'PRODUKSI':
+    case 'SEDANG_PRODUKSI': return 'SEDANG_PRODUKSI';
+    case 'FINISHING_QC': return 'FINISHING_QC';
+    case 'SIAP_AMBIL':
+    case 'SIAP_DIAMBIL': return 'SIAP_DIAMBIL';
+    case 'SELESAI': return 'SELESAI';
+    case 'DIBATALKAN': return 'DIBATALKAN';
+    default: return 'MENUNGGU_KONFIRMASI';
+  }
+}
+
+function orderStatusLabel_(st) {
+  var norm = normalizeOrderStatus_(st);
+  var map = {
+    MENUNGGU_KONFIRMASI: 'Menunggu Konfirmasi',
+    KONFIRMASI_DESAIN: 'Konfirmasi Desain (WA)',
+    ANTRIAN_CETAK: 'Antrean Cetak',
+    SEDANG_PRODUKSI: 'Sedang Produksi',
+    FINISHING_QC: 'Finishing & Cek Mutu',
+    SIAP_DIAMBIL: 'Siap Diambil / Dikirim',
+    SELESAI: 'Selesai',
+    DIBATALKAN: 'Dibatalkan'
+  };
+  return map[norm] || norm;
+}
+
+function hashPassword_(password, salt) {
+  var payload = String(salt) + ':' + String(password) + ':TARBIYAH_V1';
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, payload, Utilities.Charset.UTF_8);
+  // Multi-round key stretching (64 putaran SHA-256)
+  for (var r = 0; r < 64; r++) {
+    var hex = bytesToHex_(bytes);
+    bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, hex + ':' + String(salt), Utilities.Charset.UTF_8);
+  }
+  return bytesToHex_(bytes);
+}
+
+function bytesToHex_(bytes) {
+  var out = [];
+  for (var i = 0; i < bytes.length; i++) {
+    var v = (bytes[i] < 0 ? bytes[i] + 256 : bytes[i]).toString(16);
+    out.push(v.length === 1 ? '0' + v : v);
+  }
+  return out.join('');
+}
+
+function safeCompare_(a, b) {
+  var sa = String(a || '');
+  var sb = String(b || '');
+  if (sa.length !== sb.length) return false;
+  var diff = 0;
+  for (var i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function buildDiffSummary_(beforeObj, afterObj, labels) {
+  var parts = [];
+  var keys = Object.keys(labels);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    var bVal = String(beforeObj[k] !== undefined && beforeObj[k] !== null ? beforeObj[k] : '-');
+    var aVal = String(afterObj[k] !== undefined && afterObj[k] !== null ? afterObj[k] : '-');
+    if (bVal !== aVal) {
+      parts.push(labels[k] + ': ' + (bVal || '-') + ' → ' + (aVal || '-'));
+    }
+  }
+  return parts.join('; ');
+}
+
+function logActivity_(ss, actor, action, entityType, entityId, entityLabel, summary, changesDetail, beforeObj, afterObj) {
+  try {
+    var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.ACTIVITY_HISTORY);
+    if (!sheet) return;
+    var act = actor || { name: 'Sistem', role: 'SYSTEM', waNumber: '' };
+    appendRowByHeaderMap_(sheet, {
+      id: 'HIS-' + Utilities.getUuid().slice(0, 8).toUpperCase(),
+      timestamp: nowIso_(),
+      actor_name: String(act.name || 'Admin'),
+      actor_role: String(act.role || 'ADMIN'),
+      actor_wa: normalizeWa_(act.waNumber || ''),
+      action: String(action || 'UPDATE'),
+      entity_type: String(entityType || 'ORDER'),
+      entity_id: String(entityId || ''),
+      entity_label: String(entityLabel || ''),
+      summary: String(summary || ''),
+      changes_detail: String(changesDetail || ''),
+      before_snapshot: beforeObj ? JSON.stringify(beforeObj).slice(0, 12000) : '',
+      after_snapshot: afterObj ? JSON.stringify(afterObj).slice(0, 12000) : ''
+    });
+  } catch (e) {}
+}
+
 function extractDriveFolderId_(input) {
   var str = String(input || '').trim();
   if (!str) return '';
@@ -1900,6 +3107,7 @@ function formatOrderOut_(r) {
     orderCode: String(r.order_code || ''),
     source: String(r.source || 'WEB'),
     customerName: String(r.customer_name || ''),
+    customerGender: normalizeGender_(r.customer_gender || ''),
     customerWa: normalizeWa_(r.customer_wa || ''),
     customerAddress: String(r.customer_address || ''),
     items: safeJsonParse_(r.items_json, []),
@@ -1911,9 +3119,10 @@ function formatOrderOut_(r) {
     paidAmount: Number(r.paid_amount || 0),
     remainingAmount: Number(r.remaining_amount || 0),
     paymentStatus: String(r.payment_status || 'BELUM_BAYAR'),
-    orderStatus: String(r.order_status || 'BARU'),
+    orderStatus: normalizeOrderStatus_(r.order_status || 'MENUNGGU_KONFIRMASI'),
+    statusNote: String(r.status_note || ''),
+    statusHistory: safeJsonParse_(r.status_history_json, []),
     notes: String(r.notes || ''),
-    designUrl: String(r.design_url || ''),
     createdBy: String(r.created_by || ''),
     createdAt: String(r.created_at || ''),
     updatedAt: String(r.updated_at || '')
@@ -1945,16 +3154,38 @@ function formatInvoiceOut_(r) {
   };
 }
 
+function formatCustomerOut_(r) {
+  return {
+    id: String(r.id),
+    name: String(r.name || ''),
+    gender: normalizeGender_(r.gender || ''),
+    waNumber: normalizeWa_(r.wa_number || ''),
+    address: String(r.address || ''),
+    completedOrderCount: Number(r.completed_order_count || 0),
+    totalOrderCount: Number(r.total_order_count || 0),
+    totalSpent: Number(r.total_spent || 0),
+    broadcastCount: Number(r.broadcast_count || 0),
+    lastBroadcastAt: String(r.last_broadcast_at || ''),
+    lastOrderAt: String(r.last_order_at || ''),
+    notes: String(r.notes || ''),
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || '')
+  };
+}
+
 function formatLeadOut_(r) {
   return {
     id: String(r.id),
     name: String(r.name || ''),
+    gender: normalizeGender_(r.gender || ''),
     waNumber: normalizeWa_(r.wa_number || ''),
-    category: String(r.category || 'Prospek'),
+    category: String(r.category || 'Calon Pelanggan'),
     source: String(r.source || ''),
     notes: String(r.notes || ''),
+    broadcastCount: Number(r.broadcast_count || 0),
     lastBroadcastAt: String(r.last_broadcast_at || ''),
-    createdAt: String(r.created_at || '')
+    createdAt: String(r.created_at || ''),
+    updatedAt: String(r.updated_at || '')
   };
 }
 
@@ -1965,6 +3196,7 @@ function formatAdminOut_(r) {
     waNumber: normalizeWa_(r.wa_number || ''),
     role: String(r.role || 'ADMIN'),
     isActive: isTruthy_(r.is_active),
+    hasPassword: Boolean(String(r.password_hash || '').trim()),
     createdAt: String(r.created_at || ''),
     lastLogin: String(r.last_login || '')
   };
@@ -1980,6 +3212,24 @@ function formatBroadcastLogOut_(r) {
     templatePreview: String(r.template_preview || ''),
     sentBy: String(r.sent_by || ''),
     sentAt: String(r.sent_at || '')
+  };
+}
+
+function formatActivityHistoryOut_(r) {
+  return {
+    id: String(r.id),
+    timestamp: String(r.timestamp || ''),
+    actorName: String(r.actor_name || ''),
+    actorRole: String(r.actor_role || ''),
+    actorWa: normalizeWa_(r.actor_wa || ''),
+    action: String(r.action || 'UPDATE'),
+    entityType: String(r.entity_type || ''),
+    entityId: String(r.entity_id || ''),
+    entityLabel: String(r.entity_label || ''),
+    summary: String(r.summary || ''),
+    changesDetail: String(r.changes_detail || ''),
+    beforeSnapshot: String(r.before_snapshot || ''),
+    afterSnapshot: String(r.after_snapshot || '')
   };
 }
 

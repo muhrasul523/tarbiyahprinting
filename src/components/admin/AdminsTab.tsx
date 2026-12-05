@@ -1,8 +1,13 @@
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Crown, Plus, Power, Shield, Trash2, UserCheck, X } from 'lucide-react';
+import { Crown, KeyRound, Plus, Power, RotateCcw, Shield, Trash2, UserCheck, X } from 'lucide-react';
 import type { AdminUser, AuthSession, Role } from '../../types';
-import { formatDateTimeId, formatWaDisplay } from '../../utils/formatters';
+import {
+  formatDateTimeId,
+  formatWaDisplay,
+  sanitizeWaInput,
+  validateIndonesianMobile,
+} from '../../utils/formatters';
 import { api } from '../../services/api';
 import type { RunInBackgroundFn } from '../../hooks/useBackgroundTasks';
 
@@ -27,13 +32,19 @@ export const AdminsTab: React.FC<AdminsTabProps> = ({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editing?.name?.trim() || !editing?.waNumber?.trim()) {
-      onNotify('Nama lengkap dan nomor WhatsApp wajib diisi.', 'error');
+    if (!editing?.name?.trim()) {
+      onNotify('Nama lengkap wajib diisi.', 'error');
+      return;
+    }
+    const waCheck = validateIndonesianMobile(editing.waNumber || '');
+    if (!waCheck.valid) {
+      onNotify(waCheck.error || 'Nomor WhatsApp admin tidak valid.', 'error');
       return;
     }
 
     const payload: Partial<AdminUser> = {
       ...editing,
+      waNumber: waCheck.normalized,
       role: isSuperAdmin ? editing.role || 'ADMIN' : 'ADMIN',
     };
     const targetName = payload.name || 'Admin';
@@ -63,6 +74,16 @@ export const AdminsTab: React.FC<AdminsTabProps> = ({
     });
   };
 
+  const handleResetPassword = (adm: AdminUser) => {
+    void onRunBackground({
+      label: `Mengatur ulang kata sandi ${adm.name}...`,
+      doneLabel: `Kata sandi ${adm.name} diatur ulang — pemilik akun akan membuat sandi baru saat masuk berikutnya`,
+      task: () => api.resetAdminPassword(session, adm.id),
+      onSuccess: () => onRefresh(),
+      onError: (err) => onNotify(err.message, 'error'),
+    });
+  };
+
   const handleDelete = (adm: AdminUser) => {
     void onRunBackground({
       label: `Menghapus akun ${adm.name}...`,
@@ -86,8 +107,8 @@ export const AdminsTab: React.FC<AdminsTabProps> = ({
           <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Kelola Tim Admin</h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
             {isOwner
-              ? 'Tambah atau ubah nama, nomor WhatsApp, dan status aktif anggota tim admin Anda.'
-              : 'Atur akun Admin, Pemilik, dan Super Admin yang dapat masuk menggunakan nomor WhatsApp aktif.'}
+              ? 'Tambah atau ubah nama, nomor WhatsApp, status aktif, serta atur ulang kata sandi anggota tim admin Anda.'
+              : 'Atur akun Admin, Pemilik, dan Super Admin. Setiap akun memiliki kata sandi pribadi masing-masing.'}
           </p>
         </div>
         <button
@@ -135,6 +156,17 @@ export const AdminsTab: React.FC<AdminsTabProps> = ({
                     <span className={adm.isActive ? 'font-semibold text-emerald-600' : 'font-semibold text-slate-400'}>
                       {adm.isActive ? 'Aktif' : 'Nonaktif'}
                     </span>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                        adm.hasPassword
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      <KeyRound className="h-3 w-3" />
+                      {adm.hasPassword ? 'Sandi Aktif' : 'Belum Atur Sandi'}
+                    </span>
                     {isSelf && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -151,7 +183,18 @@ export const AdminsTab: React.FC<AdminsTabProps> = ({
               </div>
 
               {canModifyRow && (
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {adm.hasPassword && (
+                    <button
+                      type="button"
+                      onClick={() => handleResetPassword(adm)}
+                      title="Atur ulang kata sandi agar pengguna membuat sandi baru"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 px-3 text-xs font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Reset Sandi</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={isSelf}
@@ -225,15 +268,19 @@ export const AdminsTab: React.FC<AdminsTabProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold mb-1">Nomor WhatsApp Terdaftar *</label>
+                  <label className="block text-xs font-bold mb-1">Nomor WhatsApp Terdaftar (Angka Saja) *</label>
                   <input
                     type="tel"
+                    inputMode="numeric"
                     required
                     value={editing.waNumber || ''}
-                    onChange={(e) => setEditing({ ...editing, waNumber: e.target.value })}
-                    placeholder="0812xxxxxxxx"
-                    className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 font-mono text-sm"
+                    onChange={(e) => setEditing({ ...editing, waNumber: sanitizeWaInput(e.target.value, false) })}
+                    placeholder="081234567890 atau 6281234567890"
+                    className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 font-mono text-sm tabular-nums"
                   />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Saat pertama kali masuk, pengguna ini akan diminta membuat kata sandi pribadi sendiri.
+                  </p>
                 </div>
                 {isSuperAdmin && (
                   <div>
@@ -243,7 +290,7 @@ export const AdminsTab: React.FC<AdminsTabProps> = ({
                       onChange={(e) => setEditing({ ...editing, role: e.target.value as Role })}
                       className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm font-semibold"
                     >
-                      <option value="ADMIN">Admin (Pesanan, Barang Jualan, Nota, Siaran Pesan)</option>
+                      <option value="ADMIN">Admin (Pesanan, Pelanggan, Barang Jualan, Nota, Siaran, Riwayat)</option>
                       <option value="OWNER">Pemilik / Owner (Semua Akses Admin + Kelola Tim Admin)</option>
                       <option value="SUPER_ADMIN">Super Admin (Akses Penuh + Pengaturan + Code.gs)</option>
                     </select>

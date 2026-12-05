@@ -1,12 +1,16 @@
 import type {
+  ActivityHistoryRecord,
   AdminBootstrapData,
   AdminUser,
   AppNotification,
   AppSettings,
   AuthSession,
   BroadcastLog,
+  Customer,
+  Gender,
   Invoice,
   Lead,
+  LoginCheckResult,
   Order,
   OrderItem,
   OrderStatus,
@@ -15,14 +19,22 @@ import type {
   PublicBootstrapData,
   PublicOrderRecord,
 } from '../types';
-import { extractDriveFolderId, normalizeWa } from '../utils/formatters';
+import {
+  extractDriveFolderId,
+  formatGenderLabel,
+  getOrderStatusMeta,
+  normalizeGender,
+  normalizeOrderStatus,
+  normalizeWa,
+  validateIndonesianMobile,
+} from '../utils/formatters';
 
 const STORAGE_KEYS = {
   GAS_URL: 'tp_gas_webapp_url',
   SESSION: 'tp_auth_session_v1',
-  PUBLIC_CACHE: 'tp_cache_public_v1',
-  ADMIN_CACHE: 'tp_cache_admin_v1',
-  LOCAL_DB: 'tp_local_db_v2',
+  PUBLIC_CACHE: 'tp_cache_public_v2',
+  ADMIN_CACHE: 'tp_cache_admin_v2',
+  LOCAL_DB: 'tp_local_db_v3',
   LOCAL_SUPER_CODE: 'tp_local_super_code_v2',
 } as const;
 
@@ -37,15 +49,37 @@ export const DEFAULT_SEEDED_ACCOUNTS = {
   adminWaList: ['6285244118899', '6282199337744'],
 } as const;
 
+interface StoredPasswordCredential {
+  hash: string;
+  salt: string;
+}
+
 interface LocalDatabase {
   products: Product[];
   orders: Order[];
   invoices: Invoice[];
   admins: AdminUser[];
+  adminPasswords: Record<string, StoredPasswordCredential>;
+  customers: Customer[];
   leads: Lead[];
   broadcastLogs: BroadcastLog[];
+  activityHistory: ActivityHistoryRecord[];
   notifications: AppNotification[];
   settings: AppSettings;
+}
+
+export interface WaDispatchStatus {
+  customerSent: boolean;
+  adminSent: boolean;
+  reason?: string;
+}
+
+export interface BulkSaveLeadsResult {
+  added: Lead[];
+  skipped: number;
+  skippedDuplicate: number;
+  skippedExistingCustomer: number;
+  skippedInvalid: number;
 }
 
 export function getGasUrl(): string {
@@ -113,6 +147,46 @@ export function getCachedAdminBootstrap(): AdminBootstrapData | null {
   } catch {
     return null;
   }
+}
+
+/* ============================================================================
+ * HASH KATA SANDI LOKAL (SHA-256 BERGARAM 64 PUTARAN)
+ * ============================================================================ */
+
+async function sha256Hex(input: string): Promise<string> {
+  const enc = new TextEncoder().encode(input);
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const buf = await crypto.subtle.digest('SHA-256', enc);
+    return Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  // Fallback deterministik jika dijalankan di konteks non-HTTPS lokal
+  let h1 = 0xdeadbeef ^ input.length;
+  let h2 = 0x41c6ce57 ^ input.length;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+async function hashLocalPassword(password: string, salt: string): Promise<string> {
+  let acc = `${salt}::${password}::TP_AUTH_V2`;
+  for (let i = 0; i < 64; i++) {
+    acc = await sha256Hex(`${acc}:${i}:${salt}`);
+  }
+  return acc;
+}
+
+function generateSalt(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID().replace(/-/g, '');
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
 }
 
 /* ============================================================================
@@ -346,6 +420,7 @@ function buildInitialLocalDb(): LocalDatabase {
       orderCode: 'TP-20261203-001',
       source: 'ADMIN',
       customerName: 'Ust. Ahmad Fauzan (SIT Al-Bina)',
+      customerGender: 'LAKI_LAKI',
       customerWa: '6281342110099',
       customerAddress: 'Jl. Toddopuli Raya Timur, Makassar',
       items: order1Items,
@@ -357,9 +432,15 @@ function buildInitialLocalDb(): LocalDatabase {
       paidAmount: 4900000,
       remainingAmount: 0,
       paymentStatus: 'LUNAS',
-      orderStatus: 'SIAP_AMBIL',
+      orderStatus: 'SELESAI',
+      statusNote: 'Pesanan sudah diambil langsung di toko oleh perwakilan sekolah.',
+      statusHistory: [
+        { status: 'MENUNGGU_KONFIRMASI', note: 'Pesanan dicatat admin', by: 'Admin Operasional 1', at: h(30) },
+        { status: 'SEDANG_PRODUKSI', note: 'Grafir laser & DTF diproses', by: 'Admin Operasional 1', at: h(20) },
+        { status: 'SIAP_DIAMBIL', note: 'Semua paket selesai dicek mutu', by: 'Admin Operasional 1', at: h(8) },
+        { status: 'SELESAI', note: 'Sudah diterima pelanggan', by: 'Pemilik Usaha', at: h(4) },
+      ],
       notes: 'Grafir logo sekolah di sisi depan, warna tumbler biru dongker & putih campur 25/25.',
-      designUrl: 'https://drive.google.com',
       createdBy: 'Admin Operasional 1',
       createdAt: h(30),
       updatedAt: h(4),
@@ -369,6 +450,7 @@ function buildInitialLocalDb(): LocalDatabase {
       orderCode: 'TP-20261204-002',
       source: 'WEB',
       customerName: 'Ibu Nurul Hidayah',
+      customerGender: 'PEREMPUAN',
       customerWa: '6285299881122',
       customerAddress: 'Perumahan BTP Blok G, Tamalanrea, Makassar',
       items: order2Items,
@@ -380,9 +462,14 @@ function buildInitialLocalDb(): LocalDatabase {
       paidAmount: 400000,
       remainingAmount: 418000,
       paymentStatus: 'DP',
-      orderStatus: 'PRODUKSI',
+      orderStatus: 'SEDANG_PRODUKSI',
+      statusNote: 'Desain sudah disetujui lewat WhatsApp, sedang cetak Flexi Korea.',
+      statusHistory: [
+        { status: 'MENUNGGU_KONFIRMASI', note: 'Pesanan mandiri masuk', by: 'Pelanggan Mandiri', at: h(14) },
+        { status: 'KONFIRMASI_DESAIN', note: 'Berkas desain diterima via WA', by: 'Admin Operasional 1', at: h(10) },
+        { status: 'SEDANG_PRODUKSI', note: 'Sedang dicetak', by: 'Admin Operasional 1', at: h(6) },
+      ],
       notes: 'Acara pembukaan cabang baru hari Sabtu pagi, mohon selesai Jumat sore.',
-      designUrl: '',
       createdBy: 'Pelanggan Mandiri',
       createdAt: h(14),
       updatedAt: h(6),
@@ -392,6 +479,7 @@ function buildInitialLocalDb(): LocalDatabase {
       orderCode: 'TP-20261204-003',
       source: 'WEB',
       customerName: 'Bapak Rahmatullah (Panitia Seminar)',
+      customerGender: 'LAKI_LAKI',
       customerWa: '6282187654321',
       customerAddress: 'Kampus Unhas Tamalanrea, Makassar',
       items: order3Items,
@@ -403,10 +491,64 @@ function buildInitialLocalDb(): LocalDatabase {
       paidAmount: 0,
       remainingAmount: 1920000,
       paymentStatus: 'BELUM_BAYAR',
-      orderStatus: 'BARU',
-      notes: 'Sampul warna penuh laminasi doff, berkas desain segera dikirim lewat WhatsApp.',
-      designUrl: '',
+      orderStatus: 'MENUNGGU_KONFIRMASI',
+      statusNote: 'Menunggu berkas desain dikirim melalui WhatsApp admin.',
+      statusHistory: [
+        { status: 'MENUNGGU_KONFIRMASI', note: 'Pesanan mandiri masuk', by: 'Pelanggan Mandiri', at: h(2) },
+      ],
+      notes: 'Sampul warna penuh laminasi doff, berkas desain dikirim lewat WhatsApp.',
       createdBy: 'Pelanggan Mandiri',
+      createdAt: h(2),
+      updatedAt: h(2),
+    },
+  ];
+
+  const customers: Customer[] = [
+    {
+      id: 'CST-001',
+      name: 'Ust. Ahmad Fauzan (SIT Al-Bina)',
+      gender: 'LAKI_LAKI',
+      waNumber: '6281342110099',
+      address: 'Jl. Toddopuli Raya Timur, Makassar',
+      completedOrderCount: 1,
+      totalOrderCount: 1,
+      totalSpent: 4900000,
+      broadcastCount: 1,
+      lastBroadcastAt: h(24),
+      lastOrderAt: h(30),
+      notes: 'Langganan cendera mata sekolah',
+      createdAt: h(30),
+      updatedAt: h(4),
+    },
+    {
+      id: 'CST-002',
+      name: 'Ibu Nurul Hidayah',
+      gender: 'PEREMPUAN',
+      waNumber: '6285299881122',
+      address: 'Perumahan BTP Blok G, Tamalanrea, Makassar',
+      completedOrderCount: 0,
+      totalOrderCount: 1,
+      totalSpent: 818000,
+      broadcastCount: 0,
+      lastBroadcastAt: '',
+      lastOrderAt: h(14),
+      notes: '',
+      createdAt: h(14),
+      updatedAt: h(6),
+    },
+    {
+      id: 'CST-003',
+      name: 'Bapak Rahmatullah (Panitia Seminar)',
+      gender: 'LAKI_LAKI',
+      waNumber: '6282187654321',
+      address: 'Kampus Unhas Tamalanrea, Makassar',
+      completedOrderCount: 0,
+      totalOrderCount: 1,
+      totalSpent: 1920000,
+      broadcastCount: 0,
+      lastBroadcastAt: '',
+      lastOrderAt: h(2),
+      notes: '',
       createdAt: h(2),
       updatedAt: h(2),
     },
@@ -510,8 +652,9 @@ function buildInitialLocalDb(): LocalDatabase {
       waNumber: '6281234567890',
       role: 'SUPER_ADMIN',
       isActive: true,
+      hasPassword: false,
       createdAt: h(240),
-      lastLogin: h(1),
+      lastLogin: '',
     },
     {
       id: 'ADM-002',
@@ -519,8 +662,9 @@ function buildInitialLocalDb(): LocalDatabase {
       waNumber: '6281355442211',
       role: 'OWNER',
       isActive: true,
+      hasPassword: false,
       createdAt: h(200),
-      lastLogin: h(2),
+      lastLogin: '',
     },
     {
       id: 'ADM-003',
@@ -528,8 +672,9 @@ function buildInitialLocalDb(): LocalDatabase {
       waNumber: '6285244118899',
       role: 'ADMIN',
       isActive: true,
+      hasPassword: false,
       createdAt: h(120),
-      lastLogin: h(5),
+      lastLogin: '',
     },
     {
       id: 'ADM-004',
@@ -537,8 +682,9 @@ function buildInitialLocalDb(): LocalDatabase {
       waNumber: '6282199337744',
       role: 'ADMIN',
       isActive: true,
+      hasPassword: false,
       createdAt: h(96),
-      lastLogin: h(8),
+      lastLogin: '',
     },
   ];
 
@@ -546,32 +692,74 @@ function buildInitialLocalDb(): LocalDatabase {
     {
       id: 'LD-001',
       name: 'Panitia PPDB SDIT Wahdah',
+      gender: 'LAKI_LAKI',
       waNumber: '6285341223344',
       category: 'Sekolah & Yayasan',
       source: 'Kunjungan',
       notes: 'Kebutuhan spanduk & brosur PPDB semester baru.',
-      lastBroadcastAt: '',
+      broadcastCount: 1,
+      lastBroadcastAt: h(20),
       createdAt: h(48),
+      updatedAt: h(20),
     },
     {
       id: 'LD-002',
       name: 'Ibu Syamsiah (UMKM Kuliner)',
+      gender: 'PEREMPUAN',
       waNumber: '6282290112233',
       category: 'UMKM',
       source: 'Instagram',
       notes: 'Tertarik cetak stiker vinyl dan kotak kue.',
+      broadcastCount: 0,
       lastBroadcastAt: '',
       createdAt: h(26),
+      updatedAt: h(26),
     },
     {
       id: 'LD-003',
       name: 'Humas DKM Masjid Al-Markaz',
+      gender: 'LAKI_LAKI',
       waNumber: '6281144556677',
       category: 'Instansi & Masjid',
       source: 'Rekomendasi',
       notes: 'Agenda kegiatan Ramadan dan cendera mata kajian.',
+      broadcastCount: 0,
       lastBroadcastAt: '',
       createdAt: h(12),
+      updatedAt: h(12),
+    },
+  ];
+
+  const activityHistory: ActivityHistoryRecord[] = [
+    {
+      id: 'HIS-001',
+      timestamp: h(4),
+      actorName: 'Pemilik Tarbiyah Printing',
+      actorRole: 'OWNER',
+      actorWa: '6281355442211',
+      action: 'STATUS_CHANGE',
+      entityType: 'ORDER',
+      entityId: 'ORD-TP001',
+      entityLabel: 'TP-20261203-001',
+      summary: 'Status pesanan TP-20261203-001 diperbarui menjadi Selesai.',
+      changesDetail: 'Status Pesanan: Siap Diambil / Dikirim → Selesai; Pesanan Selesai Pelanggan: 0 → 1',
+      beforeSnapshot: JSON.stringify({ orderCode: 'TP-20261203-001', orderStatus: 'SIAP_DIAMBIL' }),
+      afterSnapshot: JSON.stringify({ orderCode: 'TP-20261203-001', orderStatus: 'SELESAI' }),
+    },
+    {
+      id: 'HIS-002',
+      timestamp: h(2),
+      actorName: 'Pelanggan Mandiri',
+      actorRole: 'PUBLIK',
+      actorWa: '6282187654321',
+      action: 'CREATE',
+      entityType: 'ORDER',
+      entityId: 'ORD-TP003',
+      entityLabel: 'TP-20261204-003',
+      summary: 'Pesanan mandiri baru TP-20261204-003 atas nama Bapak Rahmatullah (Panitia Seminar).',
+      changesDetail: 'Total: Rp 1.920.000; Status: Menunggu Konfirmasi',
+      beforeSnapshot: '',
+      afterSnapshot: JSON.stringify({ orderCode: 'TP-20261204-003', customerName: 'Bapak Rahmatullah (Panitia Seminar)', grandTotal: 1920000 }),
     },
   ];
 
@@ -642,8 +830,11 @@ function buildInitialLocalDb(): LocalDatabase {
     orders,
     invoices,
     admins,
+    adminPasswords: {},
+    customers,
     leads,
     broadcastLogs: [],
+    activityHistory,
     notifications,
     settings,
   };
@@ -652,7 +843,34 @@ function buildInitialLocalDb(): LocalDatabase {
 function readLocalDb(): LocalDatabase {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.LOCAL_DB);
-    if (raw) return JSON.parse(raw) as LocalDatabase;
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<LocalDatabase>;
+      const fallback = buildInitialLocalDb();
+      return {
+        ...fallback,
+        ...parsed,
+        adminPasswords: parsed.adminPasswords || {},
+        customers: Array.isArray(parsed.customers) ? parsed.customers : fallback.customers,
+        activityHistory: Array.isArray(parsed.activityHistory) ? parsed.activityHistory : fallback.activityHistory,
+        admins: (parsed.admins || fallback.admins).map((a) => ({
+          ...a,
+          hasPassword: Boolean((parsed.adminPasswords || {})[a.id]?.hash),
+        })),
+        orders: (parsed.orders || fallback.orders).map((o) => ({
+          ...o,
+          customerGender: normalizeGender(o.customerGender),
+          orderStatus: normalizeOrderStatus(o.orderStatus),
+          statusNote: o.statusNote || '',
+          statusHistory: Array.isArray(o.statusHistory) ? o.statusHistory : [],
+        })),
+        leads: (parsed.leads || fallback.leads).map((l) => ({
+          ...l,
+          gender: normalizeGender(l.gender),
+          broadcastCount: Number(l.broadcastCount || 0),
+          updatedAt: l.updatedAt || l.createdAt,
+        })),
+      };
+    }
   } catch {
     // lanjut ke data awal
   }
@@ -667,6 +885,194 @@ function writeLocalDb(db: LocalDatabase): void {
 
 function getLocalSuperCode(): string {
   return localStorage.getItem(STORAGE_KEYS.LOCAL_SUPER_CODE) || DEFAULT_LOCAL_SUPER_CODE;
+}
+
+function pushLocalHistory(
+  db: LocalDatabase,
+  actor: { name: string; role: string; waNumber?: string },
+  action: ActivityHistoryRecord['action'],
+  entityType: ActivityHistoryRecord['entityType'],
+  entityId: string,
+  entityLabel: string,
+  summary: string,
+  changesDetail: string,
+  beforeObj: unknown,
+  afterObj: unknown
+): void {
+  const entry: ActivityHistoryRecord = {
+    id: `HIS-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+    timestamp: new Date().toISOString(),
+    actorName: actor.name || 'Admin',
+    actorRole: actor.role || 'ADMIN',
+    actorWa: actor.waNumber ? normalizeWa(actor.waNumber) : '',
+    action,
+    entityType,
+    entityId,
+    entityLabel,
+    summary,
+    changesDetail,
+    beforeSnapshot: beforeObj ? JSON.stringify(beforeObj) : '',
+    afterSnapshot: afterObj ? JSON.stringify(afterObj) : '',
+  };
+  db.activityHistory.unshift(entry);
+  if (db.activityHistory.length > 600) {
+    db.activityHistory = db.activityHistory.slice(0, 600);
+  }
+}
+
+function recalculateLocalCustomerStats(db: LocalDatabase, rawWa: string): void {
+  const wa = normalizeWa(rawWa);
+  if (!wa) return;
+  const matchedOrders = db.orders.filter((o) => normalizeWa(o.customerWa) === wa);
+  let completed = 0;
+  let totalOrders = 0;
+  let totalSpent = 0;
+  let lastOrderAt = '';
+
+  for (const ord of matchedOrders) {
+    const st = normalizeOrderStatus(ord.orderStatus);
+    if (st !== 'DIBATALKAN') {
+      totalOrders += 1;
+      totalSpent += Number(ord.grandTotal || 0);
+    }
+    if (st === 'SELESAI') {
+      completed += 1;
+    }
+    if (ord.createdAt > lastOrderAt) {
+      lastOrderAt = ord.createdAt;
+    }
+  }
+
+  db.customers = db.customers.map((c) =>
+    normalizeWa(c.waNumber) === wa
+      ? {
+          ...c,
+          completedOrderCount: completed,
+          totalOrderCount: totalOrders,
+          totalSpent,
+          lastOrderAt: lastOrderAt || c.lastOrderAt,
+          updatedAt: new Date().toISOString(),
+        }
+      : c
+  );
+}
+
+function upsertLocalCustomerFromOrder(
+  db: LocalDatabase,
+  order: Order,
+  actor: { name: string; role: string; waNumber?: string }
+): void {
+  const wa = normalizeWa(order.customerWa);
+  if (!wa) return;
+  const now = new Date().toISOString();
+
+  // Cek apakah sebelumnya ada di Calon Pelanggan -> otomatis naik status ke Pelanggan & hapus dari Calon Pelanggan
+  const existingLead = db.leads.find((l) => normalizeWa(l.waNumber) === wa);
+  let carryBroadcastCount = 0;
+  let carryLastBroadcastAt = '';
+  let carryGender: Gender = normalizeGender(order.customerGender);
+  let carryNotes = '';
+
+  if (existingLead) {
+    carryBroadcastCount = Number(existingLead.broadcastCount || 0);
+    carryLastBroadcastAt = existingLead.lastBroadcastAt || '';
+    if (!carryGender) carryGender = normalizeGender(existingLead.gender);
+    carryNotes = existingLead.notes || '';
+    db.leads = db.leads.filter((l) => l.id !== existingLead.id);
+    pushLocalHistory(
+      db,
+      actor,
+      'PROMOTE',
+      'CUSTOMER',
+      existingLead.id,
+      `${order.customerName} (${wa})`,
+      `Calon pelanggan ${existingLead.name} otomatis naik status menjadi Pelanggan karena membuat pesanan ${order.orderCode}.`,
+      'Status Kontak: Calon Pelanggan → Pelanggan (dihapus dari daftar Calon Pelanggan agar tidak ganda)',
+      existingLead,
+      { waNumber: wa, name: order.customerName, orderCode: order.orderCode }
+    );
+  }
+
+  const existingCustomer = db.customers.find((c) => normalizeWa(c.waNumber) === wa);
+  if (existingCustomer) {
+    db.customers = db.customers.map((c) =>
+      c.id === existingCustomer.id
+        ? {
+            ...c,
+            name: order.customerName || c.name,
+            gender: carryGender || c.gender,
+            address: order.customerAddress || c.address,
+            broadcastCount: Math.max(c.broadcastCount, c.broadcastCount + (existingLead ? carryBroadcastCount : 0)),
+            lastBroadcastAt: carryLastBroadcastAt || c.lastBroadcastAt,
+            lastOrderAt: order.createdAt,
+            updatedAt: now,
+          }
+        : c
+    );
+  } else {
+    db.customers.unshift({
+      id: `CST-${Date.now().toString(36).toUpperCase()}`,
+      name: order.customerName,
+      gender: carryGender,
+      waNumber: wa,
+      address: order.customerAddress || '',
+      completedOrderCount: normalizeOrderStatus(order.orderStatus) === 'SELESAI' ? 1 : 0,
+      totalOrderCount: 1,
+      totalSpent: order.grandTotal,
+      broadcastCount: carryBroadcastCount,
+      lastBroadcastAt: carryLastBroadcastAt,
+      lastOrderAt: order.createdAt,
+      notes: carryNotes,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  recalculateLocalCustomerStats(db, wa);
+}
+
+function incrementLocalBroadcastForWa(db: LocalDatabase, rawWa: string): void {
+  const wa = normalizeWa(rawWa);
+  if (!wa) return;
+  const now = new Date().toISOString();
+  let matchedCustomer = false;
+  db.customers = db.customers.map((c) => {
+    if (normalizeWa(c.waNumber) === wa) {
+      matchedCustomer = true;
+      return { ...c, broadcastCount: Number(c.broadcastCount || 0) + 1, lastBroadcastAt: now, updatedAt: now };
+    }
+    return c;
+  });
+  if (!matchedCustomer) {
+    db.leads = db.leads.map((l) =>
+      normalizeWa(l.waNumber) === wa
+        ? { ...l, broadcastCount: Number(l.broadcastCount || 0) + 1, lastBroadcastAt: now, updatedAt: now }
+        : l
+    );
+  }
+}
+
+function findLocalAccount(db: LocalDatabase, rawIdentifier: string): { account: AdminUser | null; isSuperDot: boolean } {
+  const cleaned = String(rawIdentifier || '').trim();
+  if (!cleaned) return { account: null, isSuperDot: false };
+
+  const superCode = getLocalSuperCode();
+  if (cleaned === superCode) {
+    const superAcc = db.admins.find((a) => a.role === 'SUPER_ADMIN' && a.isActive) || db.admins[0] || null;
+    return { account: superAcc, isSuperDot: true };
+  }
+
+  if (!/^\d+$/.test(cleaned)) {
+    throw new Error('Isian nomor WhatsApp hanya boleh berisi angka tanpa huruf atau tanda baca.');
+  }
+
+  const waCheck = validateIndonesianMobile(cleaned);
+  if (!waCheck.valid) {
+    throw new Error(waCheck.error || 'Format nomor WhatsApp tidak sesuai.');
+  }
+
+  const found = db.admins.find((a) => normalizeWa(a.waNumber) === waCheck.normalized) || null;
+  return { account: found, isSuperDot: false };
 }
 
 /* ============================================================================
@@ -744,7 +1150,7 @@ function lookupLocalPublicOrders(query: string): PublicOrderRecord[] {
   return db.orders
     .filter((o) => {
       const codeMatch = o.orderCode.toUpperCase() === upperQuery || o.id.toUpperCase() === upperQuery;
-      const waMatch = normQueryWa.length >= 9 && normalizeWa(o.customerWa) === normQueryWa;
+      const waMatch = normQueryWa.length >= 10 && normalizeWa(o.customerWa) === normQueryWa;
       return codeMatch || waMatch;
     })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -753,15 +1159,16 @@ function lookupLocalPublicOrders(query: string): PublicOrderRecord[] {
       id: o.id,
       orderCode: o.orderCode,
       customerName: o.customerName,
-      customerWa: o.customerWa,
+      customerGender: o.customerGender,
       items: o.items,
       totalQty: o.totalQty,
       grandTotal: o.grandTotal,
       paidAmount: o.paidAmount,
       remainingAmount: o.remainingAmount,
       paymentStatus: o.paymentStatus,
-      orderStatus: o.orderStatus,
-      notes: o.notes,
+      orderStatus: normalizeOrderStatus(o.orderStatus),
+      statusNote: o.statusNote || '',
+      statusHistory: o.statusHistory || [],
       createdAt: o.createdAt,
       updatedAt: o.updatedAt,
       invoices: db.invoices
@@ -771,15 +1178,86 @@ function lookupLocalPublicOrders(query: string): PublicOrderRecord[] {
           invoiceNumber: inv.invoiceNumber,
           version: inv.version,
           paymentStatus: inv.paymentStatus,
-          paidAmount: inv.paidAmount,
-          remainingAmount: inv.remainingAmount,
           issuedAt: inv.issuedAt,
         })),
     }));
 }
 
+function normalizeAdminBootstrapPayload(raw: AdminBootstrapData): AdminBootstrapData {
+  const orders = (raw.orders || []).map((o) => ({
+    ...o,
+    customerGender: normalizeGender(o.customerGender),
+    orderStatus: normalizeOrderStatus(o.orderStatus),
+    statusNote: o.statusNote || '',
+    statusHistory: Array.isArray(o.statusHistory) ? o.statusHistory : [],
+  }));
+
+  // Jika layanan GAS versi lama belum mengembalikan customers, susun otomatis sementara dari orders
+  let customers: Customer[] = Array.isArray(raw.customers) ? raw.customers : [];
+  if (!Array.isArray(raw.customers)) {
+    const map = new Map<string, Customer>();
+    for (const o of orders) {
+      const wa = normalizeWa(o.customerWa);
+      if (!wa) continue;
+      const existing = map.get(wa);
+      const isDone = o.orderStatus === 'SELESAI';
+      const isCancelled = o.orderStatus === 'DIBATALKAN';
+      if (!existing) {
+        map.set(wa, {
+          id: `CST-${wa.slice(-6)}`,
+          name: o.customerName,
+          gender: o.customerGender,
+          waNumber: wa,
+          address: o.customerAddress || '',
+          completedOrderCount: isDone ? 1 : 0,
+          totalOrderCount: isCancelled ? 0 : 1,
+          totalSpent: isCancelled ? 0 : o.grandTotal,
+          broadcastCount: 0,
+          lastBroadcastAt: '',
+          lastOrderAt: o.createdAt,
+          notes: '',
+          createdAt: o.createdAt,
+          updatedAt: o.updatedAt,
+        });
+      } else {
+        if (isDone) existing.completedOrderCount += 1;
+        if (!isCancelled) {
+          existing.totalOrderCount += 1;
+          existing.totalSpent += o.grandTotal;
+        }
+        if (o.createdAt > existing.lastOrderAt) {
+          existing.lastOrderAt = o.createdAt;
+          existing.name = o.customerName;
+        }
+      }
+    }
+    customers = Array.from(map.values());
+  }
+
+  const leads = (raw.leads || []).map((l) => ({
+    ...l,
+    gender: normalizeGender(l.gender),
+    broadcastCount: Number(l.broadcastCount || 0),
+    updatedAt: l.updatedAt || l.createdAt,
+  }));
+
+  const admins = (raw.admins || []).map((a) => ({
+    ...a,
+    hasPassword: Boolean(a.hasPassword),
+  }));
+
+  return {
+    ...raw,
+    orders,
+    customers,
+    leads,
+    admins,
+    activityHistory: Array.isArray(raw.activityHistory) ? raw.activityHistory : [],
+  };
+}
+
 /* ============================================================================
- * METODE LAYANAN TERPADU (GAS AKTIF + CADANGAN LOKAL OTOMATIS SAAT DEPLOY AWAL)
+ * METODE LAYANAN TERPADU (GAS AKTIF + CADANGAN LOKAL OTOMATIS)
  * ============================================================================ */
 
 export const api = {
@@ -791,7 +1269,6 @@ export const api = {
         return res;
       } catch (err) {
         if (!(err instanceof GasTransportError)) throw err;
-        // Fallback halus saat GAS belum dideploy ulang / offline
       }
     }
     const localRes = buildLocalPublicBootstrap();
@@ -808,7 +1285,12 @@ export const api = {
         const res = await callGas<{ orders: PublicOrderRecord[] }>('lookupPublicOrders', {
           query: cleaned,
         });
-        return res.orders || [];
+        return (res.orders || []).map((o) => ({
+          ...o,
+          orderStatus: normalizeOrderStatus(o.orderStatus),
+          statusNote: o.statusNote || '',
+          statusHistory: Array.isArray(o.statusHistory) ? o.statusHistory : [],
+        }));
       } catch (err) {
         if (!(err instanceof GasTransportError)) throw err;
       }
@@ -818,30 +1300,160 @@ export const api = {
 
   async createPublicOrder(payload: {
     customerName: string;
+    customerGender: Gender;
     customerWa: string;
     customerAddress: string;
     items: OrderItem[];
     notes: string;
-    designUrl: string;
-  }): Promise<{ order: Order; invoice: Invoice }> {
+  }): Promise<{ order: Order; invoice: Invoice; waDispatch?: WaDispatchStatus }> {
+    const waCheck = validateIndonesianMobile(payload.customerWa);
+    if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp tidak valid.');
+    const cleanPayload = {
+      ...payload,
+      customerWa: waCheck.normalized,
+      customerGender: normalizeGender(payload.customerGender),
+    };
+
     if (isGasConnected()) {
       try {
-        return await callGas<{ order: Order; invoice: Invoice }>('createPublicOrder', payload);
+        return await callGas<{ order: Order; invoice: Invoice; waDispatch?: WaDispatchStatus }>(
+          'createPublicOrder',
+          cleanPayload
+        );
       } catch (err) {
         if (!(err instanceof GasTransportError)) throw err;
       }
     }
-    return createLocalOrder(payload, 'WEB', 'Pelanggan Mandiri');
+    return createLocalOrder(cleanPayload, 'WEB', 'Pelanggan Mandiri');
   },
 
-  async login(identifier: string): Promise<AuthSession> {
+  /* ---------- AUTENTIKASI 2 LANGKAH: WA + KATA SANDI PER USER ---------- */
+
+  async checkLoginAccount(identifier: string): Promise<LoginCheckResult> {
     const cleaned = identifier.trim();
-    if (!cleaned) throw new Error('Masukkan nomor WhatsApp terdaftar atau kode akses.');
+    if (!cleaned) throw new Error('Masukkan nomor WhatsApp terdaftar Anda.');
+    if (cleaned !== '.' && !/^\d+$/.test(cleaned)) {
+      throw new Error('Nomor WhatsApp hanya boleh berisi angka (tanpa huruf atau tanda baca).');
+    }
+    if (cleaned !== '.') {
+      const check = validateIndonesianMobile(cleaned);
+      if (!check.valid) throw new Error(check.error || 'Format nomor WhatsApp tidak sesuai.');
+    }
+
+    if (isGasConnected()) {
+      try {
+        const res = await callGas<LoginCheckResult>('checkLoginAccount', { identifier: cleaned });
+        return res;
+      } catch (err) {
+        if (!(err instanceof GasTransportError)) {
+          throw err;
+        }
+      }
+    }
+
+    const db = readLocalDb();
+    const lookup = findLocalAccount(db, cleaned);
+    if (!lookup.account) {
+      throw new Error('Nomor WhatsApp belum terdaftar sebagai admin. Hubungi Pemilik atau Super Admin.');
+    }
+    if (!lookup.account.isActive) {
+      throw new Error('Akun ini sedang dinonaktifkan. Hubungi Pemilik atau Super Admin.');
+    }
+    const hasPassword = Boolean(db.adminPasswords[lookup.account.id]?.hash);
+    return {
+      exists: true,
+      isActive: true,
+      hasPassword,
+      displayName: lookup.account.name,
+      role: lookup.account.role,
+      waNumber: normalizeWa(lookup.account.waNumber),
+      isSuperDot: lookup.isSuperDot,
+    };
+  },
+
+  async setInitialPasswordAndLogin(
+    identifier: string,
+    password: string,
+    confirmPassword: string
+  ): Promise<AuthSession> {
+    const cleaned = identifier.trim();
+    if (!cleaned) throw new Error('Nomor WhatsApp wajib diisi.');
+    if (password.length < 6) throw new Error('Kata sandi minimal 6 karakter.');
+    if (password !== confirmPassword) throw new Error('Konfirmasi kata sandi tidak cocok.');
+
+    if (isGasConnected()) {
+      try {
+        const res = await callGas<{ token: string; user: AuthSession['user']; expiresAt?: string }>(
+          'setInitialPasswordAndLogin',
+          { identifier: cleaned, password, confirmPassword }
+        );
+        const session: AuthSession = {
+          token: res.token,
+          user: res.user,
+          expiresAt: res.expiresAt,
+          mode: 'GAS',
+        };
+        saveSession(session);
+        return session;
+      } catch (err) {
+        if (!(err instanceof GasTransportError)) throw err;
+      }
+    }
+
+    const db = readLocalDb();
+    const lookup = findLocalAccount(db, cleaned);
+    if (!lookup.account) throw new Error('Akun tidak ditemukan.');
+    if (!lookup.account.isActive) throw new Error('Akun sedang dinonaktifkan.');
+    if (db.adminPasswords[lookup.account.id]?.hash) {
+      throw new Error('Kata sandi akun ini sudah pernah dibuat. Silakan masuk dengan kata sandi Anda.');
+    }
+
+    const salt = generateSalt();
+    const hash = await hashLocalPassword(password, salt);
+    const now = new Date().toISOString();
+    db.adminPasswords[lookup.account.id] = { hash, salt };
+    db.admins = db.admins.map((a) =>
+      a.id === lookup.account!.id ? { ...a, hasPassword: true, lastLogin: now } : a
+    );
+    pushLocalHistory(
+      db,
+      { name: lookup.account.name, role: lookup.account.role, waNumber: lookup.account.waNumber },
+      'PASSWORD_SET',
+      'ADMIN',
+      lookup.account.id,
+      lookup.account.name,
+      `Kata sandi awal dibuat untuk akun ${lookup.account.name} dan berhasil masuk.`,
+      'Status kata sandi: Belum diatur → Sudah diatur',
+      null,
+      { id: lookup.account.id, name: lookup.account.name, role: lookup.account.role }
+    );
+    writeLocalDb(db);
+
+    const session: AuthSession = {
+      token: `LOCAL_${generateSalt()}`,
+      user: {
+        id: lookup.account.id,
+        name: lookup.account.name,
+        waNumber: normalizeWa(lookup.account.waNumber),
+        role: lookup.account.role,
+      },
+      expiresAt: new Date(Date.now() + 90 * 24 * 3600000).toISOString(),
+      mode: 'LOCAL',
+    };
+    saveSession(session);
+    return session;
+  },
+
+  async login(identifier: string, password: string): Promise<AuthSession> {
+    const cleaned = identifier.trim();
+    if (!cleaned) throw new Error('Masukkan nomor WhatsApp terdaftar Anda.');
+    if (!password) throw new Error('Masukkan kata sandi Anda.');
 
     if (isGasConnected()) {
       try {
         const res = await callGas<{ token: string; user: AuthSession['user']; expiresAt?: string }>('login', {
           identifier: cleaned,
+          password,
         });
         const session: AuthSession = {
           token: res.token,
@@ -852,60 +1464,92 @@ export const api = {
         saveSession(session);
         return session;
       } catch (err) {
-        // Jika kesalahan kredensial murni dari server GAS aktif, hentikan kecuali jika gagal transport/belum deploy
         if (!(err instanceof GasTransportError)) {
-          // Izinkan kode darurat '.' masuk ke mode lokal HANYA jika layanan GAS versi lama belum mengenali '.'
-          if (cleaned !== DEFAULT_LOCAL_SUPER_CODE) {
-            throw err;
-          }
+          throw err;
         }
       }
     }
 
     const db = readLocalDb();
-    const superCode = getLocalSuperCode();
-    let matched: AdminUser | undefined;
-
-    if (cleaned === superCode) {
-      matched = db.admins.find((a) => a.role === 'SUPER_ADMIN' && a.isActive) || {
-        id: 'SUPER-ROOT',
-        name: 'Super Admin Utama',
-        waNumber: db.settings.whatsappAdmin,
-        role: 'SUPER_ADMIN',
-        isActive: true,
-        createdAt: new Date().toISOString(),
-        lastLogin: new Date().toISOString(),
-      };
-    } else {
-      const normWa = normalizeWa(cleaned);
-      const found = db.admins.find((a) => normalizeWa(a.waNumber) === normWa);
-      if (found && !found.isActive) {
-        throw new Error('Akun ini sedang dinonaktifkan. Silakan hubungi pemilik atau pengelola utama.');
-      }
-      matched = found;
+    const lookup = findLocalAccount(db, cleaned);
+    if (!lookup.account) {
+      throw new Error('Nomor WhatsApp belum terdaftar.');
+    }
+    if (!lookup.account.isActive) {
+      throw new Error('Akun ini sedang dinonaktifkan. Silakan hubungi Pemilik atau Super Admin.');
     }
 
-    if (!matched) {
-      throw new Error('Nomor WhatsApp tidak terdaftar atau kode akses belum sesuai.');
+    const cred = db.adminPasswords[lookup.account.id];
+    if (!cred?.hash) {
+      throw new Error('Kata sandi belum dibuat untuk akun ini. Silakan buat kata sandi terlebih dahulu.');
+    }
+    const computed = await hashLocalPassword(password, cred.salt);
+    if (computed !== cred.hash) {
+      throw new Error('Kata sandi salah. Periksa kembali dan coba lagi.');
     }
 
     const now = new Date().toISOString();
-    db.admins = db.admins.map((a) => (a.id === matched!.id ? { ...a, lastLogin: now } : a));
+    db.admins = db.admins.map((a) => (a.id === lookup.account!.id ? { ...a, lastLogin: now } : a));
+    pushLocalHistory(
+      db,
+      { name: lookup.account.name, role: lookup.account.role, waNumber: lookup.account.waNumber },
+      'LOGIN',
+      'ADMIN',
+      lookup.account.id,
+      lookup.account.name,
+      `${lookup.account.name} masuk ke ruang kerja.`,
+      '',
+      null,
+      null
+    );
     writeLocalDb(db);
 
     const session: AuthSession = {
-      token: `LOCAL_${crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)}`,
+      token: `LOCAL_${generateSalt()}`,
       user: {
-        id: matched.id,
-        name: matched.name,
-        waNumber: normalizeWa(matched.waNumber),
-        role: matched.role,
+        id: lookup.account.id,
+        name: lookup.account.name,
+        waNumber: normalizeWa(lookup.account.waNumber),
+        role: lookup.account.role,
       },
       expiresAt: new Date(Date.now() + 90 * 24 * 3600000).toISOString(),
       mode: 'LOCAL',
     };
     saveSession(session);
     return session;
+  },
+
+  async resetAdminPassword(session: AuthSession, id: string): Promise<void> {
+    const isSuper = session.user.role === 'SUPER_ADMIN';
+    const isOwner = session.user.role === 'OWNER';
+    if (!isSuper && !isOwner) {
+      throw new Error('Anda tidak memiliki izin mengatur ulang kata sandi.');
+    }
+    if (session.mode === 'GAS' && isGasConnected()) {
+      await callGas('resetAdminPassword', { id }, session.token);
+      return;
+    }
+    const db = readLocalDb();
+    const target = db.admins.find((a) => a.id === id);
+    if (!target) throw new Error('Akun tidak ditemukan.');
+    if (isOwner && target.role !== 'ADMIN') {
+      throw new Error('Pemilik hanya dapat mengatur ulang kata sandi akun Admin.');
+    }
+    delete db.adminPasswords[id];
+    db.admins = db.admins.map((a) => (a.id === id ? { ...a, hasPassword: false } : a));
+    pushLocalHistory(
+      db,
+      session.user,
+      'PASSWORD_SET',
+      'ADMIN',
+      id,
+      target.name,
+      `Mengatur ulang kata sandi akun ${target.name} (pengguna wajib membuat kata sandi baru saat masuk berikutnya).`,
+      'Kata sandi: Aktif → Diatur ulang',
+      null,
+      null
+    );
+    writeLocalDb(db);
   },
 
   async verifySession(): Promise<AuthSession | null> {
@@ -962,8 +1606,9 @@ export const api = {
   async getAdminBootstrap(session: AuthSession): Promise<AdminBootstrapData> {
     if (session.mode === 'GAS' && isGasConnected()) {
       const res = await callGas<AdminBootstrapData>('getAdminBootstrap', {}, session.token);
-      localStorage.setItem(STORAGE_KEYS.ADMIN_CACHE, JSON.stringify(res));
-      return res;
+      const normalized = normalizeAdminBootstrapPayload(res);
+      localStorage.setItem(STORAGE_KEYS.ADMIN_CACHE, JSON.stringify(normalized));
+      return normalized;
     }
     const db = readLocalDb();
     const isSuper = session.user.role === 'SUPER_ADMIN';
@@ -993,8 +1638,10 @@ export const api = {
       orders: [...db.orders].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       products: [...db.products].sort((a, b) => a.sortOrder - b.sortOrder),
       invoices: [...db.invoices].sort((a, b) => b.issuedAt.localeCompare(a.issuedAt)),
+      customers: [...db.customers].sort((a, b) => (b.lastOrderAt || b.createdAt).localeCompare(a.lastOrderAt || a.createdAt)),
       leads: [...db.leads].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       broadcastLogs: [...db.broadcastLogs].sort((a, b) => b.sentAt.localeCompare(a.sentAt)),
+      activityHistory: [...db.activityHistory].sort((a, b) => b.timestamp.localeCompare(a.timestamp)),
       notifications: [...db.notifications].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       settings: settingsOut,
       admins: visibleAdmins,
@@ -1004,10 +1651,13 @@ export const api = {
     return res;
   },
 
+  /* ---------- PESANAN ---------- */
+
   async createAdminOrder(
     session: AuthSession,
     payload: {
       customerName: string;
+      customerGender: Gender;
       customerWa: string;
       customerAddress: string;
       items: OrderItem[];
@@ -1016,48 +1666,123 @@ export const api = {
       dpAmount: number;
       orderStatus: OrderStatus;
       notes: string;
-      designUrl: string;
     }
-  ): Promise<{ order: Order; invoice: Invoice }> {
+  ): Promise<{ order: Order; invoice: Invoice; waDispatch?: WaDispatchStatus }> {
+    const waCheck = validateIndonesianMobile(payload.customerWa);
+    if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp pelanggan tidak valid.');
+    const cleanPayload = {
+      ...payload,
+      customerWa: waCheck.normalized,
+      customerGender: normalizeGender(payload.customerGender),
+    };
+
     if (session.mode === 'GAS' && isGasConnected()) {
-      return callGas<{ order: Order; invoice: Invoice }>('createAdminOrder', payload, session.token);
+      return callGas<{ order: Order; invoice: Invoice; waDispatch?: WaDispatchStatus }>(
+        'createAdminOrder',
+        cleanPayload,
+        session.token
+      );
     }
-    return createLocalOrder(payload, 'ADMIN', session.user.name);
+    return createLocalOrder(cleanPayload, 'ADMIN', session.user.name, session.user);
   },
 
   async updateOrder(
     session: AuthSession,
-    payload: Partial<Order> & { id: string }
-  ): Promise<{ order: Order }> {
+    payload: Partial<Order> & { id: string; notifyWa?: boolean }
+  ): Promise<{ order: Order; waNotified?: boolean }> {
+    if (payload.customerWa) {
+      const waCheck = validateIndonesianMobile(payload.customerWa);
+      if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp tidak valid.');
+      payload = { ...payload, customerWa: waCheck.normalized };
+    }
     if (session.mode === 'GAS' && isGasConnected()) {
-      return callGas<{ order: Order }>('updateOrder', payload, session.token);
+      return callGas<{ order: Order; waNotified?: boolean }>('updateOrder', payload as Record<string, unknown>, session.token);
     }
     const db = readLocalDb();
     let updatedOrder: Order | null = null;
+    let beforeOrder: Order | null = null;
+
     db.orders = db.orders.map((o) => {
       if (o.id !== payload.id) return o;
+      beforeOrder = { ...o };
+      const now = new Date().toISOString();
       const items = payload.items && payload.items.length > 0 ? payload.items : o.items;
       const totalQty = items.reduce((s, it) => s + Number(it.qty || 0), 0);
       const subtotal = items.reduce((s, it) => s + Number(it.subtotal || 0), 0);
       const discount = payload.discount !== undefined ? Math.max(0, Number(payload.discount)) : o.discount;
       const grandTotal = Math.max(0, subtotal - discount);
+      const nextStatus = payload.orderStatus ? normalizeOrderStatus(payload.orderStatus) : o.orderStatus;
+      const nextNote = payload.statusNote !== undefined ? payload.statusNote : o.statusNote;
+      const statusChanged = nextStatus !== o.orderStatus;
+      const nextHistory = [...(o.statusHistory || [])];
+      if (statusChanged || (payload.statusNote !== undefined && payload.statusNote !== o.statusNote)) {
+        nextHistory.push({
+          status: nextStatus,
+          note: nextNote || `Diperbarui ke ${getOrderStatusMeta(nextStatus).label}`,
+          by: session.user.name,
+          at: now,
+        });
+      }
+
       updatedOrder = {
         ...o,
         ...payload,
+        customerGender:
+          payload.customerGender !== undefined ? normalizeGender(payload.customerGender) : o.customerGender,
         customerWa: payload.customerWa ? normalizeWa(payload.customerWa) : o.customerWa,
+        orderStatus: nextStatus,
+        statusNote: nextNote,
+        statusHistory: nextHistory,
         items,
         totalQty,
         subtotal,
         discount,
         grandTotal,
         remainingAmount: Math.max(0, grandTotal - o.paidAmount),
-        updatedAt: new Date().toISOString(),
+        updatedAt: now,
       };
       return updatedOrder;
     });
-    if (!updatedOrder) throw new Error('Pesanan tidak ditemukan.');
+
+    if (!updatedOrder || !beforeOrder) throw new Error('Pesanan tidak ditemukan.');
+    const finalOrder: Order = updatedOrder;
+    const prevOrder: Order = beforeOrder;
+
+    recalculateLocalCustomerStats(db, finalOrder.customerWa);
+    if (prevOrder.customerWa !== finalOrder.customerWa) {
+      recalculateLocalCustomerStats(db, prevOrder.customerWa);
+    }
+
+    const diffs: string[] = [];
+    if (prevOrder.orderStatus !== finalOrder.orderStatus) {
+      diffs.push(
+        `Status Pesanan: ${getOrderStatusMeta(prevOrder.orderStatus).label} → ${getOrderStatusMeta(finalOrder.orderStatus).label}`
+      );
+    }
+    if (prevOrder.statusNote !== finalOrder.statusNote && finalOrder.statusNote) {
+      diffs.push(`Catatan Tahap: "${prevOrder.statusNote || '-'}" → "${finalOrder.statusNote}"`);
+    }
+    if (prevOrder.grandTotal !== finalOrder.grandTotal) {
+      diffs.push(`Total: Rp ${prevOrder.grandTotal.toLocaleString('id-ID')} → Rp ${finalOrder.grandTotal.toLocaleString('id-ID')}`);
+    }
+
+    pushLocalHistory(
+      db,
+      session.user,
+      prevOrder.orderStatus !== finalOrder.orderStatus ? 'STATUS_CHANGE' : 'UPDATE',
+      'ORDER',
+      finalOrder.id,
+      finalOrder.orderCode,
+      prevOrder.orderStatus !== finalOrder.orderStatus
+        ? `Status pesanan ${finalOrder.orderCode} diubah menjadi ${getOrderStatusMeta(finalOrder.orderStatus).label}.`
+        : `Data pesanan ${finalOrder.orderCode} diperbarui.`,
+      diffs.join('; ') || 'Perubahan rincian pesanan',
+      prevOrder,
+      finalOrder
+    );
+
     writeLocalDb(db);
-    return { order: updatedOrder };
+    return { order: finalOrder, waNotified: false };
   },
 
   async updateOrderPayment(
@@ -1136,6 +1861,18 @@ export const api = {
       isRead: false,
       createdAt: now,
     });
+    pushLocalHistory(
+      db,
+      session.user,
+      'PAYMENT_UPDATE',
+      'ORDER',
+      updatedOrder.id,
+      updatedOrder.orderCode,
+      `Pembayaran ${updatedOrder.orderCode} diperbarui (${target.paymentStatus} → ${payload.paymentStatus}) & terbit ${invNumber}.`,
+      `Pembayaran: ${target.paymentStatus} → ${payload.paymentStatus}; Dibayar: Rp ${target.paidAmount.toLocaleString('id-ID')} → Rp ${paidAmount.toLocaleString('id-ID')}`,
+      target,
+      updatedOrder
+    );
     writeLocalDb(db);
     return { order: updatedOrder, invoice: newInvoice };
   },
@@ -1146,9 +1883,27 @@ export const api = {
       return;
     }
     const db = readLocalDb();
+    const target = db.orders.find((o) => o.id === id);
     db.orders = db.orders.filter((o) => o.id !== id);
+    if (target) {
+      recalculateLocalCustomerStats(db, target.customerWa);
+      pushLocalHistory(
+        db,
+        session.user,
+        'DELETE',
+        'ORDER',
+        target.id,
+        target.orderCode,
+        `Menghapus pesanan ${target.orderCode} atas nama ${target.customerName}.`,
+        'Data pesanan dihapus (rekaman lengkap tersimpan pada riwayat ini).',
+        target,
+        null
+      );
+    }
     writeLocalDb(db);
   },
+
+  /* ---------- PRODUK ---------- */
 
   async saveProduct(session: AuthSession, product: Partial<Product>): Promise<{ product: Product }> {
     if (session.mode === 'GAS' && isGasConnected()) {
@@ -1157,6 +1912,7 @@ export const api = {
     const db = readLocalDb();
     const now = new Date().toISOString();
     const id = product.id?.trim() || `PRD-${Date.now().toString(36).toUpperCase()}`;
+    const existing = db.products.find((p) => p.id === id);
     const saved: Product = {
       id,
       code: (product.code || id).trim().toUpperCase(),
@@ -1173,8 +1929,21 @@ export const api = {
       sortOrder: Number(product.sortOrder ?? db.products.length + 1),
       updatedAt: now,
     };
-    const exists = db.products.some((p) => p.id === id);
-    db.products = exists ? db.products.map((p) => (p.id === id ? saved : p)) : [...db.products, saved];
+    db.products = existing ? db.products.map((p) => (p.id === id ? saved : p)) : [...db.products, saved];
+    pushLocalHistory(
+      db,
+      session.user,
+      existing ? 'UPDATE' : 'CREATE',
+      'PRODUCT',
+      saved.id,
+      saved.name,
+      existing ? `Memperbarui produk ${saved.name}.` : `Menambahkan produk baru ${saved.name}.`,
+      existing
+        ? `Harga Dasar: Rp ${existing.basePrice.toLocaleString('id-ID')} → Rp ${saved.basePrice.toLocaleString('id-ID')}; Aktif: ${existing.isActive ? 'Ya' : 'Tidak'} → ${saved.isActive ? 'Ya' : 'Tidak'}`
+        : `Harga Dasar: Rp ${saved.basePrice.toLocaleString('id-ID')} / ${saved.unit}`,
+      existing || null,
+      saved
+    );
     writeLocalDb(db);
     return { product: saved };
   },
@@ -1185,9 +1954,273 @@ export const api = {
       return;
     }
     const db = readLocalDb();
+    const target = db.products.find((p) => p.id === id);
     db.products = db.products.filter((p) => p.id !== id);
+    if (target) {
+      pushLocalHistory(
+        db,
+        session.user,
+        'DELETE',
+        'PRODUCT',
+        target.id,
+        target.name,
+        `Menghapus produk ${target.name}.`,
+        'Produk dihapus (rekaman lengkap tersimpan di riwayat ini).',
+        target,
+        null
+      );
+    }
     writeLocalDb(db);
   },
+
+  /* ---------- PELANGGAN (CUSTOMERS) ---------- */
+
+  async saveCustomer(session: AuthSession, customer: Partial<Customer>): Promise<{ customer: Customer }> {
+    const waCheck = validateIndonesianMobile(customer.waNumber || '');
+    if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp pelanggan tidak valid.');
+    const cleanPayload = {
+      ...customer,
+      waNumber: waCheck.normalized,
+      gender: normalizeGender(customer.gender),
+    };
+
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ customer: Customer }>('saveCustomer', cleanPayload as Record<string, unknown>, session.token);
+    }
+    const db = readLocalDb();
+    const duplicate = db.customers.find((c) => normalizeWa(c.waNumber) === waCheck.normalized && c.id !== customer.id);
+    if (duplicate) {
+      throw new Error(`Nomor WhatsApp ${waCheck.normalized} sudah terdaftar pada pelanggan ${duplicate.name}.`);
+    }
+
+    const existing = customer.id ? db.customers.find((c) => c.id === customer.id) : undefined;
+    const now = new Date().toISOString();
+
+    // Pastikan tidak ganda di Calon Pelanggan
+    const matchingLead = db.leads.find((l) => normalizeWa(l.waNumber) === waCheck.normalized);
+    if (matchingLead) {
+      db.leads = db.leads.filter((l) => l.id !== matchingLead.id);
+    }
+
+    const saved: Customer = {
+      id: existing?.id || `CST-${Date.now().toString(36).toUpperCase()}`,
+      name: (customer.name || existing?.name || 'Pelanggan').trim(),
+      gender: normalizeGender(customer.gender) || existing?.gender || '',
+      waNumber: waCheck.normalized,
+      address: (customer.address ?? existing?.address ?? '').trim(),
+      completedOrderCount: existing?.completedOrderCount ?? 0,
+      totalOrderCount: existing?.totalOrderCount ?? 0,
+      totalSpent: existing?.totalSpent ?? 0,
+      broadcastCount: Math.max(existing?.broadcastCount ?? 0, matchingLead?.broadcastCount ?? 0),
+      lastBroadcastAt: existing?.lastBroadcastAt || matchingLead?.lastBroadcastAt || '',
+      lastOrderAt: existing?.lastOrderAt || '',
+      notes: (customer.notes ?? existing?.notes ?? '').trim(),
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    db.customers = existing ? db.customers.map((c) => (c.id === saved.id ? saved : c)) : [saved, ...db.customers];
+    recalculateLocalCustomerStats(db, saved.waNumber);
+
+    pushLocalHistory(
+      db,
+      session.user,
+      existing ? 'UPDATE' : 'CREATE',
+      'CUSTOMER',
+      saved.id,
+      `${saved.name} (${saved.waNumber})`,
+      existing ? `Memperbarui data pelanggan ${saved.name}.` : `Menambahkan pelanggan ${saved.name}.`,
+      existing
+        ? `Nama: ${existing.name} → ${saved.name}; Jenis Kelamin: ${formatGenderLabel(existing.gender)} → ${formatGenderLabel(saved.gender)}; WA: ${existing.waNumber} → ${saved.waNumber}`
+        : `WA: ${saved.waNumber}; Jenis Kelamin: ${formatGenderLabel(saved.gender)}`,
+      existing || null,
+      saved
+    );
+    writeLocalDb(db);
+    return { customer: saved };
+  },
+
+  async deleteCustomer(session: AuthSession, id: string): Promise<void> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      await callGas('deleteCustomer', { id }, session.token);
+      return;
+    }
+    const db = readLocalDb();
+    const target = db.customers.find((c) => c.id === id);
+    db.customers = db.customers.filter((c) => c.id !== id);
+    if (target) {
+      pushLocalHistory(
+        db,
+        session.user,
+        'DELETE',
+        'CUSTOMER',
+        target.id,
+        `${target.name} (${target.waNumber})`,
+        `Menghapus pelanggan ${target.name} (${target.waNumber}).`,
+        'Data pelanggan dihapus (rekaman lengkap tersimpan di riwayat ini).',
+        target,
+        null
+      );
+    }
+    writeLocalDb(db);
+  },
+
+  /* ---------- CALON PELANGGAN (LEADS) ---------- */
+
+  async saveLead(session: AuthSession, lead: Partial<Lead>): Promise<{ lead: Lead }> {
+    const waCheck = validateIndonesianMobile(lead.waNumber || '');
+    if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp calon pelanggan tidak valid.');
+    const cleanPayload = {
+      ...lead,
+      waNumber: waCheck.normalized,
+      gender: normalizeGender(lead.gender),
+    };
+
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ lead: Lead }>('saveLead', cleanPayload as Record<string, unknown>, session.token);
+    }
+    const db = readLocalDb();
+
+    // Larangan status ganda: jika sudah Pelanggan, tolak masuk ke Calon Pelanggan
+    const existingCustomer = db.customers.find((c) => normalizeWa(c.waNumber) === waCheck.normalized);
+    if (existingCustomer) {
+      throw new Error(
+        `Nomor ${waCheck.normalized} sudah berstatus Pelanggan atas nama ${existingCustomer.name}. Satu nomor hanya boleh berstatus Pelanggan atau Calon Pelanggan.`
+      );
+    }
+
+    const duplicate = db.leads.find((l) => normalizeWa(l.waNumber) === waCheck.normalized && l.id !== lead.id);
+    if (duplicate) {
+      throw new Error(`Nomor WhatsApp ${waCheck.normalized} sudah terdaftar di Calon Pelanggan atas nama ${duplicate.name}.`);
+    }
+
+    const existing = lead.id ? db.leads.find((l) => l.id === lead.id) : undefined;
+    const now = new Date().toISOString();
+    const saved: Lead = {
+      id: existing?.id || `LD-${Date.now().toString(36).toUpperCase()}`,
+      name: (lead.name || 'Calon Pelanggan').trim(),
+      gender: normalizeGender(lead.gender),
+      waNumber: waCheck.normalized,
+      category: (lead.category || 'Calon Pelanggan').trim(),
+      source: (lead.source || existing?.source || 'Input Manual').trim(),
+      notes: (lead.notes || '').trim(),
+      broadcastCount: existing?.broadcastCount ?? Number(lead.broadcastCount || 0),
+      lastBroadcastAt: existing?.lastBroadcastAt || lead.lastBroadcastAt || '',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    db.leads = existing ? db.leads.map((l) => (l.id === saved.id ? saved : l)) : [saved, ...db.leads];
+    pushLocalHistory(
+      db,
+      session.user,
+      existing ? 'UPDATE' : 'CREATE',
+      'LEAD',
+      saved.id,
+      `${saved.name} (${saved.waNumber})`,
+      existing ? `Memperbarui calon pelanggan ${saved.name}.` : `Menambahkan calon pelanggan ${saved.name}.`,
+      existing
+        ? `Nama: ${existing.name} → ${saved.name}; Jenis Kelamin: ${formatGenderLabel(existing.gender)} → ${formatGenderLabel(saved.gender)}; WA: ${existing.waNumber} → ${saved.waNumber}`
+        : `WA: ${saved.waNumber}; Jenis Kelamin: ${formatGenderLabel(saved.gender)}; Sumber: ${saved.source}`,
+      existing || null,
+      saved
+    );
+    writeLocalDb(db);
+    return { lead: saved };
+  },
+
+  async bulkSaveLeads(
+    session: AuthSession,
+    leads: Array<{ name: string; gender?: Gender | string; waNumber: string; category?: string; notes?: string }>,
+    category: string,
+    source = 'Tambah Massal'
+  ): Promise<BulkSaveLeadsResult> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<BulkSaveLeadsResult>('bulkSaveLeads', { leads, category, source }, session.token);
+    }
+    const db = readLocalDb();
+    const leadSeen = new Set(db.leads.map((l) => normalizeWa(l.waNumber)));
+    const customerSeen = new Set(db.customers.map((c) => normalizeWa(c.waNumber)));
+    const added: Lead[] = [];
+    let skippedDuplicate = 0;
+    let skippedExistingCustomer = 0;
+    let skippedInvalid = 0;
+    const now = new Date().toISOString();
+
+    for (const item of leads) {
+      const waCheck = validateIndonesianMobile(item.waNumber);
+      if (!waCheck.valid) {
+        skippedInvalid++;
+        continue;
+      }
+      const wa = waCheck.normalized;
+      if (customerSeen.has(wa)) {
+        skippedExistingCustomer++;
+        continue;
+      }
+      if (leadSeen.has(wa)) {
+        skippedDuplicate++;
+        continue;
+      }
+      leadSeen.add(wa);
+      added.push({
+        id: `LD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+        name: (item.name || 'Calon Pelanggan').trim(),
+        gender: normalizeGender(item.gender),
+        waNumber: wa,
+        category: item.category || category || 'Calon Pelanggan',
+        source,
+        notes: item.notes || '',
+        broadcastCount: 0,
+        lastBroadcastAt: '',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    db.leads = [...added, ...db.leads];
+    const skipped = skippedDuplicate + skippedExistingCustomer + skippedInvalid;
+    pushLocalHistory(
+      db,
+      session.user,
+      'CREATE',
+      'LEAD',
+      `BULK-${Date.now().toString(36)}`,
+      `Import ${added.length} Calon Pelanggan`,
+      `Menambahkan ${added.length} calon pelanggan lewat ${source}.`,
+      `Berhasil: ${added.length}; Sudah Pelanggan: ${skippedExistingCustomer}; Duplikat: ${skippedDuplicate}; Nomor tidak valid: ${skippedInvalid}`,
+      null,
+      { addedCount: added.length, skippedExistingCustomer, skippedDuplicate, skippedInvalid }
+    );
+    writeLocalDb(db);
+    return { added, skipped, skippedDuplicate, skippedExistingCustomer, skippedInvalid };
+  },
+
+  async deleteLead(session: AuthSession, id: string): Promise<void> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      await callGas('deleteLead', { id }, session.token);
+      return;
+    }
+    const db = readLocalDb();
+    const target = db.leads.find((l) => l.id === id);
+    db.leads = db.leads.filter((l) => l.id !== id);
+    if (target) {
+      pushLocalHistory(
+        db,
+        session.user,
+        'DELETE',
+        'LEAD',
+        target.id,
+        `${target.name} (${target.waNumber})`,
+        `Menghapus calon pelanggan ${target.name} (${target.waNumber}).`,
+        'Data calon pelanggan dihapus (rekaman lengkap tersimpan di riwayat ini).',
+        target,
+        null
+      );
+    }
+    writeLocalDb(db);
+  },
+
+  /* ---------- NOTA, WHATSAPP & SIARAN ---------- */
 
   async markInvoiceSent(session: AuthSession, invoiceId: string, channel: string): Promise<void> {
     if (session.mode === 'GAS' && isGasConnected()) {
@@ -1202,9 +2235,44 @@ export const api = {
     writeLocalDb(db);
   },
 
+  async recordManualBroadcast(
+    session: AuthSession,
+    payload: { waNumber: string; name?: string; audience?: 'CUSTOMER' | 'PROSPECT' }
+  ): Promise<void> {
+    const waCheck = validateIndonesianMobile(payload.waNumber);
+    if (!waCheck.valid) return;
+    if (session.mode === 'GAS' && isGasConnected()) {
+      try {
+        await callGas(
+          'recordManualBroadcast',
+          { waNumber: waCheck.normalized, name: payload.name || '', audience: payload.audience || '' },
+          session.token
+        );
+        return;
+      } catch (err) {
+        if (!(err instanceof GasTransportError)) throw err;
+      }
+    }
+    const db = readLocalDb();
+    incrementLocalBroadcastForWa(db, waCheck.normalized);
+    pushLocalHistory(
+      db,
+      session.user,
+      'BROADCAST',
+      'BROADCAST',
+      waCheck.normalized,
+      payload.name || waCheck.normalized,
+      `Siaran manual via WhatsApp ke ${payload.name || waCheck.normalized} (${waCheck.normalized}).`,
+      'Hitungan siaran kontak bertambah +1',
+      null,
+      { waNumber: waCheck.normalized, audience: payload.audience || '' }
+    );
+    writeLocalDb(db);
+  },
+
   async sendWhatsApp(
     session: AuthSession,
-    payload: { targetWa: string; message: string; mediaUrl?: string; invoiceId?: string }
+    payload: { targetWa: string; message: string; mediaUrl?: string; invoiceId?: string; isBroadcast?: boolean }
   ): Promise<{ ok: boolean; gatewayNotConfigured?: boolean; error?: string; info?: string }> {
     if (session.mode === 'GAS' && isGasConnected()) {
       const url = getGasUrl();
@@ -1230,80 +2298,11 @@ export const api = {
     if (payload.invoiceId) {
       await this.markInvoiceSent(session, payload.invoiceId, 'TERKIRIM_WA_APP');
     }
+    if (payload.isBroadcast) {
+      incrementLocalBroadcastForWa(db, payload.targetWa);
+      writeLocalDb(db);
+    }
     return { ok: true, info: 'Pesan berhasil dikirim.' };
-  },
-
-  async saveLead(session: AuthSession, lead: Partial<Lead>): Promise<{ lead: Lead }> {
-    if (session.mode === 'GAS' && isGasConnected()) {
-      return callGas<{ lead: Lead }>('saveLead', lead as Record<string, unknown>, session.token);
-    }
-    const db = readLocalDb();
-    const wa = normalizeWa(lead.waNumber || '');
-    if (!wa || wa.length < 10) throw new Error('Nomor WhatsApp calon pelanggan belum sesuai.');
-    const duplicate = db.leads.find((l) => normalizeWa(l.waNumber) === wa && l.id !== lead.id);
-    if (duplicate) throw new Error(`Nomor WhatsApp ${wa} sudah terdaftar atas nama ${duplicate.name}.`);
-
-    const saved: Lead = {
-      id: lead.id || `LD-${Date.now().toString(36).toUpperCase()}`,
-      name: (lead.name || 'Calon Pelanggan').trim(),
-      waNumber: wa,
-      category: (lead.category || 'Calon Pelanggan').trim(),
-      source: (lead.source || 'Catat Manual').trim(),
-      notes: (lead.notes || '').trim(),
-      lastBroadcastAt: lead.lastBroadcastAt || '',
-      createdAt: lead.createdAt || new Date().toISOString(),
-    };
-    const exists = db.leads.some((l) => l.id === saved.id);
-    db.leads = exists ? db.leads.map((l) => (l.id === saved.id ? saved : l)) : [saved, ...db.leads];
-    writeLocalDb(db);
-    return { lead: saved };
-  },
-
-  async bulkSaveLeads(
-    session: AuthSession,
-    leads: Array<{ name: string; waNumber: string; category?: string; notes?: string }>,
-    category: string
-  ): Promise<{ added: Lead[]; skipped: number }> {
-    if (session.mode === 'GAS' && isGasConnected()) {
-      return callGas<{ added: Lead[]; skipped: number }>('bulkSaveLeads', { leads, category }, session.token);
-    }
-    const db = readLocalDb();
-    const seen = new Set(db.leads.map((l) => normalizeWa(l.waNumber)));
-    const added: Lead[] = [];
-    let skipped = 0;
-    const now = new Date().toISOString();
-    for (const item of leads) {
-      const wa = normalizeWa(item.waNumber);
-      if (!wa || wa.length < 10 || seen.has(wa)) {
-        skipped++;
-        continue;
-      }
-      seen.add(wa);
-      const newLead: Lead = {
-        id: `LD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5)}`,
-        name: (item.name || 'Calon Pelanggan').trim(),
-        waNumber: wa,
-        category: item.category || category || 'Calon Pelanggan',
-        source: 'Tambah Massal',
-        notes: item.notes || '',
-        lastBroadcastAt: '',
-        createdAt: now,
-      };
-      added.push(newLead);
-    }
-    db.leads = [...added, ...db.leads];
-    writeLocalDb(db);
-    return { added, skipped };
-  },
-
-  async deleteLead(session: AuthSession, id: string): Promise<void> {
-    if (session.mode === 'GAS' && isGasConnected()) {
-      await callGas('deleteLead', { id }, session.token);
-      return;
-    }
-    const db = readLocalDb();
-    db.leads = db.leads.filter((l) => l.id !== id);
-    writeLocalDb(db);
   },
 
   async logBroadcastLocal(
@@ -1338,9 +2337,23 @@ export const api = {
       isRead: false,
       createdAt: now,
     });
+    pushLocalHistory(
+      db,
+      session.user,
+      'BROADCAST',
+      'BROADCAST',
+      log.id,
+      `Siaran ${payload.audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan'}`,
+      `Mengirim siaran ke ${payload.targetCount} kontak (${payload.successCount} berhasil, ${payload.failedCount} gagal).`,
+      payload.templatePreview.slice(0, 120),
+      null,
+      log
+    );
     writeLocalDb(db);
     return log;
   },
+
+  /* ---------- PENGATURAN & TIM ADMIN ---------- */
 
   async saveSettings(
     session: AuthSession,
@@ -1357,6 +2370,7 @@ export const api = {
     const cleanedFolder =
       payload.driveFolderId !== undefined ? extractDriveFolderId(payload.driveFolderId) : db.settings.driveFolderId;
 
+    const beforeSettings = { ...db.settings, waGatewayToken: '***' };
     db.settings = {
       ...db.settings,
       ...payload,
@@ -1366,6 +2380,18 @@ export const api = {
     if (payload.newSuperAdminCode && payload.newSuperAdminCode.trim().length >= 1) {
       localStorage.setItem(STORAGE_KEYS.LOCAL_SUPER_CODE, payload.newSuperAdminCode.trim());
     }
+    pushLocalHistory(
+      db,
+      session.user,
+      'SETTINGS',
+      'SETTINGS',
+      'APP_SETTINGS',
+      'Pengaturan Usaha & Nota',
+      'Memperbarui pengaturan usaha, identitas nota, atau koneksi layanan.',
+      'Pengaturan diperbarui',
+      beforeSettings,
+      { ...db.settings, waGatewayToken: '***' }
+    );
     writeLocalDb(db);
   },
 
@@ -1385,13 +2411,16 @@ export const api = {
     if (!isSuper && !isOwner) {
       throw new Error('Anda tidak memiliki izin untuk mengelola tim admin.');
     }
+    const waCheck = validateIndonesianMobile(admin.waNumber || '');
+    if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp admin tidak valid.');
+
+    const cleanPayload = { ...admin, waNumber: waCheck.normalized };
+
     if (session.mode === 'GAS' && isGasConnected()) {
-      return callGas<{ admin: AdminUser }>('saveAdmin', admin as Record<string, unknown>, session.token);
+      return callGas<{ admin: AdminUser }>('saveAdmin', cleanPayload as Record<string, unknown>, session.token);
     }
     const db = readLocalDb();
-    const wa = normalizeWa(admin.waNumber || '');
-    if (!wa || wa.length < 10) throw new Error('Nomor WhatsApp admin belum sesuai.');
-    const duplicate = db.admins.find((a) => normalizeWa(a.waNumber) === wa && a.id !== admin.id);
+    const duplicate = db.admins.find((a) => normalizeWa(a.waNumber) === waCheck.normalized && a.id !== admin.id);
     if (duplicate) throw new Error('Nomor WhatsApp sudah dipakai oleh akun admin lain.');
 
     const existing = admin.id ? db.admins.find((a) => a.id === admin.id) : undefined;
@@ -1408,16 +2437,30 @@ export const api = {
       : 'ADMIN';
 
     const saved: AdminUser = {
-      id: admin.id || `ADM-${Date.now().toString(36).toUpperCase()}`,
+      id: existing?.id || `ADM-${Date.now().toString(36).toUpperCase()}`,
       name: (admin.name || '').trim(),
-      waNumber: wa,
+      waNumber: waCheck.normalized,
       role: nextRole,
       isActive: admin.isActive !== false,
+      hasPassword: Boolean(existing && db.adminPasswords[existing.id]?.hash),
       createdAt: existing?.createdAt || admin.createdAt || new Date().toISOString(),
       lastLogin: existing?.lastLogin || admin.lastLogin || '',
     };
-    const exists = db.admins.some((a) => a.id === saved.id);
-    db.admins = exists ? db.admins.map((a) => (a.id === saved.id ? saved : a)) : [...db.admins, saved];
+    db.admins = existing ? db.admins.map((a) => (a.id === saved.id ? saved : a)) : [...db.admins, saved];
+    pushLocalHistory(
+      db,
+      session.user,
+      existing ? 'UPDATE' : 'CREATE',
+      'ADMIN',
+      saved.id,
+      saved.name,
+      existing ? `Memperbarui akun ${saved.name}.` : `Menambahkan akun ${saved.name} (${saved.role}).`,
+      existing
+        ? `Nama: ${existing.name} → ${saved.name}; WA: ${existing.waNumber} → ${saved.waNumber}; Aktif: ${existing.isActive ? 'Ya' : 'Tidak'} → ${saved.isActive ? 'Ya' : 'Tidak'}`
+        : `WA: ${saved.waNumber}; Peran: ${saved.role}`,
+      existing || null,
+      saved
+    );
     writeLocalDb(db);
     return { admin: saved };
   },
@@ -1437,6 +2480,21 @@ export const api = {
       throw new Error('Pemilik hanya dapat menghapus akun dengan peran Admin.');
     }
     db.admins = db.admins.filter((a) => a.id !== id);
+    delete db.adminPasswords[id];
+    if (target) {
+      pushLocalHistory(
+        db,
+        session.user,
+        'DELETE',
+        'ADMIN',
+        target.id,
+        target.name,
+        `Menghapus akun ${target.name} (${target.waNumber}).`,
+        'Akun dihapus (rekaman tersimpan di riwayat ini).',
+        target,
+        null
+      );
+    }
     writeLocalDb(db);
   },
 
@@ -1464,6 +2522,7 @@ export const api = {
 function createLocalOrder(
   payload: {
     customerName: string;
+    customerGender: Gender;
     customerWa: string;
     customerAddress?: string;
     items: OrderItem[];
@@ -1472,17 +2531,18 @@ function createLocalOrder(
     dpAmount?: number;
     orderStatus?: OrderStatus;
     notes?: string;
-    designUrl?: string;
   },
   source: 'WEB' | 'ADMIN',
-  actorName: string
-): { order: Order; invoice: Invoice } {
+  actorName: string,
+  actorUser?: AuthSession['user']
+): { order: Order; invoice: Invoice; waDispatch: WaDispatchStatus } {
   const db = readLocalDb();
-  const wa = normalizeWa(payload.customerWa);
+  const waCheck = validateIndonesianMobile(payload.customerWa);
   if (!payload.customerName.trim()) throw new Error('Nama pelanggan wajib diisi.');
-  if (!wa || wa.length < 10) throw new Error('Nomor WhatsApp pelanggan belum sesuai.');
+  if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp pelanggan belum sesuai.');
   if (!payload.items.length) throw new Error('Pilih minimal satu produk terlebih dahulu.');
 
+  const wa = waCheck.normalized;
   const normalizedItems = payload.items.map((it) => {
     const qty = Math.max(1, Number(it.qty || 1));
     const unitPrice = Math.max(0, Number(it.unitPrice || 0));
@@ -1508,12 +2568,14 @@ function createLocalOrder(
   const todayCount = db.orders.filter((o) => o.orderCode.startsWith(`TP-${ymd}`)).length + 1;
   const orderCode = `TP-${ymd}-${String(todayCount).padStart(3, '0')}`;
   const orderId = `ORD-${Date.now().toString(36).toUpperCase()}`;
+  const orderStatus = normalizeOrderStatus(payload.orderStatus || 'MENUNGGU_KONFIRMASI');
 
   const order: Order = {
     id: orderId,
     orderCode,
     source,
     customerName: payload.customerName.trim(),
+    customerGender: normalizeGender(payload.customerGender),
     customerWa: wa,
     customerAddress: (payload.customerAddress || '').trim(),
     items: normalizedItems,
@@ -1525,9 +2587,20 @@ function createLocalOrder(
     paidAmount,
     remainingAmount,
     paymentStatus,
-    orderStatus: payload.orderStatus || 'BARU',
+    orderStatus,
+    statusNote:
+      source === 'WEB'
+        ? 'Pesanan mandiri diterima. Berkas desain dikirim langsung melalui WhatsApp.'
+        : 'Pesanan dicatat oleh admin.',
+    statusHistory: [
+      {
+        status: orderStatus,
+        note: source === 'WEB' ? 'Pesanan masuk melalui halaman utama' : 'Pesanan dicatat oleh admin',
+        by: actorName,
+        at: iso,
+      },
+    ],
     notes: (payload.notes || '').trim(),
-    designUrl: (payload.designUrl || '').trim(),
     createdBy: actorName,
     createdAt: iso,
     updatedAt: iso,
@@ -1558,6 +2631,10 @@ function createLocalOrder(
 
   db.orders.unshift(order);
   db.invoices.unshift(invoice);
+
+  const actor = actorUser || { name: actorName, role: source === 'WEB' ? 'PUBLIK' : 'ADMIN', waNumber: wa };
+  upsertLocalCustomerFromOrder(db, order, actor);
+
   db.notifications.unshift({
     id: `NTF-${Date.now().toString(36).toUpperCase()}`,
     type: 'ORDER_NEW',
@@ -1567,7 +2644,29 @@ function createLocalOrder(
     isRead: false,
     createdAt: iso,
   });
+
+  pushLocalHistory(
+    db,
+    actor,
+    'CREATE',
+    'ORDER',
+    orderId,
+    orderCode,
+    `Pesanan baru ${orderCode} atas nama ${order.customerName} (${formatGenderLabel(order.customerGender)}).`,
+    `Total: Rp ${grandTotal.toLocaleString('id-ID')}; Pembayaran: ${paymentStatus}; Tahap: ${getOrderStatusMeta(orderStatus).label}`,
+    null,
+    order
+  );
+
   writeLocalDb(db);
 
-  return { order, invoice };
+  return {
+    order,
+    invoice,
+    waDispatch: {
+      customerSent: false,
+      adminSent: false,
+      reason: 'Pengiriman otomatis WA aktif setelah layanan penghubung WA diatur.',
+    },
+  };
 }

@@ -1,9 +1,12 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  ArrowRight,
   CheckCircle2,
+  ClipboardList,
   ExternalLink,
   FileText,
+  MessageCircle,
   Plus,
   Search,
   Trash2,
@@ -12,6 +15,7 @@ import {
 } from 'lucide-react';
 import type {
   AuthSession,
+  Gender,
   Invoice,
   Order,
   OrderItem,
@@ -20,19 +24,26 @@ import type {
   Product,
 } from '../../types';
 import {
+  ALL_ORDER_STATUSES,
   buildWaMeUrl,
   formatDateTimeId,
+  formatGenderLabel,
   formatNumber,
   formatRupiah,
   formatWaDisplay,
+  getNextOrderStatus,
+  getOrderProgressPercent,
   getOrderStatusMeta,
   getPaymentStatusMeta,
-  normalizeWa,
+  ORDER_STATUS_PIPELINE,
+  sanitizeWaInput,
+  validateIndonesianMobile,
 } from '../../utils/formatters';
 import { api } from '../../services/api';
 import type { RunInBackgroundFn } from '../../hooks/useBackgroundTasks';
 import { PaginationBar, type PageSizeOption } from '../common/PaginationBar';
 import { SearchableSelect } from '../common/SearchableSelect';
+import { PercentBar } from '../common/LoadingEffects';
 
 interface OrdersTabProps {
   orders: Order[];
@@ -45,14 +56,11 @@ interface OrdersTabProps {
   onRunBackground: RunInBackgroundFn;
 }
 
-const ORDER_STATUSES: OrderStatus[] = [
-  'BARU',
-  'DESAIN',
-  'PRODUKSI',
-  'SIAP_AMBIL',
-  'SELESAI',
-  'DIBATALKAN',
-];
+function getSapaan(gender?: Gender): string {
+  if (gender === 'LAKI_LAKI') return 'Bapak';
+  if (gender === 'PEREMPUAN') return 'Ibu';
+  return 'Bapak/Ibu';
+}
 
 export const OrdersTab: React.FC<OrdersTabProps> = ({
   orders,
@@ -75,14 +83,14 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   // Modal Catat Pesanan Manual
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [cName, setCName] = useState('');
+  const [cGender, setCGender] = useState<Gender>('');
   const [cWa, setCWa] = useState('');
   const [cAddress, setCAddress] = useState('');
   const [cNotes, setCNotes] = useState('');
-  const [cDesignUrl, setCDesignUrl] = useState('');
   const [cDiscount, setCDiscount] = useState(0);
   const [cPaymentStatus, setCPaymentStatus] = useState<PaymentStatus>('DP');
   const [cDpAmount, setCDpAmount] = useState(0);
-  const [cOrderStatus, setCOrderStatus] = useState<OrderStatus>('BARU');
+  const [cOrderStatus, setCOrderStatus] = useState<OrderStatus>('MENUNGGU_KONFIRMASI');
   const [cItems, setCItems] = useState<OrderItem[]>([]);
 
   // Modal Perbarui Pembayaran (Belum Bayar -> DP -> Lunas -> terbit nota versi baru)
@@ -90,6 +98,12 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   const [pStatus, setPStatus] = useState<PaymentStatus>('LUNAS');
   const [pAmount, setPAmount] = useState(0);
   const [pNote, setPNote] = useState('');
+
+  // Modal Pembaruan Tahap Pengerjaan (Upgrade 8 Tahap + Catatan + WA + Riwayat)
+  const [statusModalOrder, setStatusModalOrder] = useState<Order | null>(null);
+  const [sNextStatus, setSNextStatus] = useState<OrderStatus>('KONFIRMASI_DESAIN');
+  const [sNote, setSNote] = useState('');
+  const [sNotifyWa, setSNotifyWa] = useState(true);
 
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const productOptions = useMemo(
@@ -147,14 +161,14 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     const first = products[0];
     const firstVar = first?.variants[0];
     setCName('');
+    setCGender('');
     setCWa('');
     setCAddress('');
     setCNotes('');
-    setCDesignUrl('');
     setCDiscount(0);
     setCPaymentStatus('DP');
     setCDpAmount(0);
-    setCOrderStatus('BARU');
+    setCOrderStatus('MENUNGGU_KONFIRMASI');
     setCItems(
       first
         ? [
@@ -188,9 +202,17 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
   const handleCreateOrderSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const normWa = normalizeWa(cWa);
-    if (!cName.trim() || normWa.length < 10) {
-      onNotify('Nama pelanggan dan nomor WhatsApp aktif wajib diisi.', 'error');
+    if (!cName.trim()) {
+      onNotify('Nama pelanggan wajib diisi.', 'error');
+      return;
+    }
+    if (!cGender) {
+      onNotify('Jenis kelamin pelanggan wajib dipilih (Laki-laki / Perempuan).', 'error');
+      return;
+    }
+    const waCheck = validateIndonesianMobile(cWa);
+    if (!waCheck.valid) {
+      onNotify(waCheck.error || 'Nomor WhatsApp pelanggan belum valid.', 'error');
       return;
     }
     if (cItems.length === 0 || cItems.some((it) => !it.productName.trim())) {
@@ -206,7 +228,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     }));
     const payload = {
       customerName: cName.trim(),
-      customerWa: normWa,
+      customerGender: cGender,
+      customerWa: waCheck.normalized,
       customerAddress: cAddress.trim(),
       items: normalizedItems,
       discount: Math.max(0, Number(cDiscount || 0)),
@@ -214,10 +237,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       dpAmount: cPaymentStatus === 'DP' ? Math.max(0, Number(cDpAmount || 0)) : 0,
       orderStatus: cOrderStatus,
       notes: cNotes.trim(),
-      designUrl: cDesignUrl.trim(),
     };
 
-    // Tutup modal segera dan jalankan penyimpanan di latar belakang agar admin bisa langsung lanjut bekerja
     setShowCreateModal(false);
     void onRunBackground({
       label: `Menyimpan pesanan ${payload.customerName}...`,
@@ -272,11 +293,50 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     });
   };
 
-  const handleStatusChange = (order: Order, nextStatus: OrderStatus) => {
+  const openStatusModal = (order: Order, preselectedStatus?: OrderStatus) => {
+    setStatusModalOrder(order);
+    setSNextStatus(preselectedStatus || getNextOrderStatus(order.orderStatus) || order.orderStatus);
+    setSNote(order.statusNote || '');
+    setSNotifyWa(true);
+  };
+
+  const handleStatusModalSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!statusModalOrder) return;
+    const target = statusModalOrder;
+    const nextSt = sNextStatus;
+    const nextNote = sNote.trim();
+    const shouldNotify = sNotifyWa;
+
+    setStatusModalOrder(null);
     void onRunBackground({
-      label: `Mengubah status ${order.orderCode}...`,
-      doneLabel: `Status ${order.orderCode} diubah ke ${getOrderStatusMeta(nextStatus).label}`,
-      task: () => api.updateOrder(session, { id: order.id, orderStatus: nextStatus }),
+      label: `Memperbarui tahap ${target.orderCode}...`,
+      doneLabel: `Tahap ${target.orderCode} diperbarui ke ${getOrderStatusMeta(nextSt).label}`,
+      task: () =>
+        api.updateOrder(session, {
+          id: target.id,
+          orderStatus: nextSt,
+          statusNote: nextNote,
+          notifyWa: shouldNotify,
+        }),
+      onSuccess: () => onRefresh(),
+      onError: (err) => onNotify(err.message, 'error'),
+    });
+  };
+
+  const handleQuickNextStage = (order: Order) => {
+    const nextSt = getNextOrderStatus(order.orderStatus);
+    if (!nextSt) return;
+    void onRunBackground({
+      label: `Melanjutkan ${order.orderCode} ke ${getOrderStatusMeta(nextSt).shortLabel}...`,
+      doneLabel: `${order.orderCode} masuk tahap ${getOrderStatusMeta(nextSt).label}`,
+      task: () =>
+        api.updateOrder(session, {
+          id: order.id,
+          orderStatus: nextSt,
+          statusNote: `Dilanjutkan ke tahap ${getOrderStatusMeta(nextSt).label}`,
+          notifyWa: true,
+        }),
       onSuccess: () => onRefresh(),
       onError: (err) => onNotify(err.message, 'error'),
     });
@@ -285,11 +345,26 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   const handleDeleteOrder = (order: Order) => {
     void onRunBackground({
       label: `Menghapus pesanan ${order.orderCode}...`,
-      doneLabel: `Pesanan ${order.orderCode} telah dihapus`,
+      doneLabel: `Pesanan ${order.orderCode} dihapus (rekaman tetap tersimpan di Riwayat Aktivitas)`,
       task: () => api.deleteOrder(session, order.id),
       onSuccess: () => onRefresh(),
       onError: (err) => onNotify(err.message, 'error'),
     });
+  };
+
+  const buildStatusWaText = (order: Order, nextStatus: OrderStatus, note: string) => {
+    const sapaan = getSapaan(order.customerGender);
+    const meta = getOrderStatusMeta(nextStatus);
+    return [
+      `Assalamu'alaikum ${sapaan} ${order.customerName},`,
+      `Pembaruan pesanan *${order.orderCode}* di Tarbiyah Printing:`,
+      `Tahap terkini: *${meta.label}*`,
+      note ? `Catatan: ${note}` : '',
+      order.remainingAmount > 0 ? `Sisa pembayaran: ${formatRupiah(order.remainingAmount)}` : 'Status pembayaran: LUNAS',
+      `Terima kasih telah mempercayakan pesanan Anda kepada kami.`,
+    ]
+      .filter(Boolean)
+      .join('\n');
   };
 
   return (
@@ -299,7 +374,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         <div>
           <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Daftar &amp; Kontrol Pesanan</h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Pantau pesanan mandiri pelanggan dan catat pesanan WhatsApp dalam satu antrean rapi.
+            Pantau pesanan mandiri dan pesanan WhatsApp, perbarui 8 tahap pengerjaan, dan terbitkan nota DP hingga Lunas.
           </p>
         </div>
         <button
@@ -329,7 +404,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
             />
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-4">
             <select
               value={statusFilter}
               onChange={(e) => {
@@ -339,7 +414,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
               className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100"
             >
               <option value="ALL">Semua Tahap Pengerjaan</option>
-              {ORDER_STATUSES.map((st) => (
+              {ALL_ORDER_STATUSES.map((st) => (
                 <option key={st} value={st}>
                   {getOrderStatusMeta(st).label}
                 </option>
@@ -347,15 +422,15 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
             </select>
           </div>
 
-          <div className="md:col-span-4">
+          <div className="md:col-span-3">
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as 'newest' | 'oldest' | 'highest')}
               className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100"
             >
-              <option value="newest">Urutkan: Terbaru Masuk</option>
-              <option value="oldest">Urutkan: Terlama Masuk</option>
-              <option value="highest">Urutkan: Nominal Terbesar</option>
+              <option value="newest">Terbaru Masuk</option>
+              <option value="oldest">Terlama Masuk</option>
+              <option value="highest">Nominal Terbesar</option>
             </select>
           </div>
         </div>
@@ -407,13 +482,16 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {paginatedOrders.map((order) => {
               const payMeta = getPaymentStatusMeta(order.paymentStatus);
+              const stMeta = getOrderStatusMeta(order.orderStatus);
+              const pct = getOrderProgressPercent(order.orderStatus);
+              const nextStage = getNextOrderStatus(order.orderStatus);
               const orderInvs = invoicesByOrderMap.get(order.id) || [];
               const latestInv = orderInvs[0];
 
               return (
-                <div key={order.id} className="py-4 first:pt-1 last:pb-2 space-y-3">
+                <div key={order.id} className="py-5 first:pt-1 last:pb-2 space-y-3.5">
                   <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
-                    <div className="space-y-1 min-w-0">
+                    <div className="space-y-1.5 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                         <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
                           {order.orderCode}
@@ -424,15 +502,23 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                         <span>{formatDateTimeId(order.createdAt)}</span>
                       </div>
 
-                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                        {order.customerName}
-                      </h3>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          {order.customerName}
+                        </h3>
+                        <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                          {formatGenderLabel(order.customerGender)}
+                        </span>
+                        <span className={`rounded-lg px-2.5 py-0.5 text-[11px] font-bold ${stMeta.bgClass} ${stMeta.textClass}`}>
+                          {stMeta.label}
+                        </span>
+                      </div>
 
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
                         <a
                           href={buildWaMeUrl(
                             order.customerWa,
-                            `Assalamu'alaikum Bapak/Ibu ${order.customerName}, terkait pesanan ${order.orderCode} di Tarbiyah Printing:`
+                            `Assalamu'alaikum ${getSapaan(order.customerGender)} ${order.customerName}, terkait pesanan ${order.orderCode} di Tarbiyah Printing:`
                           )}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -449,7 +535,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                         )}
                       </div>
 
-                      <div className="pt-1.5 space-y-1">
+                      <div className="pt-1 space-y-1">
                         {order.items.map((it, idx) => (
                           <div key={idx} className="text-xs text-slate-700 dark:text-slate-300 flex flex-wrap gap-x-2">
                             <span className="font-semibold">{it.productName}</span>
@@ -462,8 +548,13 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       </div>
 
                       {order.notes && (
-                        <p className="text-xs text-slate-500 dark:text-slate-400 pt-1">
-                          Catatan: {order.notes}
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Catatan Pesanan: {order.notes}
+                        </p>
+                      )}
+                      {order.statusNote && (
+                        <p className="text-xs text-[#1E2D7D] dark:text-blue-300 font-medium">
+                          Progres Terkini: {order.statusNote}
                         </p>
                       )}
                     </div>
@@ -484,18 +575,26 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          aria-label={`Tahap pengerjaan ${order.orderCode}`}
-                          value={order.orderStatus}
-                          onChange={(e) => handleStatusChange(order, e.target.value as OrderStatus)}
-                          className="h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                        {nextStage && (
+                          <button
+                            type="button"
+                            onClick={() => handleQuickNextStage(order)}
+                            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 transition-colors whitespace-nowrap cursor-pointer"
+                            title={`Lanjutkan cepat ke tahap ${getOrderStatusMeta(nextStage).label}`}
+                          >
+                            <span>Lanjut: {getOrderStatusMeta(nextStage).shortLabel}</span>
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => openStatusModal(order)}
+                          className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap cursor-pointer"
                         >
-                          {ORDER_STATUSES.map((st) => (
-                            <option key={st} value={st}>
-                              {getOrderStatusMeta(st).label}
-                            </option>
-                          ))}
-                        </select>
+                          <ClipboardList className="h-3.5 w-3.5 text-[#1E2D7D] dark:text-blue-300" />
+                          <span>Atur Tahap</span>
+                        </button>
 
                         <button
                           type="button"
@@ -528,6 +627,17 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       </div>
                     </div>
                   </div>
+
+                  {/* Bilah Kemajuan 7 Tahap Mini */}
+                  {order.orderStatus !== 'DIBATALKAN' && (
+                    <div className="pt-1">
+                      <PercentBar
+                        percent={pct}
+                        tone={order.orderStatus === 'SELESAI' ? 'emerald' : 'brand'}
+                        compact
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -566,7 +676,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                     Catat Pesanan Manual (WhatsApp / Datang Langsung)
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Pesanan langsung masuk daftar antrean dan menerbitkan Nota V1 otomatis.
+                    Pesanan otomatis masuk antrean, memperbarui daftar Pelanggan, mengirim pemberitahuan WA, dan menerbitkan Nota V1.
                   </p>
                 </div>
                 <button
@@ -589,26 +699,53 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       required
                       value={cName}
                       onChange={(e) => setCName(e.target.value)}
-                      placeholder="Bapak / Ibu ..."
+                      placeholder="Contoh: Ahmad / SDIT Al-Bina"
                       className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Nomor WhatsApp Pelanggan *
+                      Jenis Kelamin *
                     </label>
-                    <input
-                      type="tel"
-                      required
-                      value={cWa}
-                      onChange={(e) => setCWa(e.target.value)}
-                      placeholder="0812xxxxxxxx"
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 font-mono text-sm"
-                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      {(
+                        [
+                          { value: 'LAKI_LAKI', label: 'Laki-laki' },
+                          { value: 'PEREMPUAN', label: 'Perempuan' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => setCGender(opt.value)}
+                          className={`h-11 rounded-xl border text-xs font-bold cursor-pointer ${
+                            cGender === opt.value
+                              ? 'bg-[#1E2D7D] border-[#1E2D7D] text-white'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Nomor WhatsApp Pelanggan (628...) *
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      required
+                      value={cWa}
+                      onChange={(e) => setCWa(sanitizeWaInput(e.target.value, false))}
+                      placeholder="081234567890 atau 6281234567890"
+                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 font-mono text-sm tabular-nums"
+                    />
+                  </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       Alamat / Pengiriman
@@ -621,18 +758,13 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Tautan Desain (Opsional)
-                    </label>
-                    <input
-                      type="url"
-                      value={cDesignUrl}
-                      onChange={(e) => setCDesignUrl(e.target.value)}
-                      placeholder="https://drive.google.com/..."
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm"
-                    />
-                  </div>
+                </div>
+
+                <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-200/80 dark:border-emerald-800/50 bg-emerald-50/50 dark:bg-emerald-950/20 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
+                  <MessageCircle className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                  <span>
+                    Berkas desain diterima dan dikonfirmasi langsung melalui chat WhatsApp pelanggan (tidak perlu diunggah ke aplikasi).
+                  </span>
                 </div>
 
                 <div className="space-y-3">
@@ -811,7 +943,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       onChange={(e) => setCOrderStatus(e.target.value as OrderStatus)}
                       className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm font-semibold"
                     >
-                      {ORDER_STATUSES.map((st) => (
+                      {ALL_ORDER_STATUSES.map((st) => (
                         <option key={st} value={st}>
                           {getOrderStatusMeta(st).label}
                         </option>
@@ -858,6 +990,146 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   </div>
                 </div>
               </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL PEMBARUAN TAHAP PENGERJAAN (8 TAHAP + RIWAYAT + WA) */}
+      <AnimatePresence>
+        {statusModalOrder && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/60 backdrop-blur-xs p-3 sm:p-6"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 24, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 18, scale: 0.97 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              className="w-full max-w-xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-2xl my-4 space-y-5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                    Perbarui Tahap Pengerjaan Pesanan
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {statusModalOrder.orderCode} · {statusModalOrder.customerName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStatusModalOrder(null)}
+                  className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleStatusModalSubmit} className="space-y-4">
+                <div className="grid grid-cols-2 gap-2">
+                  {ORDER_STATUS_PIPELINE.map((stage, idx) => {
+                    const active = sNextStatus === stage.status;
+                    return (
+                      <button
+                        key={stage.status}
+                        type="button"
+                        onClick={() => setSNextStatus(stage.status)}
+                        className={`rounded-2xl border p-3 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#1E2D7D] bg-[#1E2D7D] text-white'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-slate-700 dark:text-slate-200 hover:border-[#1E2D7D]/40'
+                        }`}
+                      >
+                        <p className={`text-[10px] font-mono font-bold ${active ? 'text-blue-200' : 'text-slate-400'}`}>
+                          Tahap {idx + 1} · {stage.percent}%
+                        </p>
+                        <p className="text-xs font-extrabold mt-0.5">{stage.label}</p>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setSNextStatus('DIBATALKAN')}
+                    className={`rounded-2xl border p-3 text-left transition-colors cursor-pointer ${
+                      sNextStatus === 'DIBATALKAN'
+                        ? 'border-[#D91B24] bg-[#D91B24] text-white'
+                        : 'border-slate-200 dark:border-slate-800 bg-rose-50/40 dark:bg-rose-950/20 text-[#D91B24] dark:text-rose-300'
+                    }`}
+                  >
+                    <p className="text-[10px] font-mono font-bold opacity-80">Khusus</p>
+                    <p className="text-xs font-extrabold mt-0.5">Dibatalkan</p>
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Catatan Tahap (Tampil ke Pelanggan di Cek Pesanan)
+                  </label>
+                  <input
+                    type="text"
+                    value={sNote}
+                    onChange={(e) => setSNote(e.target.value)}
+                    placeholder="Mis. Desain sudah final, perkiraan selesai besok sore jam 16.00..."
+                    className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm"
+                  />
+                </div>
+
+                <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={sNotifyWa}
+                    onChange={(e) => setSNotifyWa(e.target.checked)}
+                    className="h-4 w-4 rounded accent-[#1E2D7D]"
+                  />
+                  <span>Kirim kabar pembaruan tahap otomatis ke WhatsApp pelanggan (jika layanan WA aktif)</span>
+                </label>
+
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <a
+                    href={buildWaMeUrl(
+                      statusModalOrder.customerWa,
+                      buildStatusWaText(statusModalOrder, sNextStatus, sNote)
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-4 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                    <span>Kabari WA Manual</span>
+                  </a>
+                  <button
+                    type="submit"
+                    className="flex-1 h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E2D7D] px-5 text-sm font-bold text-white hover:bg-[#15205B] cursor-pointer"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>Simpan Tahap Pengerjaan</span>
+                  </button>
+                </div>
+              </form>
+
+              {statusModalOrder.statusHistory && statusModalOrder.statusHistory.length > 0 && (
+                <div className="border-t border-slate-100 dark:border-slate-800 pt-4 space-y-2">
+                  <p className="text-xs font-extrabold text-slate-700 dark:text-slate-300">
+                    Riwayat Pergerakan Tahap ({statusModalOrder.statusHistory.length})
+                  </p>
+                  <ol className="max-h-40 overflow-y-auto space-y-2 border-l-2 border-slate-200 dark:border-slate-700 pl-3 text-xs">
+                    {[...statusModalOrder.statusHistory].reverse().map((h, i) => (
+                      <li key={i}>
+                        <span className="font-bold text-slate-900 dark:text-white">
+                          {getOrderStatusMeta(h.status).label}
+                        </span>
+                        <span className="text-slate-400"> · {h.by} · {formatDateTimeId(h.at)}</span>
+                        {h.note && <p className="text-slate-500 dark:text-slate-400">{h.note}</p>}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
             </motion.div>
           </motion.div>
         )}

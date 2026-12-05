@@ -6,6 +6,7 @@ import {
   Code2,
   ExternalLink,
   FileText,
+  History,
   Home,
   LayoutGrid,
   LogOut,
@@ -18,6 +19,7 @@ import {
   Settings,
   ShoppingBag,
   Sun,
+  UserCheck,
   Users,
   Wallet,
   X,
@@ -45,9 +47,11 @@ import { BrandLogo } from '../components/common/BrandLogo';
 import { PWAInstallButton } from '../components/common/PWAInstallButton';
 import { InvoiceModal } from '../components/common/InvoiceModal';
 import { OrdersTab } from '../components/admin/OrdersTab';
+import { CustomersLeadsTab } from '../components/admin/CustomersLeadsTab';
 import { ProductsTab } from '../components/admin/ProductsTab';
 import { InvoicesTab } from '../components/admin/InvoicesTab';
 import { BroadcastTab } from '../components/admin/BroadcastTab';
+import { ActivityHistoryTab } from '../components/admin/ActivityHistoryTab';
 import { SuperAdminSettingsTab } from '../components/admin/SuperAdminSettingsTab';
 import { AdminsTab } from '../components/admin/AdminsTab';
 import { CodeViewerTab } from '../components/admin/CodeViewerTab';
@@ -55,9 +59,11 @@ import { CodeViewerTab } from '../components/admin/CodeViewerTab';
 type AdminTab =
   | 'overview'
   | 'orders'
+  | 'customers'
   | 'products'
   | 'invoices'
   | 'broadcast'
+  | 'history'
   | 'admins'
   | 'settings'
   | 'code';
@@ -65,9 +71,11 @@ type AdminTab =
 const TAB_ORDER: AdminTab[] = [
   'overview',
   'orders',
+  'customers',
   'products',
   'invoices',
   'broadcast',
+  'history',
   'admins',
   'settings',
   'code',
@@ -180,17 +188,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const unpaidOrDp = orders.filter(
       (o) => o.orderStatus !== 'DIBATALKAN' && (o.paymentStatus === 'BELUM_BAYAR' || o.paymentStatus === 'DP')
     ).length;
-    const uniqueCustomers = new Set(orders.map((o) => o.customerWa)).size;
+    const uniqueCustomers =
+      data?.customers && data.customers.length > 0
+        ? data.customers.length
+        : new Set(orders.map((o) => o.customerWa)).size;
     return { totalRevenue, totalPaid, activeOrders, unpaidOrDp, uniqueCustomers };
-  }, [data?.orders]);
+  }, [data?.orders, data?.customers]);
 
   const navItems = useMemo(() => {
     const base: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
       { id: 'overview', label: 'Beranda', icon: Home },
       { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
+      { id: 'customers', label: isSuperAdmin ? 'Database Pelanggan' : 'Pelanggan & Calon', icon: UserCheck },
       { id: 'products', label: 'Barang Jualan', icon: Package },
       { id: 'invoices', label: 'Nota', icon: FileText },
       { id: 'broadcast', label: isSuperAdmin ? 'Broadcast' : 'Siaran Pesan', icon: Megaphone },
+      { id: 'history', label: 'Riwayat Aktivitas', icon: History },
     ];
     if (canManageAdmins) {
       base.push({ id: 'admins', label: 'Tim Admin', icon: Users });
@@ -641,6 +654,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               )}
 
+              {activeTab === 'customers' && data && (
+                <CustomersLeadsTab
+                  customers={data.customers || []}
+                  leads={data.leads || []}
+                  session={session}
+                  onRefresh={() => void fetchBootstrap(true)}
+                  onNotify={notify}
+                  onRunBackground={runInBackground}
+                />
+              )}
+
               {activeTab === 'products' && data && (
                 <ProductsTab
                   products={data.products}
@@ -658,6 +682,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {activeTab === 'broadcast' && data && (
                 <BroadcastTab
                   orders={data.orders}
+                  customers={data.customers || []}
                   leads={data.leads}
                   broadcastLogs={data.broadcastLogs}
                   settings={safeSettings}
@@ -666,6 +691,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   onNotify={notify}
                   onRunBackground={runInBackground}
                 />
+              )}
+
+              {activeTab === 'history' && data && (
+                <ActivityHistoryTab history={data.activityHistory || []} session={session} />
               )}
 
               {activeTab === 'admins' && canManageAdmins && data && (
@@ -729,7 +758,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             type="button"
             onClick={() => setMobileMoreOpen(true)}
             className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
-              ['products', 'admins', 'settings', 'code'].includes(activeTab)
+              ['customers', 'products', 'history', 'admins', 'settings', 'code'].includes(activeTab)
                 ? 'text-[#1E2D7D] dark:text-blue-400'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
@@ -775,6 +804,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    switchTab('customers');
+                    setMobileMoreOpen(false);
+                  }}
+                  className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
+                >
+                  <UserCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>{isSuperAdmin ? 'Database Pelanggan' : 'Pelanggan & Calon'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
                     switchTab('products');
                     setMobileMoreOpen(false);
                   }}
@@ -782,6 +823,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   <Package className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
                   <span>Barang Jualan</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    switchTab('history');
+                    setMobileMoreOpen(false);
+                  }}
+                  className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
+                >
+                  <History className="h-4 w-4 text-[#D91B24] dark:text-rose-400" />
+                  <span>Riwayat Aktivitas</span>
                 </button>
 
                 {canManageAdmins && (

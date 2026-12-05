@@ -1,4 +1,4 @@
-import type { OrderStatus, PaymentStatus } from '../types';
+import type { Gender, OrderStatus, PaymentStatus } from '../types';
 
 export const BRAND_IMAGES = {
   hero: '/src/assets/images/hero_tarbiyah_printing_1796376756046.jpg',
@@ -35,6 +35,47 @@ export function normalizeWa(raw: string): string {
   return digits;
 }
 
+/**
+ * Sanitizes live input for WA fields: digits only, with optional single '.' exception for Super Admin login.
+ */
+export function sanitizeWaInput(raw: string, allowSuperDot = false): string {
+  const value = String(raw || '');
+  if (allowSuperDot && value.trim() === '.') {
+    return '.';
+  }
+  return value.replace(/[^\d]/g, '');
+}
+
+/**
+ * Strict validation for Indonesian mobile numbers (`628[1-9]xxxxxxx`, total 11-15 digits).
+ */
+export function validateIndonesianMobile(raw: string): {
+  valid: boolean;
+  normalized: string;
+  error?: string;
+} {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    return { valid: false, normalized: '', error: 'Nomor WhatsApp wajib diisi.' };
+  }
+  const normalized = normalizeWa(trimmed);
+  if (!normalized.startsWith('628')) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Nomor WhatsApp harus berupa nomor ponsel Indonesia aktif (format 08... atau 628...).',
+    };
+  }
+  if (!/^628[1-9][0-9]{7,12}$/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Panjang nomor WhatsApp tidak sesuai (harus 10–14 digit, contoh: 081234567890 atau 6281234567890).',
+    };
+  }
+  return { valid: true, normalized };
+}
+
 export function formatWaDisplay(wa: string): string {
   const norm = normalizeWa(wa);
   if (!norm) return '-';
@@ -42,6 +83,48 @@ export function formatWaDisplay(wa: string): string {
     return `+${norm.slice(0, 2)} ${norm.slice(2, 5)}-${norm.slice(5, 9)}-${norm.slice(9)}`;
   }
   return norm;
+}
+
+export function normalizeGender(raw?: string): Gender {
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (!s) return '';
+  if (
+    s === 'l' ||
+    s === 'lk' ||
+    s === 'laki' ||
+    s === 'laki-laki' ||
+    s === 'laki laki' ||
+    s === 'laki_laki' ||
+    s === 'pria' ||
+    s === 'bapak' ||
+    s === 'ikhwan' ||
+    s === 'male' ||
+    s === 'm'
+  ) {
+    return 'LAKI_LAKI';
+  }
+  if (
+    s === 'p' ||
+    s === 'pr' ||
+    s === 'perempuan' ||
+    s === 'wanita' ||
+    s === 'ibu' ||
+    s === 'akhwat' ||
+    s === 'female' ||
+    s === 'f'
+  ) {
+    return 'PEREMPUAN';
+  }
+  return '';
+}
+
+export function formatGenderLabel(gender?: Gender | string): string {
+  const norm = normalizeGender(gender);
+  if (norm === 'LAKI_LAKI') return 'Laki-laki';
+  if (norm === 'PEREMPUAN') return 'Perempuan';
+  return 'Belum diisi';
 }
 
 export function formatRupiah(amount: number): string {
@@ -153,21 +236,174 @@ export function getPaymentStatusMeta(status: PaymentStatus) {
   }
 }
 
-export function getOrderStatusMeta(status: OrderStatus) {
-  switch (status) {
+/**
+ * Normalizes legacy & new order status values cleanly
+ */
+export function normalizeOrderStatus(raw?: string): OrderStatus {
+  const s = String(raw || '')
+    .trim()
+    .toUpperCase();
+  switch (s) {
     case 'BARU':
-      return { label: 'Pesanan Baru', textClass: 'text-[#1E2D7D] dark:text-blue-300', bgClass: 'bg-blue-50 dark:bg-blue-950/50' };
+    case 'MENUNGGU_KONFIRMASI':
+      return 'MENUNGGU_KONFIRMASI';
     case 'DESAIN':
-      return { label: 'Proses Desain', textClass: 'text-indigo-700 dark:text-indigo-300', bgClass: 'bg-indigo-50 dark:bg-indigo-950/50' };
+    case 'KONFIRMASI_DESAIN':
+      return 'KONFIRMASI_DESAIN';
+    case 'ANTRIAN_CETAK':
+      return 'ANTRIAN_CETAK';
     case 'PRODUKSI':
-      return { label: 'Sedang Cetak', textClass: 'text-amber-700 dark:text-amber-300', bgClass: 'bg-amber-50 dark:bg-amber-950/50' };
+    case 'SEDANG_PRODUKSI':
+      return 'SEDANG_PRODUKSI';
+    case 'FINISHING_QC':
+      return 'FINISHING_QC';
     case 'SIAP_AMBIL':
-      return { label: 'Siap Ambil / Kirim', textClass: 'text-teal-700 dark:text-teal-300', bgClass: 'bg-teal-50 dark:bg-teal-950/50' };
+    case 'SIAP_DIAMBIL':
+      return 'SIAP_DIAMBIL';
     case 'SELESAI':
-      return { label: 'Selesai', textClass: 'text-emerald-700 dark:text-emerald-300', bgClass: 'bg-emerald-50 dark:bg-emerald-950/50' };
+      return 'SELESAI';
     case 'DIBATALKAN':
-      return { label: 'Dibatalkan', textClass: 'text-slate-500 dark:text-slate-400', bgClass: 'bg-slate-100 dark:bg-slate-800' };
+      return 'DIBATALKAN';
     default:
-      return { label: status, textClass: 'text-slate-600 dark:text-slate-300', bgClass: 'bg-slate-100 dark:bg-slate-800' };
+      return 'MENUNGGU_KONFIRMASI';
+  }
+}
+
+export const ORDER_STATUS_PIPELINE: Array<{
+  status: OrderStatus;
+  label: string;
+  shortLabel: string;
+  percent: number;
+  description: string;
+}> = [
+  {
+    status: 'MENUNGGU_KONFIRMASI',
+    label: 'Menunggu Konfirmasi',
+    shortLabel: 'Konfirmasi',
+    percent: 14,
+    description: 'Pesanan masuk dan menunggu pemeriksaan admin.',
+  },
+  {
+    status: 'KONFIRMASI_DESAIN',
+    label: 'Konfirmasi Desain (WA)',
+    shortLabel: 'Desain WA',
+    percent: 28,
+    description: 'Pengecekan berkas desain melalui WhatsApp sebelum cetak.',
+  },
+  {
+    status: 'ANTRIAN_CETAK',
+    label: 'Antrean Cetak',
+    shortLabel: 'Antrean',
+    percent: 44,
+    description: 'Desain disetujui dan masuk jadwal antrean mesin cetak.',
+  },
+  {
+    status: 'SEDANG_PRODUKSI',
+    label: 'Sedang Produksi',
+    shortLabel: 'Produksi',
+    percent: 64,
+    description: 'Pesanan sedang dicetak atau diproses pengerjaannya.',
+  },
+  {
+    status: 'FINISHING_QC',
+    label: 'Finishing & Cek Mutu',
+    shortLabel: 'Finishing',
+    percent: 80,
+    description: 'Tahap pemotongan, penjilidan, pengemasan, dan pemeriksaan mutu.',
+  },
+  {
+    status: 'SIAP_DIAMBIL',
+    label: 'Siap Diambil / Dikirim',
+    shortLabel: 'Siap Ambil',
+    percent: 92,
+    description: 'Pesanan sudah rapi dan siap diambil di toko atau diantar kurir.',
+  },
+  {
+    status: 'SELESAI',
+    label: 'Selesai',
+    shortLabel: 'Selesai',
+    percent: 100,
+    description: 'Pesanan telah diterima pelanggan (dihitung pada total pesanan selesai).',
+  },
+];
+
+export const ALL_ORDER_STATUSES: OrderStatus[] = [
+  ...ORDER_STATUS_PIPELINE.map((s) => s.status),
+  'DIBATALKAN',
+];
+
+export function getNextOrderStatus(current: OrderStatus): OrderStatus | null {
+  const norm = normalizeOrderStatus(current);
+  const idx = ORDER_STATUS_PIPELINE.findIndex((s) => s.status === norm);
+  if (idx === -1 || idx >= ORDER_STATUS_PIPELINE.length - 1) return null;
+  return ORDER_STATUS_PIPELINE[idx + 1].status;
+}
+
+export function getOrderProgressPercent(status: OrderStatus): number {
+  const norm = normalizeOrderStatus(status);
+  if (norm === 'DIBATALKAN') return 0;
+  const found = ORDER_STATUS_PIPELINE.find((s) => s.status === norm);
+  return found ? found.percent : 14;
+}
+
+export function getOrderStatusMeta(status: OrderStatus | string) {
+  const norm = normalizeOrderStatus(status);
+  switch (norm) {
+    case 'MENUNGGU_KONFIRMASI':
+      return {
+        label: 'Menunggu Konfirmasi',
+        shortLabel: 'Menunggu',
+        textClass: 'text-[#1E2D7D] dark:text-blue-300',
+        bgClass: 'bg-blue-50 dark:bg-blue-950/50',
+      };
+    case 'KONFIRMASI_DESAIN':
+      return {
+        label: 'Konfirmasi Desain (WA)',
+        shortLabel: 'Desain WA',
+        textClass: 'text-indigo-700 dark:text-indigo-300',
+        bgClass: 'bg-indigo-50 dark:bg-indigo-950/50',
+      };
+    case 'ANTRIAN_CETAK':
+      return {
+        label: 'Antrean Cetak',
+        shortLabel: 'Antrean',
+        textClass: 'text-sky-700 dark:text-sky-300',
+        bgClass: 'bg-sky-50 dark:bg-sky-950/50',
+      };
+    case 'SEDANG_PRODUKSI':
+      return {
+        label: 'Sedang Produksi',
+        shortLabel: 'Produksi',
+        textClass: 'text-amber-700 dark:text-amber-300',
+        bgClass: 'bg-amber-50 dark:bg-amber-950/50',
+      };
+    case 'FINISHING_QC':
+      return {
+        label: 'Finishing & Cek Mutu',
+        shortLabel: 'Finishing',
+        textClass: 'text-purple-700 dark:text-purple-300',
+        bgClass: 'bg-purple-50 dark:bg-purple-950/50',
+      };
+    case 'SIAP_DIAMBIL':
+      return {
+        label: 'Siap Diambil / Dikirim',
+        shortLabel: 'Siap Ambil',
+        textClass: 'text-teal-700 dark:text-teal-300',
+        bgClass: 'bg-teal-50 dark:bg-teal-950/50',
+      };
+    case 'SELESAI':
+      return {
+        label: 'Selesai',
+        shortLabel: 'Selesai',
+        textClass: 'text-emerald-700 dark:text-emerald-300',
+        bgClass: 'bg-emerald-50 dark:bg-emerald-950/50',
+      };
+    case 'DIBATALKAN':
+      return {
+        label: 'Dibatalkan',
+        shortLabel: 'Dibatalkan',
+        textClass: 'text-slate-500 dark:text-slate-400',
+        bgClass: 'bg-slate-100 dark:bg-slate-800',
+      };
   }
 }
