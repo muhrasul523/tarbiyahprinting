@@ -23,7 +23,7 @@ export default defineConfig(() => {
           'og-preview.jpg',
         ],
         manifest: {
-          id: '/',
+          id: './',
           name: 'Tarbiyah Printing',
           short_name: 'Tarbiyah',
           description: 'Percetakan & Souvenir Custom — Katalog patokan harga, pemesanan mandiri, kontrol pesanan, manajemen nota, dan broadcast.',
@@ -31,8 +31,8 @@ export default defineConfig(() => {
           background_color: '#FFFFFF',
           display: 'standalone',
           orientation: 'portrait-primary',
-          start_url: '/',
-          scope: '/',
+          start_url: './',
+          scope: './',
           icons: [
             {
               src: './pwa-192x192.png',

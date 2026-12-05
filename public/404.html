@@ -6,15 +6,21 @@
     <title>Tarbiyah Printing — Mengalihkan...</title>
     <script>
       (function () {
+        var host = window.location.hostname || '';
         var path = window.location.pathname || '/';
         var search = window.location.search || '';
         var hash = window.location.hash || '';
+        var segments = path.split('/').filter(Boolean);
+        var base = '/';
+        if (host.endsWith('.github.io') && segments.length > 0) {
+          base = '/' + segments[0] + '/';
+        }
         if (hash && hash.length > 1) {
-          window.location.replace('./' + hash);
+          window.location.replace(base + search + hash);
           return;
         }
         var target = path.toLowerCase().indexOf('/admin') !== -1 ? '#/admin' : '#/';
-        window.location.replace('./' + search + target);
+        window.location.replace(base + search + target);
       })();
     </script>
   </head>
