@@ -148,6 +148,7 @@ export interface PublicProfile {
   logoDataUrl: string;
   previewTitle?: string;
   previewDescription?: string;
+  ogPreviewUrl?: string;
 }
 
 export interface AppSettings extends PublicProfile {
@@ -160,6 +161,9 @@ export interface AppSettings extends PublicProfile {
   waGatewayToken?: string;
   waDeviceKey?: string;
   waWebhookAutoReply?: boolean;
+  githubRepo?: string;
+  githubBranch?: string;
+  githubToken?: string;
 }
 
 export interface WapiProfileInfo {
@@ -198,6 +202,27 @@ export interface WapiValidationItem {
   jid?: string;
 }
 
+export type LiveChatStatus = 'OPEN' | 'PENDING' | 'RESOLVED';
+
+export interface LiveChatAssignmentEntry {
+  from: string;
+  to: string;
+  by: string;
+  at: string;
+}
+
+export interface LiveChatMeta {
+  phone: string;
+  contactName: string;
+  status: LiveChatStatus;
+  assignedTo: string;
+  labels: string[];
+  internalNotes: string;
+  assignmentHistory: LiveChatAssignmentEntry[];
+  unreadCount: number;
+  updatedAt: string;
+}
+
 export interface LiveChatMessage {
   id: string;
   receivedAt: string;
@@ -205,7 +230,10 @@ export interface LiveChatMessage {
   phone: string;
   pushName: string;
   message: string;
+  eventType?: string;
   mimetype?: string;
+  mediaUrl?: string;
+  mediaName?: string;
   sentBy?: string;
   messageId?: string;
   autoReplied?: boolean;

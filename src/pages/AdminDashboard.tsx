@@ -218,7 +218,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
       { id: 'invoices', label: 'Nota', icon: FileText },
       { id: 'livechat', label: 'Live Chat', icon: MessageCircle },
-      { id: 'broadcast', label: isSuperAdmin ? 'Broadcast' : 'Siaran Pesan', icon: Megaphone },
+      { id: 'broadcast', label: isSuperAdmin ? 'Broadcast' : 'Pesan Massal', icon: Megaphone },
     ];
     if (isSuperAdmin) {
       items.push({ id: 'history', label: 'Riwayat Aktivitas', icon: History });
@@ -735,6 +735,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   customers={data.customers || []}
                   leads={data.leads || []}
                   orders={data.orders || []}
+                  admins={data.admins || []}
                   onNotify={notify}
                 />
               )}
@@ -894,7 +895,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
                 >
                   <Megaphone className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                  <span>{isSuperAdmin ? 'Broadcast' : 'Siaran Pesan'}</span>
+                  <span>{isSuperAdmin ? 'Broadcast' : 'Pesan Massal'}</span>
                 </button>
 
                 {isSuperAdmin && (

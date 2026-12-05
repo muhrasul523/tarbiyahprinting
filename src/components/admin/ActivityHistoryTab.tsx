@@ -37,7 +37,7 @@ const ACTION_META: Record<string, { label: string; badgeClass: string }> = {
     badgeClass: 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300',
   },
   BROADCAST: {
-    label: 'Siaran Pesan',
+    label: 'Pesan Massal',
     badgeClass: 'bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300',
   },
   PROMOTE: {
@@ -65,7 +65,7 @@ const ENTITY_LABELS: Record<string, string> = {
   PRODUCT: 'Barang Jualan',
   INVOICE: 'Nota',
   ADMIN: 'Tim Admin',
-  BROADCAST: 'Siaran Pesan',
+  BROADCAST: 'Pesan Massal',
   SETTINGS: 'Pengaturan',
 };
 
@@ -88,7 +88,7 @@ const FIELD_LABELS_ID: Record<string, string> = {
   category: 'Kelompok',
   source: 'Sumber',
   completedOrderCount: 'Pesanan Selesai',
-  broadcastCount: 'Jumlah Siaran',
+  broadcastCount: 'Jumlah Pesan Massal',
   basePrice: 'Harga Dasar',
   role: 'Peran',
   isActive: 'Status Aktif',
@@ -162,7 +162,7 @@ export const ActivityHistoryTab: React.FC<ActivityHistoryTabProps> = ({ history,
             {isSuperAdmin ? 'Riwayat Aktivitas & Audit Perubahan (ActivityHistory)' : 'Riwayat Aktivitas & Perubahan Data'}
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Seluruh penambahan, perubahan, status pesanan, pembayaran, siaran, hingga data yang terhapus tercatat rapi di sini agar selalu bisa dipantau kembali.
+            Seluruh penambahan, perubahan, status pesanan, pembayaran, pesan massal, hingga data yang terhapus tercatat rapi di sini agar selalu bisa dipantau kembali.
           </p>
         </div>
 
@@ -216,7 +216,7 @@ export const ActivityHistoryTab: React.FC<ActivityHistoryTabProps> = ({ history,
               <option value="PAYMENT_UPDATE">Pembayaran &amp; Nota</option>
               <option value="CREATE">Penambahan Data Baru</option>
               <option value="UPDATE">Perubahan Data</option>
-              <option value="BROADCAST">Siaran Pesan</option>
+              <option value="BROADCAST">Pesan Massal</option>
               <option value="PROMOTE">Calon Naik Jadi Pelanggan</option>
               <option value="LOGIN">Masuk Akun</option>
               <option value="PASSWORD_SET">Kata Sandi</option>

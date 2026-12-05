@@ -207,7 +207,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ brand, onLoginSu
                   </div>
                 )}
 
-                {loading && <PercentBar percent={percent} label="Memeriksa nomor terdaftar..." compact />}
+                {loading && <PercentBar percent={percent} label="Memeriksa nomor terdaftar..." centered compact />}
 
                 <button
                   type="submit"
@@ -376,6 +376,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ brand, onLoginSu
                   <PercentBar
                     percent={percent}
                     label={accountInfo && !accountInfo.hasPassword ? 'Menyimpan kata sandi & masuk...' : 'Memeriksa kata sandi...'}
+                    centered
                     compact
                   />
                 )}

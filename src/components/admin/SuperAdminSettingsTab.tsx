@@ -2,12 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
-  Download,
+  Database,
   Eye,
   EyeOff,
   FolderOpen,
+  GitBranch,
   Globe,
-  Image as ImageIcon,
   KeyRound,
   Landmark,
   Plus,
@@ -15,6 +15,7 @@ import {
   Save,
   Server,
   Share2,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -26,7 +27,6 @@ import {
   compressBrandImageForSheet,
   renderSquareBrandIconDataUrl,
   renderWhatsAppPreviewDataUrl,
-  triggerDownloadDataUrl,
 } from '../../utils/branding';
 import type { RunInBackgroundFn } from '../../hooks/useBackgroundTasks';
 import { TextShimmer, TypingDots } from '../common/LoadingEffects';
@@ -61,8 +61,9 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
   const [testingGas, setTestingGas] = useState(false);
   const [uploadingAsset, setUploadingAsset] = useState<'logo' | 'stamp' | null>(null);
   const [waPreviewUrl, setWaPreviewUrl] = useState<string>('');
-  const [exportingAssets, setExportingAssets] = useState<'og' | 'icons' | null>(null);
   const [showApiKey, setShowApiKey] = useState(false);
+  const [showGithubToken, setShowGithubToken] = useState(false);
+  const [seedingDummy, setSeedingDummy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -119,42 +120,17 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
     }
   };
 
-  const handleDownloadOgPreview = async () => {
-    setExportingAssets('og');
+  const handleSeedDummyData = async () => {
+    if (!isSuperAdmin || seedingDummy) return;
+    setSeedingDummy(true);
     try {
-      const url = await renderWhatsAppPreviewDataUrl({
-        businessName: form.businessName || 'Tarbiyah Printing',
-        tagline: form.tagline || 'Percetakan & Souvenir Custom',
-        city: form.city || 'Makassar',
-        logoDataUrl: form.logoDataUrl || '',
-        previewTitle: form.previewTitle || '',
-        previewDescription: form.previewDescription || '',
-      });
-      triggerDownloadDataUrl(url, 'og-preview.jpg');
-      onNotify('Gambar pratinjau tautan WhatsApp berhasil diunduh.');
-    } catch {
-      onNotify('Gagal membuat gambar pratinjau WhatsApp.', 'error');
+      const res = await api.seedDummyData(session);
+      onNotify(res.message || 'Data contoh berhasil dimuat ke semua menu.');
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal memuat data contoh.', 'error');
     } finally {
-      setExportingAssets(null);
-    }
-  };
-
-  const handleDownloadFaviconPack = async () => {
-    setExportingAssets('icons');
-    try {
-      const fav64 = await renderSquareBrandIconDataUrl(form.logoDataUrl || '', 64);
-      const apple180 = await renderSquareBrandIconDataUrl(form.logoDataUrl || '', 180);
-      const pwa192 = await renderSquareBrandIconDataUrl(form.logoDataUrl || '', 192);
-      const pwa512 = await renderSquareBrandIconDataUrl(form.logoDataUrl || '', 512);
-      triggerDownloadDataUrl(fav64, 'favicon.png');
-      window.setTimeout(() => triggerDownloadDataUrl(apple180, 'apple-touch-icon.png'), 180);
-      window.setTimeout(() => triggerDownloadDataUrl(pwa192, 'pwa-192x192.png'), 360);
-      window.setTimeout(() => triggerDownloadDataUrl(pwa512, 'pwa-512x512.png'), 540);
-      onNotify('Paket ikon aplikasi berhasil diunduh.');
-    } catch {
-      onNotify('Gagal membuat paket ikon.', 'error');
-    } finally {
-      setExportingAssets(null);
+      setSeedingDummy(false);
     }
   };
 
@@ -189,7 +165,7 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
 
   const saveBusinessSettings = () => {
     const cleanedBanks = (form.bankAccounts || []).filter((b) => b.bankName.trim() && b.accountNumber.trim());
-    const payload: Partial<AppSettings> = {
+    const basePayload: Partial<AppSettings> = {
       businessName: form.businessName,
       tagline: form.tagline,
       city: form.city,
@@ -206,18 +182,51 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
     };
 
     void onRunBackground({
-      label: 'Menyimpan profil bisnis, logo, rekening & pratinjau tautan...',
-      doneLabel: 'Profil bisnis & pengaturan nota berhasil disimpan',
-      task: () => api.saveSettings(session, payload),
-      onSuccess: () => {
-        applyBrandToDocument({
-          businessName: payload.businessName,
-          tagline: payload.tagline,
-          city: payload.city,
-          logoDataUrl: payload.logoDataUrl,
-          previewTitle: payload.previewTitle,
-          previewDescription: payload.previewDescription,
+      label: 'Menyimpan profil bisnis, logo & memperbarui pratinjau tautan WhatsApp...',
+      doneLabel: 'Profil bisnis & pratinjau tautan WhatsApp langsung diperbarui',
+      task: async () => {
+        let ogPreviewDataUrl = waPreviewUrl || '';
+        if (!ogPreviewDataUrl) {
+          try {
+            ogPreviewDataUrl = await renderWhatsAppPreviewDataUrl({
+              businessName: basePayload.businessName || 'Tarbiyah Printing',
+              tagline: basePayload.tagline || 'Percetakan & Souvenir Custom',
+              city: basePayload.city || 'Makassar',
+              logoDataUrl: basePayload.logoDataUrl || '',
+              previewTitle: basePayload.previewTitle || '',
+              previewDescription: basePayload.previewDescription || '',
+            });
+          } catch {
+            ogPreviewDataUrl = '';
+          }
+        }
+        let faviconDataUrl = '';
+        try {
+          faviconDataUrl = await renderSquareBrandIconDataUrl(basePayload.logoDataUrl || '', 64);
+        } catch {
+          faviconDataUrl = '';
+        }
+        return api.saveSettings(session, {
+          ...basePayload,
+          ogPreviewDataUrl,
+          faviconDataUrl,
         });
+      },
+      onSuccess: (res) => {
+        applyBrandToDocument({
+          businessName: basePayload.businessName,
+          tagline: basePayload.tagline,
+          city: basePayload.city,
+          logoDataUrl: basePayload.logoDataUrl,
+          previewTitle: basePayload.previewTitle,
+          previewDescription: basePayload.previewDescription,
+          ogPreviewUrl: res?.ogPreviewUrl || '',
+        });
+        if (res?.githubSynced) {
+          onNotify('Profil bisnis & pratinjau tautan WhatsApp langsung tersinkron otomatis ke situs web!');
+        } else if (res?.githubSyncDetail) {
+          onNotify(`Pengaturan tersimpan. Catatan sinkronisasi situs: ${res.githubSyncDetail}`, 'error');
+        }
         onRefresh();
       },
       onError: (err) => onNotify(err.message, 'error'),
@@ -235,12 +244,15 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
       waGatewayToken: form.waGatewayToken || '',
       waDeviceKey: form.waDeviceKey || '',
       waWebhookAutoReply: Boolean(form.waWebhookAutoReply),
+      githubRepo: (form.githubRepo || '').trim(),
+      githubBranch: (form.githubBranch || 'main').trim() || 'main',
+      githubToken: (form.githubToken || '').trim(),
       newSuperAdminCode: newSuperCode.trim() || undefined,
     };
     setNewSuperCode('');
 
     void onRunBackground({
-      label: 'Menyimpan pengaturan backend, Google Drive & WhatsApp WapiSender...',
+      label: 'Menyimpan pengaturan backend, Google Drive, WhatsApp & sinkronisasi...',
       doneLabel: 'Pengaturan backend & koneksi WhatsApp berhasil disimpan',
       task: () => api.saveSettings(session, payload),
       onSuccess: () => onRefresh(),
@@ -559,32 +571,21 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
                   )}
                 </div>
 
-                <div className="lg:col-span-5 space-y-2.5">
-                  <button
-                    type="button"
-                    disabled={exportingAssets !== null}
-                    onClick={() => void handleDownloadOgPreview()}
-                    className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
-                  >
-                    <Download className="h-4 w-4" />
-                    <span>{exportingAssets === 'og' ? 'Menyiapkan...' : 'Unduh Gambar Pratinjau WA'}</span>
-                  </button>
+                <div className="lg:col-span-5 space-y-3">
+                  <div className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 px-3 py-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Otomatis Diperbarui Saat Disimpan</span>
+                  </div>
 
-                  {isSuperAdmin && (
-                    <button
-                      type="button"
-                      disabled={exportingAssets !== null}
-                      onClick={() => void handleDownloadFaviconPack()}
-                      className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
-                    >
-                      <ImageIcon className="h-4 w-4" />
-                      <span>{exportingAssets === 'icons' ? 'Menyiapkan...' : 'Unduh Paket Favicon & Ikon PWA'}</span>
-                    </button>
-                  )}
-
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Setelah mengubah teks atau logo, tekan <strong>Simpan Profil Bisnis &amp; Nota</strong> agar pembaruan diterapkan ke seluruh halaman.
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Begitu Anda klik <strong>Simpan Profil Bisnis &amp; Nota</strong>, judul, teks keterangan, logo, dan gambar kartu pratinjau tautan WhatsApp (1200×630) <strong>langsung diperbarui otomatis</strong> — tanpa perlu mengunduh atau mengunggah ulang file.
                   </p>
+
+                  {isSuperAdmin && !form.githubRepo && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl p-2.5 leading-relaxed">
+                      Tip Super Admin: Isi pengaturan <strong>Sinkronisasi Otomatis GitHub Pages</strong> di tab <em>Backend GAS, Drive &amp; WhatsApp</em> sekali saja agar pratinjau link statis di domain utama ikut berubah otomatis saat tombol Simpan ditekan.
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
@@ -860,6 +861,93 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
                 onNotify={onNotify}
               />
             )}
+
+            {/* 3. Sinkronisasi Otomatis Pratinjau Tautan WA ke GitHub Pages */}
+            <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-3">
+              <div>
+                <h4 className="text-xs sm:text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300 inline-flex items-center gap-1.5">
+                  <GitBranch className="h-4 w-4 text-emerald-600" />
+                  <span>3. Sinkronisasi Otomatis Pratinjau Link WhatsApp ke GitHub Pages (Sekali Atur)</span>
+                </h4>
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Setelah diisi sekali di sini, setiap kali Admin/Pemilik mengubah logo atau teks pratinjau link lalu menekan <strong>Simpan</strong>, server GAS otomatis memperbarui <code className="font-mono">public/og-preview.jpg</code>, <code className="font-mono">public/favicon.png</code>, dan <code className="font-mono">index.html</code> di GitHub tanpa perlu unduh &amp; unggah manual.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold mb-1">Repository GitHub (owner/repo)</label>
+                  <input
+                    type="text"
+                    value={form.githubRepo || ''}
+                    onChange={(e) => setForm({ ...form, githubRepo: e.target.value })}
+                    placeholder="Contoh: username/tarbiyahprinting"
+                    className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">Branch Utama</label>
+                  <input
+                    type="text"
+                    value={form.githubBranch || 'main'}
+                    onChange={(e) => setForm({ ...form, githubBranch: e.target.value })}
+                    placeholder="main"
+                    className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold mb-1">GitHub Personal Access Token (PAT)</label>
+                  <div className="relative">
+                    <input
+                      type={showGithubToken ? 'text' : 'password'}
+                      value={form.githubToken || ''}
+                      onChange={(e) => setForm({ ...form, githubToken: e.target.value })}
+                      placeholder="ghp_... atau github_pat_..."
+                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 pl-3 pr-10 font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowGithubToken((v) => !v)}
+                      aria-label={showGithubToken ? 'Sembunyikan Token' : 'Tampilkan Token'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      {showGithubToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 4. Data Contoh (Dummy) Semua Menu */}
+            <div className="pt-5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border p-4">
+              <div className="space-y-0.5">
+                <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                  <Database className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
+                  <span>Muat Data Contoh (Dummy) ke Semua Menu</span>
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Mengisi contoh Pelanggan, Calon Pelanggan, Pesanan, Nota, Live Chat (dengan label &amp; penugasan CS), dan Log Pesan Massal tanpa menimpa data asli yang sudah ada.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={seedingDummy}
+                onClick={() => void handleSeedDummyData()}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-[#1E2D7D] bg-[#1E2D7D]/10 dark:bg-blue-950/50 px-4 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 hover:bg-[#1E2D7D] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {seedingDummy ? (
+                  <>
+                    <TypingDots className="text-[#1E2D7D]" />
+                    <TextShimmer>Mengisi Data Contoh...</TextShimmer>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4" />
+                    <span>Isi Data Contoh (Dummy)</span>
+                  </>
+                )}
+              </button>
+            </div>
 
             {/* Kode Akses Super Admin + Tombol Simpan Bawah */}
             <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-end justify-between gap-4">

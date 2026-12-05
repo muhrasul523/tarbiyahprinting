@@ -2,10 +2,13 @@ import React, { useDeferredValue, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  Clock,
   Copy,
   Download,
   ExternalLink,
   FileSpreadsheet,
+  FileText,
+  Paperclip,
   Plus,
   Search,
   Send,
@@ -75,6 +78,57 @@ function getSapaan(gender: Gender): string {
   return 'Bapak/Ibu';
 }
 
+interface BroadcastAttachment {
+  base64: string;
+  filename: string;
+  mimetype: string;
+  size: number;
+  isImage: boolean;
+}
+
+const MAX_BROADCAST_FILE_BYTES = 4 * 1024 * 1024; // 4 MB aman untuk GAS + WapiSender
+
+const DELAY_PRESETS: Array<{ value: string; label: string; seconds: number }> = [
+  { value: '5', label: '5 detik', seconds: 5 },
+  { value: '15', label: '15 detik', seconds: 15 },
+  { value: '30', label: '30 detik', seconds: 30 },
+  { value: '60', label: '1 menit', seconds: 60 },
+  { value: '120', label: '2 menit', seconds: 120 },
+  { value: '180', label: '3 menit', seconds: 180 },
+  { value: '240', label: '4 menit', seconds: 240 },
+  { value: '300', label: '5 menit', seconds: 300 },
+  { value: '600', label: '10 menit', seconds: 600 },
+  { value: '900', label: '15 menit', seconds: 900 },
+  { value: '1800', label: '30 menit', seconds: 1800 },
+  { value: '3600', label: '60 menit (1 jam)', seconds: 3600 },
+];
+
+function formatDurationLabel(totalSeconds: number): string {
+  const sec = Math.max(0, Math.round(totalSeconds));
+  if (sec < 60) return `${sec} detik`;
+  const hours = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const remSec = sec % 60;
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours} jam`);
+  if (mins > 0) parts.push(`${mins} menit`);
+  if (remSec > 0 && hours === 0) parts.push(`${remSec} detik`);
+  return parts.join(' ');
+}
+
+function formatCountdownClock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export const BroadcastTab: React.FC<BroadcastTabProps> = ({
   orders,
   customers,
@@ -96,14 +150,27 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
 
   const [selectedWaSet, setSelectedWaSet] = useState<Set<string>>(new Set());
   const [templates, setTemplates] = useState<string[]>(DEFAULT_CUSTOMER_TEMPLATES);
-  const [delaySeconds, setDelaySeconds] = useState(4);
+  const [delayPreset, setDelayPreset] = useState<string>('60');
+  const [customDelayValue, setCustomDelayValue] = useState<number>(2);
+  const [customDelayUnit, setCustomDelayUnit] = useState<'seconds' | 'minutes'>('minutes');
+  const [attachment, setAttachment] = useState<BroadcastAttachment | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [showConfirm, setShowConfirm] = useState(false);
   const [sending, setSending] = useState(false);
+  const [countdownSeconds, setCountdownSeconds] = useState(0);
   const [progress, setProgress] = useState({ current: 0, total: 0, success: 0, failed: 0 });
   const abortRef = useRef(false);
   const [checkingWa, setCheckingWa] = useState(false);
   const [waVerifiedMap, setWaVerifiedMap] = useState<Record<string, boolean>>({});
+
+  const effectiveDelaySeconds = useMemo(() => {
+    if (delayPreset === 'custom') {
+      const cleanVal = Math.max(1, Number(customDelayValue) || 1);
+      return customDelayUnit === 'minutes' ? cleanVal * 60 : cleanVal;
+    }
+    return Math.max(1, Number(delayPreset) || 60);
+  }, [delayPreset, customDelayValue, customDelayUnit]);
 
   const [showLeadModal, setShowLeadModal] = useState(false);
   const [leadTab, setLeadTab] = useState<'single' | 'bulk'>('single');
@@ -250,8 +317,8 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
 
   const handleManualWaClick = (target: BroadcastTarget) => {
     void onRunBackground({
-      label: `Mencatat siaran manual ke ${target.name}...`,
-      doneLabel: `Hitungan siaran ${target.name} bertambah (+1)`,
+      label: `Mencatat pengiriman manual ke ${target.name}...`,
+      doneLabel: `Hitungan pesan massal ${target.name} bertambah (+1)`,
       task: () =>
         api.recordManualBroadcast(session, {
           waNumber: target.waNumber,
@@ -260,6 +327,28 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
         }),
       onSuccess: () => onRefresh(),
     });
+  };
+
+  const handlePickAttachment = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > MAX_BROADCAST_FILE_BYTES) {
+      onNotify('Ukuran lampiran maksimal 4 MB agar pengiriman WhatsApp tetap stabil.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      setAttachment({
+        base64: dataUrl,
+        filename: file.name,
+        mimetype: file.type || 'application/octet-stream',
+        size: file.size,
+        isImage: file.type.startsWith('image/'),
+      });
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleValidateWaNumbers = async () => {
@@ -315,8 +404,15 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
       onNotify('Pilih minimal satu kontak penerima terlebih dahulu.', 'error');
       return;
     }
+    const hasText = templates.some((t) => t.trim().length > 0);
+    if (!hasText && !attachment) {
+      onNotify('Isi teks pesan atau lampirkan berkas terlebih dahulu.', 'error');
+      return;
+    }
+
     setShowConfirm(false);
     setSending(true);
+    setCountdownSeconds(0);
     abortRef.current = false;
 
     let successCount = 0;
@@ -330,6 +426,9 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
       const res = await api.sendWhatsApp(session, {
         targetWa: target.waNumber,
         message: msg,
+        mediaBase64: attachment?.base64,
+        mediaFilename: attachment?.filename,
+        mediaMimetype: attachment?.mimetype,
         isBroadcast: true,
       });
 
@@ -346,7 +445,13 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
       setProgress({ current: i + 1, total: selectedTargets.length, success: successCount, failed: failedCount });
 
       if (i < selectedTargets.length - 1 && !abortRef.current) {
-        await new Promise((r) => setTimeout(r, Math.max(1, delaySeconds) * 1000));
+        const waitTotal = Math.max(1, effectiveDelaySeconds);
+        for (let remain = waitTotal; remain > 0; remain--) {
+          if (abortRef.current) break;
+          setCountdownSeconds(remain);
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+        setCountdownSeconds(0);
       }
     }
 
@@ -355,9 +460,10 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
       targetCount: selectedTargets.length,
       successCount,
       failedCount,
-      templatePreview: templates[0] || '',
+      templatePreview: `${attachment ? `[Lampiran: ${attachment.filename}] ` : ''}${templates[0] || ''}`,
     });
 
+    setCountdownSeconds(0);
     setSending(false);
     onRefresh();
     if (successCount > 0) {
@@ -499,10 +605,10 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
-            {isSuperAdmin ? 'Broadcast Customer & Calon Customer' : 'Siaran Pesan Pelanggan & Calon Pelanggan'}
+            {isSuperAdmin ? 'Broadcast Customer & Calon Customer' : 'Pesan Massal Pelanggan & Calon Pelanggan'}
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Setiap pengiriman otomatis maupun lewat tombol WhatsApp langsung otomatis menambah hitungan siaran pada kontak tersebut.
+            Kirim pesan teks maupun lampiran gambar, PDF, atau dokumen dengan jeda aman. Setiap pengiriman otomatis menambah hitungan pesan massal pada kontak tersebut.
           </p>
         </div>
 
@@ -555,7 +661,7 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
               >
                 <option value="ALL">Semua Pelanggan</option>
                 <option value="COMPLETED">Ada Pesanan Selesai</option>
-                <option value="NEVER_SENT">Belum Pernah Disiar (0×)</option>
+                <option value="NEVER_SENT">Belum Pernah Dikirim (0×)</option>
               </select>
             ) : (
               <button
@@ -633,7 +739,7 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                                 : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
                             }`}
                           >
-                            Disiar {target.broadcastCount}×
+                            Terkirim {target.broadcastCount}×
                           </span>
                           {waStatus !== undefined && (
                             <span
@@ -670,7 +776,7 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={() => handleManualWaClick(target)}
-                        title="Buka WhatsApp & catat hitungan siaran"
+                        title="Buka WhatsApp & catat hitungan pesan massal"
                         className="inline-flex h-9 items-center gap-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100"
                       >
                         <span>WhatsApp</span>
@@ -752,29 +858,139 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
               ))}
             </div>
 
+            {/* Lampiran Gambar / PDF / Berkas */}
+            <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
+                    <Paperclip className="h-3.5 w-3.5 text-[#1E2D7D] dark:text-blue-400" />
+                    <span>Lampiran Gambar / PDF / Dokumen (Opsional)</span>
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Mendukung JPG, PNG, PDF, Word, Excel, PowerPoint, atau ZIP (maks. 4 MB). Teks pesan akan otomatis menjadi keterangan lampiran.
+                  </p>
+                </div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip"
+                  onChange={handlePickAttachment}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-50 dark:hover:bg-slate-700 shrink-0 cursor-pointer"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>{attachment ? 'Ganti File' : 'Pilih File'}</span>
+                </button>
+              </div>
+
+              {attachment && (
+                <div className="flex items-center justify-between gap-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/35 px-3 py-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {attachment.isImage ? (
+                      <img
+                        src={attachment.base64}
+                        alt={attachment.filename}
+                        className="h-11 w-11 rounded-lg object-cover border border-emerald-200 shrink-0"
+                      />
+                    ) : (
+                      <div className="h-11 w-11 rounded-lg bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center shrink-0">
+                        <FileText className="h-5 w-5 text-[#D91B24]" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{attachment.filename}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {formatFileSize(attachment.size)} · Siap dikirim bersama pesan massal
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAttachment(null)}
+                    title="Hapus lampiran"
+                    className="p-1.5 rounded-lg text-slate-400 hover:bg-white dark:hover:bg-slate-800 hover:text-rose-600 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+
             <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-1.5">
               <p className="text-[11px] font-bold text-[#1E2D7D] dark:text-blue-300">
                 Pratinjau Pesan ({previewTarget.name})
               </p>
+              {attachment && (
+                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  Lampiran: {attachment.filename} ({formatFileSize(attachment.size)})
+                </p>
+              )}
               <p className="text-xs text-slate-700 dark:text-slate-200 whitespace-pre-line leading-relaxed">
-                {renderMessageFor(previewTarget, 0)}
+                {renderMessageFor(previewTarget, 0) || (attachment ? '(Lampiran tanpa teks tambahan)' : '')}
               </p>
             </div>
 
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <label className="text-xs font-semibold text-slate-600 dark:text-slate-400">
-                Jeda Aman Antar Pesan
-              </label>
-              <select
-                value={delaySeconds}
-                onChange={(e) => setDelaySeconds(Number(e.target.value))}
-                className="h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs font-bold tabular-nums"
-              >
-                <option value={2}>2 detik</option>
-                <option value={4}>4 detik (Disarankan)</option>
-                <option value={6}>6 detik (Lebih Aman)</option>
-                <option value={10}>10 detik</option>
-              </select>
+            {/* Pengaturan Jeda Antar Pesan Lengkap + Custom */}
+            <div className="space-y-2.5 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-400 inline-flex items-center gap-1.5">
+                  <Clock className="h-3.5 w-3.5 text-[#1E2D7D] dark:text-blue-400" />
+                  <span>Jeda Antar Pesan</span>
+                </label>
+                <select
+                  value={delayPreset}
+                  onChange={(e) => setDelayPreset(e.target.value)}
+                  className="h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs font-bold tabular-nums"
+                >
+                  {DELAY_PRESETS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  <option value="custom">Custom (Atur Sendiri)</option>
+                </select>
+              </div>
+
+              {delayPreset === 'custom' && (
+                <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 p-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">Angka Jeda</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={3600}
+                      value={customDelayValue}
+                      onChange={(e) => setCustomDelayValue(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">Satuan Waktu</label>
+                    <select
+                      value={customDelayUnit}
+                      onChange={(e) => setCustomDelayUnit(e.target.value as 'seconds' | 'minutes')}
+                      className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold"
+                    >
+                      <option value="seconds">Detik</option>
+                      <option value="minutes">Menit</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-400 tabular-nums">
+                Jeda aktif: <strong>{formatDurationLabel(effectiveDelaySeconds)}</strong> per penerima.
+                {selectedTargets.length > 1 && (
+                  <>
+                    {' '}
+                    Perkiraan total: <strong>± {formatDurationLabel((selectedTargets.length - 1) * effectiveDelaySeconds)}</strong>.
+                  </>
+                )}
+              </p>
             </div>
 
             {sending ? (
@@ -797,9 +1013,16 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                   </button>
                 </div>
                 <PercentBar percent={progressPercent} />
-                <p className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
-                  Berhasil: {progress.success} · Gagal: {progress.failed}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
+                  <span>
+                    Berhasil: {progress.success} · Gagal: {progress.failed}
+                  </span>
+                  {countdownSeconds > 0 && (
+                    <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300">
+                      Jeda berikutnya: {formatCountdownClock(countdownSeconds)}
+                    </span>
+                  )}
+                </div>
               </div>
             ) : (
               <button
@@ -824,7 +1047,7 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                     className="text-xs border-b last:border-b-0 border-slate-100 dark:border-slate-800 pb-2.5 last:pb-0"
                   >
                     <div className="flex justify-between font-semibold text-slate-800 dark:text-slate-200">
-                      <span>{log.audience === 'CUSTOMER' ? 'Siaran Pelanggan' : 'Siaran Calon Pelanggan'}</span>
+                      <span>{log.audience === 'CUSTOMER' ? 'Pesan Massal Pelanggan' : 'Pesan Massal Calon Pelanggan'}</span>
                       <span className="tabular-nums text-emerald-600">
                         {log.successCount}/{log.targetCount} terkirim
                       </span>
@@ -889,9 +1112,21 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                   </span>
                 </div>
                 <div className="flex justify-between">
+                  <span className="text-slate-500">Lampiran Berkas</span>
+                  <span className="font-bold text-slate-900 dark:text-white truncate max-w-[200px]">
+                    {attachment ? attachment.filename : 'Hanya teks'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Jeda Antar Pesan</span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {formatDurationLabel(effectiveDelaySeconds)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
                   <span className="text-slate-500">Perkiraan Waktu</span>
                   <span className="font-bold text-slate-900 dark:text-white">
-                    ± {Math.max(1, (selectedTargets.length - 1) * delaySeconds)} detik
+                    ± {formatDurationLabel(Math.max(1, (selectedTargets.length - 1) * effectiveDelaySeconds))}
                   </span>
                 </div>
               </div>
@@ -1063,10 +1298,10 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                       <button
                         type="button"
                         onClick={downloadLeadsExcelTemplate}
-                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#1E2D7D] dark:text-blue-300 hover:underline cursor-pointer"
+                        className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#1E2D7D] px-2.5 text-[11px] font-bold text-white hover:bg-[#15205B] cursor-pointer"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        <span>Unduh Contoh</span>
+                        <span>Unduh Format Excel (.xlsx)</span>
                       </button>
                     </div>
 

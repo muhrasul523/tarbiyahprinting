@@ -50,6 +50,7 @@ interface PercentBarProps {
   label?: string;
   showPercent?: boolean;
   compact?: boolean;
+  centered?: boolean;
   tone?: 'brand' | 'emerald' | 'red';
   className?: string;
 }
@@ -59,10 +60,12 @@ export const PercentBar: React.FC<PercentBarProps> = ({
   label,
   showPercent = true,
   compact = false,
+  centered = false,
   tone = 'brand',
   className = '',
 }) => {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  const useCentered = centered || !label;
   const fillClass =
     tone === 'emerald'
       ? 'bg-emerald-500'
@@ -72,34 +75,63 @@ export const PercentBar: React.FC<PercentBarProps> = ({
 
   return (
     <div className={`w-full ${className}`}>
-      {(label || showPercent) && (
-        <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
-          {label ? (
-            <TextShimmer className="truncate">{label}</TextShimmer>
-          ) : (
-            <span />
+      {useCentered ? (
+        <>
+          {label && (
+            <div className="mb-1.5 flex items-center justify-center text-center text-xs">
+              <TextShimmer className="truncate">{label}</TextShimmer>
+            </div>
           )}
+          <div
+            className={`w-full overflow-hidden rounded-full bg-slate-200/90 dark:bg-slate-800 ${
+              compact ? 'h-1.5' : 'h-2.5'
+            }`}
+            role="progressbar"
+            aria-valuenow={clamped}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className={`h-full rounded-full transition-[width] duration-300 ease-out ${fillClass}`}
+              style={{ width: `${clamped}%` }}
+            />
+          </div>
           {showPercent && (
-            <span className="font-mono font-bold text-[#1E2D7D] dark:text-slate-200 tabular-nums shrink-0">
-              {clamped}%
-            </span>
+            <div className="mt-2 flex items-center justify-center">
+              <span className="font-mono text-xs font-extrabold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                {clamped}%
+              </span>
+            </div>
           )}
-        </div>
+        </>
+      ) : (
+        <>
+          {(label || showPercent) && (
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+              <TextShimmer className="truncate">{label}</TextShimmer>
+              {showPercent && (
+                <span className="font-mono font-bold text-[#1E2D7D] dark:text-slate-200 tabular-nums shrink-0">
+                  {clamped}%
+                </span>
+              )}
+            </div>
+          )}
+          <div
+            className={`w-full overflow-hidden rounded-full bg-slate-200/90 dark:bg-slate-800 ${
+              compact ? 'h-1.5' : 'h-2.5'
+            }`}
+            role="progressbar"
+            aria-valuenow={clamped}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <div
+              className={`h-full rounded-full transition-[width] duration-300 ease-out ${fillClass}`}
+              style={{ width: `${clamped}%` }}
+            />
+          </div>
+        </>
       )}
-      <div
-        className={`w-full overflow-hidden rounded-full bg-slate-200/90 dark:bg-slate-800 ${
-          compact ? 'h-1.5' : 'h-2.5'
-        }`}
-        role="progressbar"
-        aria-valuenow={clamped}
-        aria-valuemin={0}
-        aria-valuemax={100}
-      >
-        <div
-          className={`h-full rounded-full transition-[width] duration-300 ease-out ${fillClass}`}
-          style={{ width: `${clamped}%` }}
-        />
-      </div>
     </div>
   );
 };

@@ -5,6 +5,7 @@ export interface BrandSnapshot {
   logoDataUrl: string;
   previewTitle?: string;
   previewDescription?: string;
+  ogPreviewUrl?: string;
   updatedAt?: string;
 }
 
@@ -32,6 +33,7 @@ export function getCachedBrand(): BrandSnapshot {
       logoDataUrl: String(parsed.logoDataUrl || ''),
       previewTitle: String(parsed.previewTitle || ''),
       previewDescription: String(parsed.previewDescription || ''),
+      ogPreviewUrl: String(parsed.ogPreviewUrl || ''),
       updatedAt: parsed.updatedAt,
     };
   } catch {
@@ -85,6 +87,8 @@ export function applyBrandToDocument(partial: Partial<BrandSnapshot>): BrandSnap
       partial.previewDescription !== undefined
         ? String(partial.previewDescription || '').trim()
         : prev.previewDescription,
+    ogPreviewUrl:
+      partial.ogPreviewUrl !== undefined ? String(partial.ogPreviewUrl || '').trim() : prev.ogPreviewUrl || '',
     updatedAt: new Date().toISOString(),
   };
 
@@ -107,6 +111,10 @@ export function applyBrandToDocument(partial: Partial<BrandSnapshot>): BrandSnap
     setMetaContent('meta[name="twitter:title"]', fullTitle);
     setMetaContent('meta[name="twitter:description"]', fullDesc);
     setMetaContent('meta[name="apple-mobile-web-app-title"]', next.businessName);
+    if (next.ogPreviewUrl && /^https?:\/\//i.test(next.ogPreviewUrl)) {
+      setMetaContent('meta[property="og:image"]', next.ogPreviewUrl);
+      setMetaContent('meta[name="twitter:image"]', next.ogPreviewUrl);
+    }
 
     const iconLinks = document.querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="shortcut icon"]');
     if (next.logoDataUrl) {

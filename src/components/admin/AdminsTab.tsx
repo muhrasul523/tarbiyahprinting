@@ -290,7 +290,7 @@ export const AdminsTab: React.FC<AdminsTabProps> = ({
                       onChange={(e) => setEditing({ ...editing, role: e.target.value as Role })}
                       className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm font-semibold"
                     >
-                      <option value="ADMIN">Admin (Pesanan, Pelanggan, Barang Jualan, Nota, Siaran, Riwayat)</option>
+                      <option value="ADMIN">Admin (Pesanan, Pelanggan, Barang Jualan, Nota, Live Chat, Pesan Massal)</option>
                       <option value="OWNER">Pemilik / Owner (Semua Akses Admin + Kelola Tim Admin)</option>
                       <option value="SUPER_ADMIN">Super Admin (Akses Penuh + Pengaturan + Code.gs)</option>
                     </select>

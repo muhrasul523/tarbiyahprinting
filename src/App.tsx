@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { BrandLogo } from './components/common/BrandLogo';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { OfflineIndicator } from './components/common/PWAInstallButton';
 import { PercentBar, TextShimmer, TypingDots } from './components/common/LoadingEffects';
@@ -52,6 +53,9 @@ export default function App() {
           tagline: res.profile.tagline,
           city: res.profile.city,
           logoDataUrl: res.profile.logoDataUrl,
+          previewTitle: res.profile.previewTitle,
+          previewDescription: res.profile.previewDescription,
+          ogPreviewUrl: res.profile.ogPreviewUrl,
         });
         setBrand(updated);
       })
@@ -149,12 +153,16 @@ export default function App() {
                 transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
                 className="min-h-screen flex flex-col items-center justify-center px-4 bg-slate-50 dark:bg-[#0B1120]"
               >
-                <div className="w-full max-w-xs rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center space-y-4 shadow-sm">
-                  <div className="flex items-center justify-center gap-2 text-sm">
-                    <TypingDots size="md" className="text-[#1E2D7D] dark:text-blue-400" />
-                    <TextShimmer>Memeriksa sesi masuk...</TextShimmer>
+                <div className="w-full max-w-xs rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-7 text-center flex flex-col items-center space-y-4 shadow-sm">
+                  <BrandLogo logoDataUrl={brand.logoDataUrl} businessName={brand.businessName} size="md" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-extrabold text-slate-900 dark:text-white">{brand.businessName}</p>
+                    <div className="flex items-center justify-center gap-2 text-xs">
+                      <TypingDots size="sm" className="text-[#1E2D7D] dark:text-blue-400" />
+                      <TextShimmer>Memeriksa sesi masuk...</TextShimmer>
+                    </div>
                   </div>
-                  <PercentBar percent={verifyPercent} compact />
+                  <PercentBar percent={verifyPercent} centered compact />
                 </div>
               </motion.div>
             )}

@@ -402,6 +402,14 @@ export const CustomersLeadsTab: React.FC<CustomersLeadsTabProps> = ({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={downloadLeadsExcelTemplate}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 px-3.5 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer whitespace-nowrap"
+          >
+            <Download className="h-4 w-4" />
+            <span>Unduh Format Excel</span>
+          </button>
+          <button
+            type="button"
             onClick={() => openAddLeadModal('EXCEL')}
             className="inline-flex min-h-[42px] items-center gap-1.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
           >
@@ -444,7 +452,7 @@ export const CustomersLeadsTab: React.FC<CustomersLeadsTabProps> = ({
             tone: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400',
           },
           {
-            label: 'Total Siaran Terkirim',
+            label: 'Total Pesan Massal Terkirim',
             value: `${formatNumber(totalBroadcastsSent)}×`,
             sub: 'Pelanggan + Calon Pelanggan',
             icon: Megaphone,
@@ -588,9 +596,9 @@ export const CustomersLeadsTab: React.FC<CustomersLeadsTabProps> = ({
 
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
                       <span className="font-semibold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
-                        Siaran Diterima: {c.broadcastCount}×
+                        Pesan Massal Diterima: {c.broadcastCount}×
                       </span>
-                      {c.lastBroadcastAt && <span>· Terakhir disiar {formatDateTimeId(c.lastBroadcastAt)}</span>}
+                      {c.lastBroadcastAt && <span>· Terakhir dikirim {formatDateTimeId(c.lastBroadcastAt)}</span>}
                       {c.address && <span>· {c.address}</span>}
                     </div>
                   </div>
@@ -662,7 +670,7 @@ export const CustomersLeadsTab: React.FC<CustomersLeadsTabProps> = ({
                     <span>Sumber: {l.source || 'Input Manual'}</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-semibold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
-                      Siaran Diterima: {l.broadcastCount}×
+                      Pesan Massal Diterima: {l.broadcastCount}×
                     </span>
                     {l.lastBroadcastAt && <span>· Terakhir {formatDateTimeId(l.lastBroadcastAt)}</span>}
                   </div>
@@ -1015,7 +1023,7 @@ export const CustomersLeadsTab: React.FC<CustomersLeadsTabProps> = ({
                         className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer shrink-0"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        <span>Unduh Contoh Excel</span>
+                        <span>Unduh Format Excel (.xlsx)</span>
                       </button>
                     </div>
 

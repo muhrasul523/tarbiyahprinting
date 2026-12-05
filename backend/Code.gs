@@ -34,6 +34,7 @@ var TP_CONFIG = {
     BROADCAST_LOGS: 'BroadcastLogs',
     ACTIVITY_HISTORY: 'ActivityHistory',
     WA_INBOX: 'WaInbox',
+    WA_CHAT_META: 'WaChatMeta',
     SETTINGS: 'Settings',
     NOTIFICATIONS: 'Notifications'
   }
@@ -87,8 +88,13 @@ var TP_HEADERS = {
     'summary', 'changes_detail', 'before_snapshot', 'after_snapshot'
   ],
   WaInbox: [
-    'id', 'received_at', 'direction', 'event_id', 'device_id', 'phone',
-    'push_name', 'message', 'mimetype', 'sent_by', 'message_id', 'auto_replied', 'reply_summary'
+    'id', 'received_at', 'direction', 'event_type', 'event_id', 'device_id', 'phone',
+    'push_name', 'message', 'mimetype', 'media_url', 'media_name', 'sent_by', 'message_id',
+    'auto_replied', 'reply_summary'
+  ],
+  WaChatMeta: [
+    'phone', 'contact_name', 'status', 'assigned_to', 'labels_json',
+    'internal_notes', 'assignment_history_json', 'unread_count', 'updated_at'
   ],
   Settings: [
     'key', 'value', 'updated_at'
@@ -514,6 +520,8 @@ function doPost(e) {
         return jsonResponse_(handleGetLiveChats_(data));
       case 'sendLiveChatReply':
         return jsonResponse_(handleSendLiveChatReply_(data, session));
+      case 'updateLiveChatMeta':
+        return jsonResponse_(handleUpdateLiveChatMeta_(data, session));
       case 'saveSettings':
         return jsonResponse_(handleSaveSettings_(data, session));
       case 'markNotificationsRead':
@@ -552,6 +560,9 @@ function doPost(e) {
       case 'runSetupDatabase':
         requireAuth_(token, 'SUPER_ADMIN');
         return jsonResponse_(setupDatabase());
+      case 'seedDummyData':
+        requireAuth_(token, 'SUPER_ADMIN');
+        return jsonResponse_(handleSeedDummyData_(session));
       default:
         return jsonResponse_({ ok: false, error: 'Aksi POST tidak dikenal: ' + action });
     }
@@ -1010,7 +1021,8 @@ function handleGetAdminBootstrap_(session) {
     bankAccounts: safeJsonParse_(settingsMap.bank_accounts_json, []),
     invoiceFooterNote: settingsMap.invoice_footer_note || '',
     previewTitle: settingsMap.preview_title || '',
-    previewDescription: settingsMap.preview_description || ''
+    previewDescription: settingsMap.preview_description || '',
+    ogPreviewUrl: settingsMap.og_preview_url || ''
   };
 
   var isSuper = session.role === 'SUPER_ADMIN';
@@ -1023,11 +1035,31 @@ function handleGetAdminBootstrap_(session) {
     settingsOut.waGatewayToken = settingsMap.wa_gateway_token || '';
     settingsOut.waDeviceKey = settingsMap.wa_device_key || '';
     settingsOut.waWebhookAutoReply = isTruthy_(settingsMap.wa_webhook_auto_reply);
+    settingsOut.githubRepo = settingsMap.github_repo || '';
+    settingsOut.githubBranch = settingsMap.github_branch || 'main';
+    settingsOut.githubToken = settingsMap.github_token || '';
     admins = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS)).map(formatAdminOut_);
   } else if (isOwner) {
     admins = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS))
       .map(formatAdminOut_)
       .filter(function (a) { return a.role !== 'SUPER_ADMIN'; });
+  } else {
+    // Admin biasa tetap memerlukan daftar nama CS/Admin aktif untuk fitur penugasan Live Chat (tanpa data sensitif)
+    admins = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS))
+      .map(formatAdminOut_)
+      .filter(function (a) { return a.isActive; })
+      .map(function (a) {
+        return {
+          id: a.id,
+          name: a.name,
+          waNumber: '',
+          role: a.role,
+          isActive: a.isActive,
+          hasPassword: false,
+          createdAt: '',
+          lastLogin: ''
+        };
+      });
   }
 
   return {
@@ -1841,7 +1873,7 @@ function upsertCustomerFromOrder_(ss, orderRow, actor) {
       wa,
       String(orderRow.customer_name || promotedLead.name),
       'Nomor ' + wa + ' otomatis naik status dari Calon Pelanggan menjadi Pelanggan karena membuat pesanan ' + orderRow.order_code + '.',
-      'Status Kontak: Calon Pelanggan → Pelanggan (riwayat siaran ' + Number(promotedLead.broadcast_count || 0) + 'x dipertahankan)',
+      'Status Kontak: Calon Pelanggan → Pelanggan (riwayat pesan massal ' + Number(promotedLead.broadcast_count || 0) + 'x dipertahankan)',
       formatLeadOut_(promotedLead),
       { waNumber: wa, name: orderRow.customer_name, status: 'PELANGGAN' }
     );
@@ -2259,8 +2291,8 @@ function handleRecordManualBroadcast_(data, session) {
       'BROADCAST',
       waCheck.normalized,
       String(data.name || waCheck.normalized),
-      'Siaran manual via WhatsApp ke ' + String(data.name || waCheck.normalized) + ' (' + waCheck.normalized + ').',
-      'Hitungan siaran kontak +1',
+      'Pengiriman pesan manual via WhatsApp ke ' + String(data.name || waCheck.normalized) + ' (' + waCheck.normalized + ').',
+      'Hitungan kirim pesan kontak +1',
       null,
       { waNumber: waCheck.normalized, audience: data.audience || '' }
     );
@@ -2279,8 +2311,11 @@ function handleSendWhatsApp_(data, session) {
   var mediaMimetype = String(data.mediaMimetype || '').trim();
   var emailTo = String(data.emailTo || '').trim();
 
-  if (!waCheck.valid || !message) {
-    throw new Error(!waCheck.valid ? waCheck.error : 'Isi pesan wajib diisi.');
+  if (!waCheck.valid) {
+    throw new Error(waCheck.error);
+  }
+  if (!message && !mediaBase64 && !mediaUrl) {
+    throw new Error('Isi pesan atau lampiran file wajib diisi.');
   }
   var target = waCheck.normalized;
   var sendResult = dispatchWhatsAppViaGateway_(settingsMap, target, message, mediaUrl, {
@@ -2323,7 +2358,7 @@ function handleSendBroadcastBatch_(data, session) {
   var audience = String(data.audience || 'CUSTOMER');
   var delayMs = Math.min(10000, Math.max(500, Number(data.delayMs || 1500)));
 
-  if (recipients.length === 0) throw new Error('Daftar penerima siaran kosong.');
+  if (recipients.length === 0) throw new Error('Daftar penerima pesan massal kosong.');
 
   var successCount = 0;
   var failedCount = 0;
@@ -2368,7 +2403,7 @@ function handleSendBroadcastBatch_(data, session) {
     addNotification_(
       ss,
       'BROADCAST',
-      'Siaran ' + (audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan') + ' Selesai',
+      'Kirim Pesan Massal ' + (audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan') + ' Selesai',
       'Berhasil: ' + successCount + ', Gagal: ' + failedCount + ' dari ' + recipients.length + ' kontak.',
       ''
     );
@@ -2379,9 +2414,9 @@ function handleSendBroadcastBatch_(data, session) {
       'BROADCAST',
       'BROADCAST',
       'BC-' + now,
-      audience === 'CUSTOMER' ? 'Siaran Pelanggan' : 'Siaran Calon Pelanggan',
-      'Mengirim siaran pesan ke ' + recipients.length + ' kontak (' + successCount + ' berhasil, ' + failedCount + ' gagal).',
-      'Hitungan siaran diperbarui untuk ' + succeededWas.length + ' nomor WA.',
+      audience === 'CUSTOMER' ? 'Pesan Massal Pelanggan' : 'Pesan Massal Calon Pelanggan',
+      'Mengirim pesan massal ke ' + recipients.length + ' kontak (' + successCount + ' berhasil, ' + failedCount + ' gagal).',
+      'Hitungan terkirim diperbarui untuk ' + succeededWas.length + ' nomor WA.',
       null,
       { audience: audience, targetCount: recipients.length, successCount: successCount, failedCount: failedCount }
     );
@@ -2809,30 +2844,90 @@ function handleWapiSendTest_(data, session) {
   return res;
 }
 
+function saveBase64MediaToDrive_(settingsMap, base64Input, mimeType, fileName) {
+  try {
+    if (!base64Input) return '';
+    var rawB64 = String(base64Input).trim();
+    var cleanB64 = rawB64.indexOf(',') !== -1 ? rawB64.split(',')[1] : rawB64;
+    if (!cleanB64) return '';
+    var safeMime = String(mimeType || 'application/octet-stream');
+    var ext = 'bin';
+    if (safeMime.indexOf('jpeg') !== -1 || safeMime.indexOf('jpg') !== -1) ext = 'jpg';
+    else if (safeMime.indexOf('png') !== -1) ext = 'png';
+    else if (safeMime.indexOf('webp') !== -1) ext = 'webp';
+    else if (safeMime.indexOf('pdf') !== -1) ext = 'pdf';
+    else if (safeMime.indexOf('mp4') !== -1) ext = 'mp4';
+    else if (safeMime.indexOf('ogg') !== -1 || safeMime.indexOf('audio') !== -1) ext = 'ogg';
+    var safeName = String(fileName || ('wa_media_' + new Date().getTime() + '.' + ext)).replace(/[\\/:*?"<>|]/g, '_');
+
+    var folderId = extractDriveFolderId_(
+      settingsMap.drive_folder_id || PropertiesService.getScriptProperties().getProperty('DRIVE_FOLDER_ID') || ''
+    );
+    var rootFolder = folderId ? DriveApp.getFolderById(folderId) : DriveApp.getRootFolder();
+    var blob = Utilities.newBlob(Utilities.base64Decode(cleanB64), safeMime, safeName);
+    var saved = rootFolder.createFile(blob);
+    try {
+      saved.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (e) {}
+    if (safeMime.indexOf('image/') === 0) {
+      return 'https://lh3.googleusercontent.com/d/' + saved.getId() + '=s1024';
+    }
+    return 'https://drive.google.com/file/d/' + saved.getId() + '/view';
+  } catch (err) {
+    return '';
+  }
+}
+
 function handleWapiSenderWebhook_(payload) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
   var configuredDevice = String(settingsMap.wa_device_key || '').trim();
   var incomingDevice = String(payload.device_id || payload.device_key || '').trim();
 
-  // Tolak webhook jika device_key belum dikonfigurasi atau tidak cocok dengan perangkat terdaftar
-  if (!configuredDevice || !incomingDevice || configuredDevice !== incomingDevice) {
+  // Tolak webhook jika device_key belum dikonfigurasi atau tidak cocok dengan perangkat terdaftar (case-insensitive)
+  if (!configuredDevice || !incomingDevice || configuredDevice.toUpperCase() !== incomingDevice.toUpperCase()) {
     return { ok: false, error: 'Device ID webhook tidak cocok atau belum dikonfigurasi.' };
   }
 
-  // Abaikan pesan grup untuk mencegah balasan berulang di grup
-  if (payload.is_group === true || String(payload.chat_jid || '').indexOf('@g.us') !== -1) {
+  // Abaikan pesan grup & event keanggotaan grup
+  var evType = String(payload.event || 'message').trim().toLowerCase();
+  if (
+    payload.is_group === true ||
+    String(payload.chat_jid || '').indexOf('@g.us') !== -1 ||
+    evType === 'group_participant_join' ||
+    evType === 'group_participant_leave'
+  ) {
     return { ok: true, ignored: true };
   }
 
-  var phone = normalizeWa_(payload.phone || '');
-  var text = String(payload.message || '').trim();
+  var rawPhone = payload.phone || String(payload.sender_jid || payload.chat_jid || '').split('@')[0];
+  var phone = normalizeWa_(rawPhone || '');
+  var text = String(payload.message || payload.caption || '').trim();
   var pushName = String(payload.push_name || '').trim();
   var eventId = String(payload.event_id || '').trim();
   var mimetype = String(payload.mimetype || '').trim();
+  var mediaName = String(payload.filename || '').trim();
+  var mediaUrl = '';
+
+  if (evType === 'location' || evType === 'live_location') {
+    var loc = payload.location || {};
+    var locLabel = [loc.name || 'Lokasi', loc.address || '', (loc.latitude && loc.longitude) ? ('(' + loc.latitude + ', ' + loc.longitude + ')') : '']
+      .filter(Boolean)
+      .join(' — ');
+    text = text || ('📍 ' + locLabel);
+  } else if (evType === 'reaction') {
+    text = text || ('Reaksi: ' + String(payload.reaction || payload.emoji || '👍'));
+  }
+
+  if (payload.media_data && String(payload.media_data).length > 10) {
+    mediaUrl = saveBase64MediaToDrive_(settingsMap, payload.media_data, mimetype, mediaName || (evType + '_' + new Date().getTime()));
+    if (!text) {
+      text = evType === 'image' ? '[Gambar]' : evType === 'document' ? ('[Dokumen' + (mediaName ? ': ' + mediaName : '') + ']') : ('[' + evType.toUpperCase() + ']');
+    }
+  }
+
   var autoReplied = false;
   var replySummary = '';
-
   var autoReplyText = '';
 
   // Auto-reply opsional jika pelanggan mengetik "CEK <kode/wa>"
@@ -2870,17 +2965,21 @@ function handleWapiSenderWebhook_(payload) {
   }
 
   withLock_(function () {
-    var inboxSheet = ensureWaInboxSheet_(ss);
+    var inboxSheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.WA_INBOX, TP_HEADERS.WaInbox);
+    var now = nowIso_();
     appendRowByHeaderMap_(inboxSheet, {
       id: 'WIN-' + Utilities.getUuid().slice(0, 8).toUpperCase(),
-      received_at: nowIso_(),
+      received_at: now,
       direction: 'IN',
+      event_type: evType,
       event_id: eventId,
       device_id: incomingDevice,
       phone: phone,
       push_name: pushName,
       message: text.slice(0, 2000),
       mimetype: mimetype,
+      media_url: mediaUrl,
+      media_name: mediaName,
       sent_by: '',
       message_id: String(payload.message_id || ''),
       auto_replied: autoReplied ? 'true' : 'false',
@@ -2892,16 +2991,27 @@ function handleWapiSenderWebhook_(payload) {
         id: 'WOUT-' + Utilities.getUuid().slice(0, 8).toUpperCase(),
         received_at: nowIso_(),
         direction: 'OUT',
+        event_type: 'message',
         event_id: '',
         device_id: incomingDevice,
         phone: phone,
         push_name: pushName,
         message: autoReplyText.slice(0, 2000),
         mimetype: '',
+        media_url: '',
+        media_name: '',
         sent_by: 'Auto-Balas',
         message_id: '',
         auto_replied: 'false',
         reply_summary: replySummary
+      });
+    }
+
+    if (phone) {
+      upsertWaChatMeta_(ss, phone, {
+        contactNameIfEmpty: pushName,
+        reopenIfResolved: true,
+        incrementUnread: 1
       });
     }
   });
@@ -2909,24 +3019,24 @@ function handleWapiSenderWebhook_(payload) {
   return { ok: true, autoReplied: autoReplied };
 }
 
-function ensureWaInboxSheet_(ss) {
-  var inboxSheet = ss.getSheetByName(TP_CONFIG.SHEETS.WA_INBOX);
-  if (!inboxSheet) {
-    inboxSheet = ss.insertSheet(TP_CONFIG.SHEETS.WA_INBOX);
-    inboxSheet.getRange(1, 1, 1, TP_HEADERS.WaInbox.length).setValues([TP_HEADERS.WaInbox]);
+function ensureSheetWithHeaders_(ss, sheetName, expectedHeaders) {
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    sheet = ss.insertSheet(sheetName);
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
   } else {
-    var lastCol = inboxSheet.getLastColumn();
+    var lastCol = sheet.getLastColumn();
     var headers = lastCol > 0
-      ? inboxSheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h).trim(); })
+      ? sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h).trim(); })
       : [];
-    for (var i = 0; i < TP_HEADERS.WaInbox.length; i++) {
-      if (headers.indexOf(TP_HEADERS.WaInbox[i]) === -1) {
-        headers.push(TP_HEADERS.WaInbox[i]);
-        inboxSheet.getRange(1, headers.length).setValue(TP_HEADERS.WaInbox[i]);
+    for (var i = 0; i < expectedHeaders.length; i++) {
+      if (headers.indexOf(expectedHeaders[i]) === -1) {
+        headers.push(expectedHeaders[i]);
+        sheet.getRange(1, headers.length).setValue(expectedHeaders[i]);
       }
     }
   }
-  return inboxSheet;
+  return sheet;
 }
 
 function formatLiveChatRow_(r) {
@@ -2935,15 +3045,99 @@ function formatLiveChatRow_(r) {
     id: String(r.id || ''),
     receivedAt: String(r.received_at || ''),
     direction: dir === 'OUT' ? 'OUT' : 'IN',
+    eventType: String(r.event_type || 'message'),
     phone: normalizeWa_(r.phone || ''),
     pushName: String(r.push_name || ''),
     message: String(r.message || ''),
     mimetype: String(r.mimetype || ''),
+    mediaUrl: String(r.media_url || ''),
+    mediaName: String(r.media_name || ''),
     sentBy: String(r.sent_by || ''),
     messageId: String(r.message_id || ''),
     autoReplied: isTruthy_(r.auto_replied),
     replySummary: String(r.reply_summary || '')
   };
+}
+
+function formatChatMetaRow_(r) {
+  var st = String(r.status || 'OPEN').toUpperCase();
+  if (st !== 'PENDING' && st !== 'RESOLVED') st = 'OPEN';
+  return {
+    phone: normalizeWa_(r.phone || ''),
+    contactName: String(r.contact_name || ''),
+    status: st,
+    assignedTo: String(r.assigned_to || ''),
+    labels: safeJsonParse_(r.labels_json, []),
+    internalNotes: String(r.internal_notes || ''),
+    assignmentHistory: safeJsonParse_(r.assignment_history_json, []),
+    unreadCount: Math.max(0, Number(r.unread_count || 0)),
+    updatedAt: String(r.updated_at || '')
+  };
+}
+
+function upsertWaChatMeta_(ss, phone, opts) {
+  var metaSheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.WA_CHAT_META, TP_HEADERS.WaChatMeta);
+  var rows = readSheetAsObjects_(metaSheet);
+  var existing = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (normalizeWa_(rows[i].phone) === phone) {
+      existing = formatChatMetaRow_(rows[i]);
+      break;
+    }
+  }
+  var now = nowIso_();
+  var o = opts || {};
+
+  if (!existing) {
+    var fresh = {
+      phone: phone,
+      contact_name: String(o.contactName !== undefined ? o.contactName : (o.contactNameIfEmpty || '')),
+      status: String(o.status || 'OPEN').toUpperCase(),
+      assigned_to: String(o.assignedTo !== undefined ? o.assignedTo : (o.assignIfEmpty || '')),
+      labels_json: JSON.stringify(Array.isArray(o.labels) ? o.labels : []),
+      internal_notes: String(o.internalNotes || ''),
+      assignment_history_json: JSON.stringify(Array.isArray(o.assignmentHistory) ? o.assignmentHistory : []),
+      unread_count: o.clearUnread ? 0 : Math.max(0, Number(o.incrementUnread || 0)),
+      updated_at: now
+    };
+    appendRowByHeaderMap_(metaSheet, fresh);
+    return formatChatMetaRow_(fresh);
+  }
+
+  var nextStatus = o.status ? String(o.status).toUpperCase() : existing.status;
+  if (o.reopenIfResolved && existing.status === 'RESOLVED') {
+    nextStatus = 'OPEN';
+  }
+  var nextAssigned = o.assignedTo !== undefined
+    ? String(o.assignedTo)
+    : (o.assignIfEmpty && !existing.assignedTo ? String(o.assignIfEmpty) : existing.assignedTo);
+  var nextHistory = existing.assignmentHistory.slice();
+  if (o.assignedTo !== undefined && nextAssigned !== existing.assignedTo) {
+    nextHistory.push({
+      from: existing.assignedTo || 'Belum Di-assign',
+      to: nextAssigned || 'Belum Di-assign',
+      by: String(o.actorName || 'Admin'),
+      at: now
+    });
+    if (nextHistory.length > 30) nextHistory = nextHistory.slice(nextHistory.length - 30);
+  }
+  var nextUnread = o.clearUnread
+    ? 0
+    : existing.unreadCount + Math.max(0, Number(o.incrementUnread || 0));
+
+  var updateObj = {
+    contact_name: o.contactName !== undefined ? String(o.contactName) : (existing.contactName || String(o.contactNameIfEmpty || '')),
+    status: nextStatus,
+    assigned_to: nextAssigned,
+    labels_json: JSON.stringify(Array.isArray(o.labels) ? o.labels : existing.labels),
+    internal_notes: o.internalNotes !== undefined ? String(o.internalNotes) : existing.internalNotes,
+    assignment_history_json: JSON.stringify(nextHistory),
+    unread_count: nextUnread,
+    updated_at: now
+  };
+  updateRowByHeaderMap_(metaSheet, 'phone', phone, updateObj);
+  updateObj.phone = phone;
+  return formatChatMetaRow_(updateObj);
 }
 
 function handleGetLiveChats_(data) {
@@ -2956,26 +3150,29 @@ function handleGetLiveChats_(data) {
     (provider !== 'none' && provider !== 'wapisender' && Boolean(settingsMap.wa_gateway_url && token));
 
   var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.WA_INBOX);
-  if (!sheet) {
-    return { ok: true, messages: [], waReady: waReady, fetchedAt: nowIso_() };
+  var rows = [];
+  if (sheet) {
+    var limit = Math.min(800, Math.max(50, Number((data && data.limit) || 500)));
+    rows = readSheetAsObjects_(sheet).map(formatLiveChatRow_).filter(function (m) {
+      return Boolean(m.phone);
+    });
+    rows.sort(function (a, b) {
+      return String(a.receivedAt).localeCompare(String(b.receivedAt));
+    });
+    if (rows.length > limit) {
+      rows = rows.slice(rows.length - limit);
+    }
   }
 
-  var limit = Math.min(800, Math.max(50, Number((data && data.limit) || 500)));
-  var rows = readSheetAsObjects_(sheet).map(formatLiveChatRow_).filter(function (m) {
-    return Boolean(m.phone);
-  });
-
-  rows.sort(function (a, b) {
-    return String(a.receivedAt).localeCompare(String(b.receivedAt));
-  });
-
-  if (rows.length > limit) {
-    rows = rows.slice(rows.length - limit);
-  }
+  var metaSheet = ss.getSheetByName(TP_CONFIG.SHEETS.WA_CHAT_META);
+  var chatMeta = metaSheet
+    ? readSheetAsObjects_(metaSheet).map(formatChatMetaRow_).filter(function (m) { return Boolean(m.phone); })
+    : [];
 
   return {
     ok: true,
     messages: rows,
+    chatMeta: chatMeta,
     waReady: waReady,
     fetchedAt: nowIso_()
   };
@@ -2985,47 +3182,205 @@ function handleSendLiveChatReply_(data, session) {
   var phoneCheck = validateIndonesianMobile_(data.phone || data.targetWa || '');
   if (!phoneCheck.valid) throw new Error(phoneCheck.error);
   var message = String(data.message || '').trim();
-  if (!message) throw new Error('Isi pesan balasan tidak boleh kosong.');
+  var mediaBase64 = String(data.mediaBase64 || '').trim();
+  var mediaFilename = String(data.mediaFilename || '').trim();
+  var mediaMimetype = String(data.mediaMimetype || '').trim();
+  if (!message && !mediaBase64) throw new Error('Isi pesan balasan atau lampiran tidak boleh kosong.');
   var pushName = String(data.pushName || '').trim();
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
-  var sendRes = dispatchWhatsAppViaGateway_(settingsMap, phoneCheck.normalized, message, '');
+  var sendRes = dispatchWhatsAppViaGateway_(settingsMap, phoneCheck.normalized, message, '', {
+    base64: mediaBase64,
+    filename: mediaFilename,
+    mimetype: mediaMimetype
+  });
   if (!sendRes.ok) {
     throw new Error(sendRes.error || 'Gagal mengirim balasan WhatsApp.');
   }
+
+  var archivedMediaUrl = mediaBase64
+    ? saveBase64MediaToDrive_(settingsMap, mediaBase64, mediaMimetype, mediaFilename)
+    : '';
+  var evType = mediaBase64
+    ? (mediaMimetype.indexOf('image/') === 0 ? 'image' : 'document')
+    : 'message';
 
   var rowObj = {
     id: 'WOUT-' + Utilities.getUuid().slice(0, 8).toUpperCase(),
     received_at: nowIso_(),
     direction: 'OUT',
+    event_type: evType,
     event_id: '',
     device_id: String(settingsMap.wa_device_key || ''),
     phone: phoneCheck.normalized,
     push_name: pushName,
-    message: message.slice(0, 2000),
-    mimetype: '',
+    message: (message || ('[Lampiran: ' + (mediaFilename || 'file') + ']')).slice(0, 2000),
+    mimetype: mediaMimetype,
+    media_url: archivedMediaUrl,
+    media_name: mediaFilename,
     sent_by: session.name || 'Admin',
     message_id: String(sendRes.messageId || ''),
     auto_replied: 'false',
     reply_summary: ''
   };
 
+  var updatedMeta = null;
   withLock_(function () {
-    var inboxSheet = ensureWaInboxSheet_(ss);
+    var inboxSheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.WA_INBOX, TP_HEADERS.WaInbox);
     appendRowByHeaderMap_(inboxSheet, rowObj);
+    updatedMeta = upsertWaChatMeta_(ss, phoneCheck.normalized, {
+      contactNameIfEmpty: pushName,
+      assignIfEmpty: session.name || 'Admin',
+      clearUnread: true,
+      actorName: session.name || 'Admin'
+    });
   });
 
   return {
     ok: true,
     chatMessage: formatLiveChatRow_(rowObj),
+    chatMeta: updatedMeta,
     messageId: sendRes.messageId || ''
   };
+}
+
+function handleUpdateLiveChatMeta_(data, session) {
+  var phoneCheck = validateIndonesianMobile_(data.phone || '');
+  if (!phoneCheck.valid) throw new Error(phoneCheck.error);
+  var phone = phoneCheck.normalized;
+
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var opts = {
+      actorName: session.name || 'Admin',
+      clearUnread: Boolean(data.markRead)
+    };
+    if (data.status !== undefined) opts.status = String(data.status).toUpperCase();
+    if (data.assignedTo !== undefined) opts.assignedTo = String(data.assignedTo).trim();
+    if (Array.isArray(data.labels)) opts.labels = data.labels.map(function (x) { return String(x).trim(); }).filter(Boolean).slice(0, 12);
+    if (data.internalNotes !== undefined) opts.internalNotes = String(data.internalNotes).slice(0, 2000);
+    if (data.contactName !== undefined) {
+      opts.contactName = String(data.contactName).trim();
+      // Sinkronkan perubahan nama kontak ke Customer/Lead bila ada
+      if (opts.contactName) {
+        var custSheet = ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS);
+        var custRows = readSheetAsObjects_(custSheet);
+        var updatedCustomer = false;
+        for (var ci = 0; ci < custRows.length; ci++) {
+          if (normalizeWa_(custRows[ci].wa_number) === phone) {
+            updateRowByHeaderMap_(custSheet, 'id', custRows[ci].id, { name: opts.contactName, updated_at: nowIso_() });
+            updatedCustomer = true;
+            break;
+          }
+        }
+        if (!updatedCustomer) {
+          var leadSheet = ss.getSheetByName(TP_CONFIG.SHEETS.LEADS);
+          var leadRows = readSheetAsObjects_(leadSheet);
+          for (var li = 0; li < leadRows.length; li++) {
+            if (normalizeWa_(leadRows[li].wa_number) === phone) {
+              updateRowByHeaderMap_(leadSheet, 'id', leadRows[li].id, { name: opts.contactName, updated_at: nowIso_() });
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    var saved = upsertWaChatMeta_(ss, phone, opts);
+    return { ok: true, chatMeta: saved };
+  });
 }
 
 /* ========================================================================== *
  * 8. PENGATURAN BISNIS (ADMIN+) & BACKEND (SUPER ADMIN), GOOGLE DRIVE & TIM ADMIN
  * ========================================================================== */
+
+function syncBrandingToGitHub_(repo, branch, token, payload) {
+  var results = [];
+  if (!repo || !token || repo.indexOf('/') === -1) return { synced: false, detail: '' };
+  var cleanRepo = String(repo).trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+  var cleanBranch = String(branch || 'main').trim() || 'main';
+  var headers = {
+    Authorization: 'Bearer ' + String(token).trim(),
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'TarbiyahPrinting-GAS'
+  };
+
+  function putGitHubFile_(filePath, base64Content, commitMsg) {
+    var apiUrl = 'https://api.github.com/repos/' + cleanRepo + '/contents/' + filePath;
+    var existingSha = '';
+    var getResp = UrlFetchApp.fetch(apiUrl + '?ref=' + encodeURIComponent(cleanBranch), {
+      method: 'get',
+      headers: headers,
+      muteHttpExceptions: true
+    });
+    if (getResp.getResponseCode() === 200) {
+      var parsed = safeJsonParse_(getResp.getContentText(), {});
+      existingSha = parsed.sha || '';
+    }
+    var body = {
+      message: commitMsg,
+      content: base64Content,
+      branch: cleanBranch
+    };
+    if (existingSha) body.sha = existingSha;
+    var putResp = UrlFetchApp.fetch(apiUrl, {
+      method: 'put',
+      contentType: 'application/json',
+      headers: headers,
+      payload: JSON.stringify(body),
+      muteHttpExceptions: true
+    });
+    var code = putResp.getResponseCode();
+    return code >= 200 && code < 300;
+  }
+
+  try {
+    if (payload.ogPreviewDataUrl && String(payload.ogPreviewDataUrl).indexOf('data:image/') === 0) {
+      var ogB64 = String(payload.ogPreviewDataUrl).split(',')[1] || '';
+      if (ogB64 && putGitHubFile_('public/og-preview.jpg', ogB64, 'chore: perbarui gambar pratinjau tautan WhatsApp otomatis')) {
+        results.push('og-preview.jpg');
+      }
+    }
+    if (payload.faviconDataUrl && String(payload.faviconDataUrl).indexOf('data:image/') === 0) {
+      var favB64 = String(payload.faviconDataUrl).split(',')[1] || '';
+      if (favB64 && putGitHubFile_('public/favicon.png', favB64, 'chore: perbarui favicon otomatis')) {
+        results.push('favicon.png');
+      }
+    }
+    if (payload.previewTitle || payload.previewDescription) {
+      var idxUrl = 'https://api.github.com/repos/' + cleanRepo + '/contents/index.html?ref=' + encodeURIComponent(cleanBranch);
+      var idxResp = UrlFetchApp.fetch(idxUrl, { method: 'get', headers: headers, muteHttpExceptions: true });
+      if (idxResp.getResponseCode() === 200) {
+        var idxParsed = safeJsonParse_(idxResp.getContentText(), {});
+        if (idxParsed.content) {
+          var html = Utilities.newBlob(Utilities.base64Decode(String(idxParsed.content).replace(/\s/g, ''))).getDataAsString('UTF-8');
+          var escAttr = function (s) {
+            return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          };
+          var safeTitle = escAttr(payload.previewTitle || 'Tarbiyah Printing — Percetakan & Souvenir Custom');
+          var safeDesc = escAttr(payload.previewDescription || 'Percetakan & Souvenir Custom — Katalog Patokan Harga, Pesan Mandiri & Cek Status Pesanan');
+          var cacheBust = String(new Date().getTime());
+          html = html.replace(/<title>[\s\S]*?<\/title>/i, '<title>' + safeTitle + '</title>');
+          html = html.replace(/(<meta\s+name="description"\s+content=")[^"]*(")/i, '$1' + safeDesc + '$2');
+          html = html.replace(/(<meta\s+property="og:title"\s+content=")[^"]*(")/i, '$1' + safeTitle + '$2');
+          html = html.replace(/(<meta\s+property="og:description"\s+content=")[^"]*(")/i, '$1' + safeDesc + '$2');
+          html = html.replace(/(<meta\s+name="twitter:title"\s+content=")[^"]*(")/i, '$1' + safeTitle + '$2');
+          html = html.replace(/(<meta\s+name="twitter:description"\s+content=")[^"]*(")/i, '$1' + safeDesc + '$2');
+          html = html.replace(/(og-preview\.jpg)(?:\?v=[0-9]+)?/gi, '$1?v=' + cacheBust);
+          var nextHtmlB64 = Utilities.base64Encode(Utilities.newBlob(html, 'text/html').getBytes());
+          if (putGitHubFile_('index.html', nextHtmlB64, 'chore: perbarui meta pratinjau tautan WhatsApp otomatis')) {
+            results.push('index.html');
+          }
+        }
+      }
+    }
+    return { synced: results.length > 0, detail: results.join(', ') };
+  } catch (err) {
+    return { synced: false, detail: err.message };
+  }
+}
 
 function handleSaveSettings_(data, session) {
   return withLock_(function () {
@@ -3050,14 +3405,17 @@ function handleSaveSettings_(data, session) {
       previewDescription: 'preview_description'
     };
 
-    // Pengaturan backend, Drive & WA Gateway (KHUSUS SUPER_ADMIN)
+    // Pengaturan backend, Drive, GitHub & WA Gateway (KHUSUS SUPER_ADMIN)
     var backendMapping = {
       driveFolderId: 'drive_folder_id',
       waGatewayProvider: 'wa_gateway_provider',
       waGatewayUrl: 'wa_gateway_url',
       waGatewayToken: 'wa_gateway_token',
       waDeviceKey: 'wa_device_key',
-      waWebhookAutoReply: 'wa_webhook_auto_reply'
+      waWebhookAutoReply: 'wa_webhook_auto_reply',
+      githubRepo: 'github_repo',
+      githubBranch: 'github_branch',
+      githubToken: 'github_token'
     };
 
     var mapping = {};
@@ -3132,6 +3490,38 @@ function handleSaveSettings_(data, session) {
       changedKeys.push('superAdminCode');
     }
 
+    // Simpan otomatis gambar kartu pratinjau WhatsApp ke Google Drive + Sinkronisasi GitHub Pages bila aktif
+    var savedOgUrl = '';
+    var githubSyncResult = { synced: false, detail: '' };
+    if (data.ogPreviewDataUrl && String(data.ogPreviewDataUrl).indexOf('data:image/') === 0) {
+      savedOgUrl = saveBase64MediaToDrive_(
+        { drive_folder_id: activeDriveFolderId },
+        data.ogPreviewDataUrl,
+        'image/jpeg',
+        'og-preview.jpg'
+      );
+      if (savedOgUrl) {
+        upsertSetting_(sheet, 'og_preview_url', savedOgUrl);
+        changedKeys.push('ogPreviewUrl');
+      }
+      var refreshedMap = readSettingsMap_(sheet);
+      if (refreshedMap.github_repo && refreshedMap.github_token) {
+        var resolvedTitle = String(data.previewTitle || refreshedMap.preview_title || (refreshedMap.business_name + ' — ' + refreshedMap.tagline));
+        var resolvedDesc = String(data.previewDescription || refreshedMap.preview_description || '');
+        githubSyncResult = syncBrandingToGitHub_(
+          refreshedMap.github_repo,
+          refreshedMap.github_branch || 'main',
+          refreshedMap.github_token,
+          {
+            ogPreviewDataUrl: data.ogPreviewDataUrl,
+            faviconDataUrl: data.faviconDataUrl || '',
+            previewTitle: resolvedTitle,
+            previewDescription: resolvedDesc
+          }
+        );
+      }
+    }
+
     logActivity_(
       ss,
       session,
@@ -3140,13 +3530,222 @@ function handleSaveSettings_(data, session) {
       'APP_SETTINGS',
       isSuper ? 'Pengaturan Usaha & Sistem' : 'Pengaturan Profil Bisnis & Nota',
       'Pengaturan aplikasi diperbarui.',
-      'Bagian diperbarui: ' + changedKeys.join(', '),
+      'Bagian diperbarui: ' + changedKeys.join(', ') + (githubSyncResult.synced ? (' · GitHub tersinkron: ' + githubSyncResult.detail) : ''),
       null,
       null
     );
 
     clearPublicCache_();
-    return { ok: true, message: 'Pengaturan berhasil disimpan.' };
+    return {
+      ok: true,
+      ogPreviewUrl: savedOgUrl,
+      githubSynced: githubSyncResult.synced,
+      githubSyncDetail: githubSyncResult.detail,
+      message: githubSyncResult.synced
+        ? 'Pengaturan tersimpan & pratinjau tautan otomatis diperbarui ke GitHub (' + githubSyncResult.detail + ').'
+        : 'Pengaturan berhasil disimpan.'
+    };
+  });
+}
+
+function handleSeedDummyData_(session) {
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var now = new Date();
+    var isoOffset = function (minsAgo) {
+      return new Date(now.getTime() - minsAgo * 60000).toISOString();
+    };
+    var addedCounts = { customers: 0, leads: 0, orders: 0, invoices: 0, chats: 0, broadcasts: 0 };
+
+    // 1. Dummy Customers
+    var custSheet = ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS);
+    var existingCusts = readSheetAsObjects_(custSheet);
+    var custWaMap = {};
+    for (var ci = 0; ci < existingCusts.length; ci++) custWaMap[normalizeWa_(existingCusts[ci].wa_number)] = true;
+    var dummyCustomers = [
+      { id: 'CUS-DM01', name: 'Ustadz Ahmad Hidayat (SDIT Al-Hidayah)', gender: 'LAKI_LAKI', wa_number: '6281244010001', address: 'Jl. Perintis Kemerdekaan KM 10, Makassar', completed_order_count: 3, total_order_count: 4, total_spent: 2450000, broadcast_count: 2, notes: 'Pelanggan rutin spanduk & buku kegiatan sekolah' },
+      { id: 'CUS-DM02', name: 'Ibu Rahmawati (Dapur Kue Berkah)', gender: 'PEREMPUAN', wa_number: '6285244010002', address: 'Jl. Hertasning Baru No. 21, Makassar', completed_order_count: 2, total_order_count: 2, total_spent: 890000, broadcast_count: 1, notes: 'Sering cetak stiker kemasan vinyl & kartu ucapan' },
+      { id: 'CUS-DM03', name: 'Panitia Muktamar Pemuda Islam', gender: 'LAKI_LAKI', wa_number: '6282144010003', address: 'Jl. Antang Raya No. 45, Makassar', completed_order_count: 1, total_order_count: 2, total_spent: 3750000, broadcast_count: 1, notes: 'Order partai besar tumbler, totebag & spanduk' },
+      { id: 'CUS-DM04', name: 'Ibu Siti Aisyah (Klinik Pratama Sehat)', gender: 'PEREMPUAN', wa_number: '6281344010004', address: 'Jl. Boulevard Panakkukang, Makassar', completed_order_count: 1, total_order_count: 1, total_spent: 1125000, broadcast_count: 0, notes: 'Cetak brosur layanan & mug souvenir pasien' }
+    ];
+    for (var dci = 0; dci < dummyCustomers.length; dci++) {
+      if (!custWaMap[dummyCustomers[dci].wa_number]) {
+        var c = dummyCustomers[dci];
+        appendRowByHeaderMap_(custSheet, {
+          id: c.id, name: c.name, gender: c.gender, wa_number: c.wa_number, address: c.address,
+          completed_order_count: c.completed_order_count, total_order_count: c.total_order_count,
+          total_spent: c.total_spent, broadcast_count: c.broadcast_count,
+          last_broadcast_at: c.broadcast_count > 0 ? isoOffset(1440) : '',
+          last_order_at: isoOffset(120 + dci * 360), notes: c.notes,
+          created_at: isoOffset(4320), updated_at: isoOffset(120)
+        });
+        custWaMap[c.wa_number] = true;
+        addedCounts.customers++;
+      }
+    }
+
+    // 2. Dummy Leads (Calon Pelanggan)
+    var leadSheet = ss.getSheetByName(TP_CONFIG.SHEETS.LEADS);
+    var existingLeads = readSheetAsObjects_(leadSheet);
+    var leadWaMap = {};
+    for (var li = 0; li < existingLeads.length; li++) leadWaMap[normalizeWa_(existingLeads[li].wa_number)] = true;
+    var dummyLeads = [
+      { id: 'LED-DM01', name: 'Bapak Syahrul (DKM Masjid Al-Ikhlas)', gender: 'LAKI_LAKI', wa_number: '6285344020001', category: 'Masjid & Yayasan', source: 'Data Contoh', notes: 'Tanya harga spanduk Ramadhan & kalender meja', broadcast_count: 1 },
+      { id: 'LED-DM02', name: 'Ibu Nurul Fajri (Butik Hijab Makassar)', gender: 'PEREMPUAN', wa_number: '6285244020002', category: 'UMKM', source: 'Data Contoh', notes: 'Minat hangtag & totebag kanvas sablon logo', broadcast_count: 0 },
+      { id: 'LED-DM03', name: 'Humas STIBA Makassar', gender: 'LAKI_LAKI', wa_number: '6281244020003', category: 'Kampus & Sekolah', source: 'Data Contoh', notes: 'Rencana cetak buku panduan wisuda 300 eks', broadcast_count: 2 },
+      { id: 'LED-DM04', name: 'Ibu Hj. Kartini (Katering Amanah)', gender: 'PEREMPUAN', wa_number: '6282244020004', category: 'UMKM', source: 'Data Contoh', notes: 'Butuh stiker box nasi & brosur menu', broadcast_count: 0 }
+    ];
+    for (var dli = 0; dli < dummyLeads.length; dli++) {
+      var l = dummyLeads[dli];
+      if (!leadWaMap[l.wa_number] && !custWaMap[l.wa_number]) {
+        appendRowByHeaderMap_(leadSheet, {
+          id: l.id, name: l.name, gender: l.gender, wa_number: l.wa_number,
+          category: l.category, source: l.source, notes: l.notes,
+          broadcast_count: l.broadcast_count, last_broadcast_at: l.broadcast_count > 0 ? isoOffset(2880) : '',
+          created_at: isoOffset(3000), updated_at: isoOffset(200)
+        });
+        addedCounts.leads++;
+      }
+    }
+
+    // 3. Dummy Orders & Invoices
+    var orderSheet = ss.getSheetByName(TP_CONFIG.SHEETS.ORDERS);
+    var invSheet = ss.getSheetByName(TP_CONFIG.SHEETS.INVOICES);
+    var existingOrders = readSheetAsObjects_(orderSheet);
+    var orderCodeMap = {};
+    for (var oi = 0; oi < existingOrders.length; oi++) orderCodeMap[String(existingOrders[oi].order_code)] = true;
+
+    var dummyOrders = [
+      {
+        id: 'ORD-DM01', order_code: 'TP-2026-DM01', source: 'WEB',
+        customer_name: 'Ustadz Ahmad Hidayat (SDIT Al-Hidayah)', customer_gender: 'LAKI_LAKI', customer_wa: '6281244010001',
+        customer_address: 'Jl. Perintis Kemerdekaan KM 10, Makassar',
+        items: [{ productId: 'PRD-001', productName: 'Spanduk & Baliho Flexy Outdoor', sizeSpec: 'Flexy 340gr · 4x1.5m (6m2)', qty: 6, unit: 'm²', unitPrice: 35000, subtotal: 210000 }, { productId: 'PRD-003', productName: 'Buku Agenda & Modul Cetak', sizeSpec: 'A5 100 hal + Softcover', qty: 50, unit: 'eks', unitPrice: 22000, subtotal: 1100000 }],
+        grand_total: 1310000, paid_amount: 650000, payment_status: 'DP', order_status: 'SEDANG_PRODUKSI',
+        status_note: 'Spanduk sudah naik cetak, buku masuk tahap laminasi cover.', notes: 'Mohon finishing mata ayam 6 titik di spanduk.'
+      },
+      {
+        id: 'ORD-DM02', order_code: 'TP-2026-DM02', source: 'ADMIN',
+        customer_name: 'Ibu Rahmawati (Dapur Kue Berkah)', customer_gender: 'PEREMPUAN', customer_wa: '6285244010002',
+        customer_address: 'Jl. Hertasning Baru No. 21, Makassar',
+        items: [{ productId: 'PRD-004', productName: 'Stiker Label Kemasan Cutting', sizeSpec: 'Vinyl Anti Air A3+ Kiss-Cut', qty: 20, unit: 'lbr', unitPrice: 18000, subtotal: 360000 }],
+        grand_total: 360000, paid_amount: 360000, payment_status: 'LUNAS', order_status: 'SELESAI',
+        status_note: 'Pesanan telah diambil pelanggan di toko.', notes: 'Potong bulat diameter 5cm.'
+      },
+      {
+        id: 'ORD-DM03', order_code: 'TP-2026-DM03', source: 'WEB',
+        customer_name: 'Panitia Muktamar Pemuda Islam', customer_gender: 'LAKI_LAKI', customer_wa: '6282144010003',
+        customer_address: 'Jl. Antang Raya No. 45, Makassar',
+        items: [{ productId: 'PRD-005', productName: 'Tumbler Grafir Laser Custom', sizeSpec: 'Stainless LED 500ml Hitam', qty: 50, unit: 'pcs', unitPrice: 55000, subtotal: 2750000 }],
+        grand_total: 2750000, paid_amount: 0, payment_status: 'BELUM_BAYAR', order_status: 'KONFIRMASI_DESAIN',
+        status_note: 'Menunggu persetujuan posisi logo grafir dari panitia.', notes: 'Dipakai tanggal 20 bulan ini.'
+      },
+      {
+        id: 'ORD-DM04', order_code: 'TP-2026-DM04', source: 'ADMIN',
+        customer_name: 'Ibu Siti Aisyah (Klinik Pratama Sehat)', customer_gender: 'PEREMPUAN', customer_wa: '6281344010004',
+        customer_address: 'Jl. Boulevard Panakkukang, Makassar',
+        items: [{ productId: 'PRD-002', productName: 'Mug Keramik Custom Box', sizeSpec: 'Mug Coating SNI + Box Putih', qty: 45, unit: 'pcs', unitPrice: 25000, subtotal: 1125000 }],
+        grand_total: 1125000, paid_amount: 1125000, payment_status: 'LUNAS', order_status: 'SIAP_DIAMBIL',
+        status_note: '45 pcs mug sudah dicek kualitas & dikemas rapi siap ambil.', notes: 'Akan dijemput kurir klinik.'
+      }
+    ];
+
+    for (var doi = 0; doi < dummyOrders.length; doi++) {
+      var o = dummyOrders[doi];
+      if (!orderCodeMap[o.order_code]) {
+        var totalQty = 0;
+        for (var q = 0; q < o.items.length; q++) totalQty += o.items[q].qty;
+        var rem = Math.max(0, o.grand_total - o.paid_amount);
+        var created = isoOffset(90 + doi * 420);
+        appendRowByHeaderMap_(orderSheet, {
+          id: o.id, order_code: o.order_code, source: o.source,
+          customer_name: o.customer_name, customer_gender: o.customer_gender, customer_wa: o.customer_wa,
+          customer_address: o.customer_address, items_json: JSON.stringify(o.items), total_qty: totalQty,
+          subtotal: o.grand_total, discount: 0, grand_total: o.grand_total,
+          dp_amount: o.payment_status === 'DP' ? o.paid_amount : 0, paid_amount: o.paid_amount,
+          remaining_amount: rem, payment_status: o.payment_status, order_status: o.order_status,
+          status_note: o.status_note,
+          status_history_json: JSON.stringify([{ status: o.order_status, note: o.status_note, by: session.name, at: created }]),
+          notes: o.notes, created_by: session.name, created_at: created, updated_at: created
+        });
+        appendRowByHeaderMap_(invSheet, {
+          id: 'INV-' + o.id.replace('ORD-', ''),
+          invoice_number: 'NOTA-' + o.order_code + '-V1',
+          order_id: o.id, order_code: o.order_code, version: 1,
+          payment_status: o.payment_status, customer_name: o.customer_name, customer_wa: o.customer_wa,
+          items_json: JSON.stringify(o.items), total_qty: totalQty, grand_total: o.grand_total,
+          paid_amount: o.paid_amount, remaining_amount: rem, issued_at: created, issued_by: session.name,
+          drive_file_id: '', drive_file_url: '', sent_status: o.payment_status === 'LUNAS' ? 'TERKIRIM_WA_APP' : 'BELUM_DIKIRIM',
+          sent_at: o.payment_status === 'LUNAS' ? created : '', notes: o.notes
+        });
+        addedCounts.orders++;
+        addedCounts.invoices++;
+      }
+    }
+
+    // 4. Dummy Live Chat Threads & Team Inbox Meta
+    var inboxSheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.WA_INBOX, TP_HEADERS.WaInbox);
+    var existingChats = readSheetAsObjects_(inboxSheet);
+    var chatIdMap = {};
+    for (var chi = 0; chi < existingChats.length; chi++) chatIdMap[String(existingChats[chi].id)] = true;
+
+    var dummyChats = [
+      { id: 'DM-CH01', minsAgo: 45, direction: 'IN', phone: '6281244010001', push_name: 'Ustadz Ahmad Hidayat', message: "Assalamu'alaikum admin, untuk pesanan spanduk & buku agenda TP-2026-DM01 apakah besok sore sudah bisa diambil?" },
+      { id: 'DM-CH02', minsAgo: 38, direction: 'OUT', phone: '6281244010001', push_name: 'Ustadz Ahmad Hidayat', message: "Wa'alaikumussalam Ustadz Ahmad, Alhamdulillah spanduk sudah selesai dicetak dan buku sedang tahap laminasi cover. InsyaAllah besok pukul 15.00 WITA sudah siap diambil.", sent_by: session.name },
+      { id: 'DM-CH03', minsAgo: 12, direction: 'IN', phone: '6281244010001', push_name: 'Ustadz Ahmad Hidayat', message: 'Mantap jazakumullahu khairan, nanti saya lunasi sisanya saat pengambilan ya.' },
+      { id: 'DM-CH04', minsAgo: 65, direction: 'IN', phone: '6282144010003', push_name: 'Panitia Muktamar', message: 'Halo kak, kami sudah kirim pesanan 50 pcs tumbler grafir TP-2026-DM03. Boleh minta preview posisi logo sebelum naik produksi?' },
+      { id: 'DM-CH05', minsAgo: 150, direction: 'IN', phone: '6285344020001', push_name: 'Bapak Syahrul DKM', message: "Assalamu'alaikum, kalau cetak spanduk 3x1 meter bahan bagus berapa harganya?" },
+      { id: 'DM-CH06', minsAgo: 142, direction: 'OUT', phone: '6285344020001', push_name: 'Bapak Syahrul DKM', message: "Wa'alaikumussalam Bapak Syahrul, untuk bahan Flexy Korea 340gr ukuran 3×1 meter (3m²) harganya Rp 105.000 sudah termasuk finishing mata ayam. Apakah desainnya sudah siap Pak?", sent_by: session.name },
+      { id: 'DM-CH07', minsAgo: 260, direction: 'IN', phone: '6281344010004', push_name: 'Ibu Siti Aisyah', message: 'Terima kasih banyak kak, mug souvenirnya sudah sampai dan hasilnya tajam banget!' }
+    ];
+    for (var dmi = 0; dmi < dummyChats.length; dmi++) {
+      var cm = dummyChats[dmi];
+      if (!chatIdMap[cm.id]) {
+        appendRowByHeaderMap_(inboxSheet, {
+          id: cm.id, received_at: isoOffset(cm.minsAgo), direction: cm.direction, event_type: 'message',
+          event_id: '', device_id: '', phone: cm.phone, push_name: cm.push_name,
+          message: cm.message, mimetype: '', media_url: '', media_name: '',
+          sent_by: cm.sent_by || '', message_id: '', auto_replied: 'false', reply_summary: ''
+        });
+        addedCounts.chats++;
+      }
+    }
+
+    upsertWaChatMeta_(ss, '6281244010001', { contactName: 'Ustadz Ahmad Hidayat (SDIT Al-Hidayah)', status: 'OPEN', assignedTo: session.name, labels: ['Pesanan', 'VIP'], internalNotes: 'Pelanggan rutin sekolah. Sisa pelunasan Rp 660.000 saat ambil.', incrementUnread: 1 });
+    upsertWaChatMeta_(ss, '6282144010003', { contactName: 'Panitia Muktamar Pemuda Islam', status: 'PENDING', assignedTo: '', labels: ['Pesanan', 'Pembayaran'], internalNotes: 'Belum kirim mockup grafir & belum DP.', incrementUnread: 1 });
+    upsertWaChatMeta_(ss, '6285344020001', { contactName: 'Bapak Syahrul (DKM Masjid Al-Ikhlas)', status: 'OPEN', assignedTo: session.name, labels: ['Pending'], internalNotes: 'Follow-up besok pagi terkait ukuran spanduk Ramadhan.', clearUnread: true });
+    upsertWaChatMeta_(ss, '6281344010004', { contactName: 'Ibu Siti Aisyah (Klinik Pratama Sehat)', status: 'RESOLVED', assignedTo: session.name, labels: ['Pesanan'], internalNotes: 'Sudah diterima lengkap & lunas.', clearUnread: true });
+
+    // 5. Dummy Broadcast Logs
+    var bcSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_LOGS);
+    var existingBc = readSheetAsObjects_(bcSheet);
+    if (existingBc.length === 0) {
+      appendRowByHeaderMap_(bcSheet, {
+        id: 'BC-DM01', audience: 'CUSTOMER', target_count: 4, success_count: 4, failed_count: 0,
+        template_preview: 'Promo cetak spanduk, buku agenda & tumbler khusus pelanggan tetap Tarbiyah Printing.',
+        sent_by: session.name, sent_at: isoOffset(1440)
+      });
+      appendRowByHeaderMap_(bcSheet, {
+        id: 'BC-DM02', audience: 'PROSPECT', target_count: 3, success_count: 3, failed_count: 0,
+        template_preview: 'Perkenalan layanan cetak cepat & souvenir custom Tarbiyah Printing Makassar.',
+        sent_by: session.name, sent_at: isoOffset(2880)
+      });
+      addedCounts.broadcasts = 2;
+    }
+
+    logActivity_(
+      ss, session, 'CREATE', 'SETTINGS', 'SEED_DUMMY', 'Data Contoh (Dummy)',
+      'Memuat data contoh lengkap di semua menu.',
+      'Pelanggan +' + addedCounts.customers + ', Calon +' + addedCounts.leads + ', Pesanan +' + addedCounts.orders + ', Chat +' + addedCounts.chats,
+      null, addedCounts
+    );
+
+    clearPublicCache_();
+    return {
+      ok: true,
+      added: addedCounts,
+      message: 'Data contoh berhasil dimuat (Pelanggan +' + addedCounts.customers + ', Calon +' + addedCounts.leads + ', Pesanan +' + addedCounts.orders + ', Live Chat +' + addedCounts.chats + ').'
+    };
   });
 }
 

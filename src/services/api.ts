@@ -11,6 +11,8 @@ import type {
   Invoice,
   Lead,
   LiveChatMessage,
+  LiveChatMeta,
+  LiveChatStatus,
   LoginCheckResult,
   Order,
   OrderItem,
@@ -69,6 +71,7 @@ interface LocalDatabase {
   activityHistory: ActivityHistoryRecord[];
   notifications: AppNotification[];
   liveChats: LiveChatMessage[];
+  liveChatMeta: LiveChatMeta[];
   settings: AppSettings;
 }
 
@@ -832,7 +835,36 @@ function buildInitialLocalDb(): LocalDatabase {
     previewTitle: 'Tarbiyah Printing — Percetakan & Souvenir Custom',
     previewDescription:
       'Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan · Spanduk, Buku, Brosur, Stiker, Mug & Tumbler Custom',
+    ogPreviewUrl: '',
+    githubRepo: '',
+    githubBranch: 'main',
+    githubToken: '',
   };
+
+  const broadcastLogs: BroadcastLog[] = [
+    {
+      id: 'BC-DEMO01',
+      audience: 'CUSTOMER',
+      targetCount: 3,
+      successCount: 3,
+      failedCount: 0,
+      templatePreview:
+        "Assalamu'alaikum Bapak/Ibu {{nama}}, promo cetak spanduk, brosur, dan souvenir custom Tarbiyah Printing minggu ini siap melayani kebutuhan acara Anda.",
+      sentBy: 'Admin Operasional 1',
+      sentAt: h(24),
+    },
+    {
+      id: 'BC-DEMO02',
+      audience: 'PROSPECT',
+      targetCount: 2,
+      successCount: 2,
+      failedCount: 0,
+      templatePreview:
+        "Assalamu'alaikum {{nama}}, kami dari Tarbiyah Printing siap membantu kebutuhan cetak spanduk PPDB, buku agenda, stiker kemasan, dan souvenir instansi.",
+      sentBy: 'Pemilik Tarbiyah Printing',
+      sentAt: h(18),
+    },
+  ];
 
   const liveChats: LiveChatMessage[] = [
     {
@@ -843,6 +875,7 @@ function buildInitialLocalDb(): LocalDatabase {
       pushName: 'Ibu Nurul Hidayah',
       message: "Assalamu'alaikum kak, spanduk Flexi Korea saya yang kode TP-20261204-002 kira-kira selesai jam berapa besok?",
       sentBy: '',
+      eventType: 'message',
     },
     {
       id: 'WOUT-DEMO02',
@@ -852,6 +885,135 @@ function buildInitialLocalDb(): LocalDatabase {
       pushName: 'Ibu Nurul Hidayah',
       message: "Wa'alaikumussalam Ibu Nurul, alhamdulillah saat ini sedang proses cetak. InsyaAllah besok siang sekitar pukul 14.00 WITA sudah siap diambil ya Bu.",
       sentBy: 'Admin Operasional 1',
+      eventType: 'message',
+    },
+    {
+      id: 'WIN-DEMO03',
+      receivedAt: h(0.8),
+      direction: 'IN',
+      phone: '6285299881122',
+      pushName: 'Ibu Nurul Hidayah',
+      message: 'Baik kak, terima kasih banyak. Nanti siang suami saya yang ambil sekalian pelunasan ya.',
+      sentBy: '',
+      eventType: 'message',
+    },
+    {
+      id: 'WIN-DEMO04',
+      receivedAt: h(1.6),
+      direction: 'IN',
+      phone: '6282187654321',
+      pushName: 'Bapak Rahmatullah',
+      message: "Assalamu'alaikum min, untuk pesanan Blocknote 120 eks (TP-20261204-003), desain sampulnya sudah siap. Boleh saya kirim file PDF di sini?",
+      sentBy: '',
+      eventType: 'message',
+    },
+    {
+      id: 'WIN-DEMO05',
+      receivedAt: h(5.2),
+      direction: 'IN',
+      phone: '6285341223344',
+      pushName: 'Panitia PPDB SDIT Wahdah',
+      message: "Assalamu'alaikum, boleh minta daftar harga cetak brosur A5 1.000 lembar dan spanduk 4x1 meter untuk PPDB?",
+      sentBy: '',
+      eventType: 'message',
+    },
+    {
+      id: 'WOUT-DEMO06',
+      receivedAt: h(4.9),
+      direction: 'OUT',
+      phone: '6285341223344',
+      pushName: 'Panitia PPDB SDIT Wahdah',
+      message: "Wa'alaikumussalam Pak, siap! Brosur A5 120gr Rp 650/lbr (1.000 lbr Rp 650.000) dan Spanduk Flexi Korea 340gr Rp 38.000/m². Boleh kami buatkan penawaran resminya?",
+      sentBy: 'Admin Operasional 2',
+      eventType: 'message',
+    },
+    {
+      id: 'WIN-DEMO07',
+      receivedAt: h(10),
+      direction: 'IN',
+      phone: '6281342110099',
+      pushName: 'Ust. Ahmad Fauzan (SIT Al-Bina)',
+      message: 'Alhamdulillah 50 tumbler dan tote bag sudah sampai di sekolah, hasil grafirnya sangat rapi. Jazakumullahu khairan.',
+      sentBy: '',
+      eventType: 'message',
+    },
+    {
+      id: 'WOUT-DEMO08',
+      receivedAt: h(9.5),
+      direction: 'OUT',
+      phone: '6281342110099',
+      pushName: 'Ust. Ahmad Fauzan (SIT Al-Bina)',
+      message: 'Wa iyyakum Ustadz, terima kasih banyak atas kepercayaannya kepada Tarbiyah Printing. Ditunggu pesanan berikutnya.',
+      sentBy: 'Pemilik Tarbiyah Printing',
+      eventType: 'message',
+    },
+  ];
+
+  const liveChatMeta: LiveChatMeta[] = [
+    {
+      phone: '6285299881122',
+      contactName: 'Ibu Nurul Hidayah',
+      status: 'OPEN',
+      assignedTo: 'Admin Operasional 1',
+      labels: ['Pesanan', 'Pembayaran'],
+      internalNotes: 'Pelunasan sisa Rp 418.000 saat pengambilan besok siang.',
+      assignmentHistory: [
+        {
+          from: 'Belum Di-assign',
+          to: 'Admin Operasional 1',
+          by: 'Admin Operasional 1',
+          at: h(2.5),
+        },
+      ],
+      unreadCount: 1,
+      updatedAt: h(0.8),
+    },
+    {
+      phone: '6282187654321',
+      contactName: 'Bapak Rahmatullah (Panitia Seminar)',
+      status: 'OPEN',
+      assignedTo: '',
+      labels: ['Pesanan'],
+      internalNotes: 'Menunggu kirim file PDF sampul blocknote.',
+      assignmentHistory: [],
+      unreadCount: 1,
+      updatedAt: h(1.6),
+    },
+    {
+      phone: '6285341223344',
+      contactName: 'Panitia PPDB SDIT Wahdah',
+      status: 'PENDING',
+      assignedTo: 'Admin Operasional 2',
+      labels: ['Pending'],
+      internalNotes: 'Follow up penawaran PPDB besok pagi.',
+      assignmentHistory: [
+        {
+          from: 'Belum Di-assign',
+          to: 'Admin Operasional 2',
+          by: 'Admin Operasional 2',
+          at: h(4.9),
+        },
+      ],
+      unreadCount: 0,
+      updatedAt: h(4.9),
+    },
+    {
+      phone: '6281342110099',
+      contactName: 'Ust. Ahmad Fauzan (SIT Al-Bina)',
+      status: 'RESOLVED',
+      assignedTo: 'Pemilik Tarbiyah Printing',
+      labels: ['VIP'],
+      internalNotes: 'Pelanggan tetap sekolah, sangat puas dengan hasil grafir.',
+      assignmentHistory: [
+        {
+          from: 'Admin Operasional 1',
+          to: 'Pemilik Tarbiyah Printing',
+          by: 'Pemilik Tarbiyah Printing',
+          at: h(9.5),
+        },
+      ],
+      unreadCount: 0,
+      updatedAt: h(9.5),
     },
   ];
 
@@ -863,10 +1025,11 @@ function buildInitialLocalDb(): LocalDatabase {
     adminPasswords: {},
     customers,
     leads,
-    broadcastLogs: [],
+    broadcastLogs,
     activityHistory,
     notifications,
     liveChats,
+    liveChatMeta,
     settings,
   };
 }
@@ -884,6 +1047,7 @@ function readLocalDb(): LocalDatabase {
         customers: Array.isArray(parsed.customers) ? parsed.customers : fallback.customers,
         activityHistory: Array.isArray(parsed.activityHistory) ? parsed.activityHistory : fallback.activityHistory,
         liveChats: Array.isArray(parsed.liveChats) ? parsed.liveChats : fallback.liveChats,
+        liveChatMeta: Array.isArray(parsed.liveChatMeta) ? parsed.liveChatMeta : fallback.liveChatMeta,
         admins: (parsed.admins || fallback.admins).map((a) => ({
           ...a,
           hasPassword: Boolean((parsed.adminPasswords || {})[a.id]?.hash),
@@ -1663,12 +1827,18 @@ export const api = {
           invoiceFooterNote: db.settings.invoiceFooterNote,
           previewTitle: db.settings.previewTitle || '',
           previewDescription: db.settings.previewDescription || '',
+          ogPreviewUrl: db.settings.ogPreviewUrl || '',
         };
     const visibleAdmins = isSuper
       ? db.admins
       : isOwner
         ? db.admins.filter((a) => a.role === 'ADMIN' || a.role === 'OWNER')
-        : [];
+        : db.admins
+            .filter((a) => a.isActive)
+            .map((a) => ({
+              ...a,
+              waNumber: '',
+            }));
     const res: AdminBootstrapData = {
       user: session.user,
       orders: [...db.orders].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
@@ -2300,8 +2470,8 @@ export const api = {
       'BROADCAST',
       waCheck.normalized,
       payload.name || waCheck.normalized,
-      `Siaran manual via WhatsApp ke ${payload.name || waCheck.normalized} (${waCheck.normalized}).`,
-      'Hitungan siaran kontak bertambah +1',
+      `Pesan massal manual via WhatsApp ke ${payload.name || waCheck.normalized} (${waCheck.normalized}).`,
+      'Hitungan pesan massal kontak bertambah +1',
       null,
       { waNumber: waCheck.normalized, audience: payload.audience || '' }
     );
@@ -2493,7 +2663,7 @@ export const api = {
     db.notifications.unshift({
       id: `NTF-${Date.now().toString(36).toUpperCase()}`,
       type: 'BROADCAST',
-      title: `Siaran Pesan ${payload.audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan'}`,
+      title: `Pesan Massal ${payload.audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan'}`,
       message: `${payload.successCount} berhasil, ${payload.failedCount} gagal dari ${payload.targetCount} penerima.`,
       refId: log.id,
       isRead: false,
@@ -2505,8 +2675,8 @@ export const api = {
       'BROADCAST',
       'BROADCAST',
       log.id,
-      `Siaran ${payload.audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan'}`,
-      `Mengirim siaran ke ${payload.targetCount} kontak (${payload.successCount} berhasil, ${payload.failedCount} gagal).`,
+      `Pesan Massal ${payload.audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan'}`,
+      `Mengirim pesan massal ke ${payload.targetCount} kontak (${payload.successCount} berhasil, ${payload.failedCount} gagal).`,
       payload.templatePreview.slice(0, 120),
       null,
       log
@@ -2515,18 +2685,24 @@ export const api = {
     return log;
   },
 
-  /* ---------- LIVE CHAT WHATSAPP BERSAMA ---------- */
+  /* ---------- LIVE CHAT WHATSAPP BERSAMA (TEAM INBOX) ---------- */
 
   async getLiveChats(
     session: AuthSession,
-    limit = 500
-  ): Promise<{ ok: boolean; messages: LiveChatMessage[]; waReady: boolean; fetchedAt: string }> {
+    limit = 600
+  ): Promise<{ ok: boolean; messages: LiveChatMessage[]; chatMeta: LiveChatMeta[]; waReady: boolean; fetchedAt: string }> {
     if (session.mode === 'GAS' && isGasConnected()) {
-      return callGas<{ ok: boolean; messages: LiveChatMessage[]; waReady: boolean; fetchedAt: string }>(
-        'getLiveChats',
-        { limit },
-        session.token
-      );
+      const res = await callGas<{
+        ok: boolean;
+        messages: LiveChatMessage[];
+        chatMeta?: LiveChatMeta[];
+        waReady: boolean;
+        fetchedAt: string;
+      }>('getLiveChats', { limit }, session.token);
+      return {
+        ...res,
+        chatMeta: Array.isArray(res.chatMeta) ? res.chatMeta : [],
+      };
     }
     const db = readLocalDb();
     const waReady = Boolean(
@@ -2543,6 +2719,7 @@ export const api = {
     return {
       ok: true,
       messages,
+      chatMeta: db.liveChatMeta || [],
       waReady,
       fetchedAt: new Date().toISOString(),
     };
@@ -2550,45 +2727,289 @@ export const api = {
 
   async sendLiveChatReply(
     session: AuthSession,
-    payload: { phone: string; message: string; pushName?: string }
-  ): Promise<{ ok: boolean; chatMessage: LiveChatMessage; messageId?: string }> {
+    payload: {
+      phone: string;
+      message: string;
+      pushName?: string;
+      mediaBase64?: string;
+      mediaFilename?: string;
+      mediaMimetype?: string;
+    }
+  ): Promise<{ ok: boolean; chatMessage: LiveChatMessage; chatMeta?: LiveChatMeta; messageId?: string }> {
     const waCheck = validateIndonesianMobile(payload.phone);
     if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp tidak valid.');
-    const cleanedMsg = payload.message.trim();
-    if (!cleanedMsg) throw new Error('Isi pesan tidak boleh kosong.');
+    const cleanedMsg = (payload.message || '').trim();
+    const hasMedia = Boolean(payload.mediaBase64);
+    if (!cleanedMsg && !hasMedia) throw new Error('Isi pesan atau lampiran tidak boleh kosong.');
 
     if (session.mode === 'GAS' && isGasConnected()) {
-      return callGas<{ ok: boolean; chatMessage: LiveChatMessage; messageId?: string }>(
+      return callGas<{ ok: boolean; chatMessage: LiveChatMessage; chatMeta?: LiveChatMeta; messageId?: string }>(
         'sendLiveChatReply',
-        { phone: waCheck.normalized, message: cleanedMsg, pushName: payload.pushName || '' },
+        {
+          phone: waCheck.normalized,
+          message: cleanedMsg,
+          pushName: payload.pushName || '',
+          mediaBase64: payload.mediaBase64 || '',
+          mediaFilename: payload.mediaFilename || '',
+          mediaMimetype: payload.mediaMimetype || '',
+        },
         session.token
       );
     }
 
     const db = readLocalDb();
+    const now = new Date().toISOString();
     const msgObj: LiveChatMessage = {
       id: `WOUT-${Date.now().toString(36).toUpperCase()}`,
-      receivedAt: new Date().toISOString(),
+      receivedAt: now,
       direction: 'OUT',
       phone: waCheck.normalized,
       pushName: payload.pushName || '',
-      message: cleanedMsg,
+      message: cleanedMsg || (payload.mediaFilename ? `[Lampiran: ${payload.mediaFilename}]` : '[Lampiran Media]'),
       sentBy: session.user.name,
+      eventType: hasMedia ? (String(payload.mediaMimetype || '').startsWith('image/') ? 'image' : 'document') : 'message',
+      mediaUrl: payload.mediaBase64 || '',
+      mediaName: payload.mediaFilename || '',
     };
     db.liveChats = [...(db.liveChats || []), msgObj];
+    const existingMetaIdx = (db.liveChatMeta || []).findIndex((m) => normalizeWa(m.phone) === waCheck.normalized);
+    let updatedMeta: LiveChatMeta;
+    if (existingMetaIdx >= 0) {
+      const prev = db.liveChatMeta[existingMetaIdx];
+      const nextAssigned = prev.assignedTo || session.user.name;
+      const nextHist =
+        !prev.assignedTo && nextAssigned
+          ? [...prev.assignmentHistory, { from: 'Belum Di-assign', to: nextAssigned, by: session.user.name, at: now }]
+          : prev.assignmentHistory;
+      updatedMeta = {
+        ...prev,
+        contactName: payload.pushName || prev.contactName,
+        assignedTo: nextAssigned,
+        assignmentHistory: nextHist,
+        unreadCount: 0,
+        updatedAt: now,
+      };
+      db.liveChatMeta = db.liveChatMeta.map((m, idx) => (idx === existingMetaIdx ? updatedMeta : m));
+    } else {
+      updatedMeta = {
+        phone: waCheck.normalized,
+        contactName: payload.pushName || waCheck.normalized,
+        status: 'OPEN',
+        assignedTo: session.user.name,
+        labels: [],
+        internalNotes: '',
+        assignmentHistory: [{ from: 'Belum Di-assign', to: session.user.name, by: session.user.name, at: now }],
+        unreadCount: 0,
+        updatedAt: now,
+      };
+      db.liveChatMeta = [updatedMeta, ...(db.liveChatMeta || [])];
+    }
     writeLocalDb(db);
-    return { ok: true, chatMessage: msgObj };
+    return { ok: true, chatMessage: msgObj, chatMeta: updatedMeta };
+  },
+
+  async updateLiveChatMeta(
+    session: AuthSession,
+    payload: {
+      phone: string;
+      status?: LiveChatStatus;
+      assignedTo?: string;
+      labels?: string[];
+      internalNotes?: string;
+      contactName?: string;
+      markRead?: boolean;
+    }
+  ): Promise<{ ok: boolean; chatMeta: LiveChatMeta }> {
+    const waCheck = validateIndonesianMobile(payload.phone);
+    if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp tidak valid.');
+
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ ok: boolean; chatMeta: LiveChatMeta }>(
+        'updateLiveChatMeta',
+        { ...payload, phone: waCheck.normalized },
+        session.token
+      );
+    }
+
+    const db = readLocalDb();
+    const now = new Date().toISOString();
+    const idx = (db.liveChatMeta || []).findIndex((m) => normalizeWa(m.phone) === waCheck.normalized);
+    const prev: LiveChatMeta =
+      idx >= 0
+        ? db.liveChatMeta[idx]
+        : {
+            phone: waCheck.normalized,
+            contactName: payload.contactName || '',
+            status: 'OPEN',
+            assignedTo: '',
+            labels: [],
+            internalNotes: '',
+            assignmentHistory: [],
+            unreadCount: 0,
+            updatedAt: now,
+          };
+
+    const nextAssigned = payload.assignedTo !== undefined ? payload.assignedTo.trim() : prev.assignedTo;
+    const nextHistory =
+      payload.assignedTo !== undefined && nextAssigned !== prev.assignedTo
+        ? [
+            ...prev.assignmentHistory,
+            {
+              from: prev.assignedTo || 'Belum Di-assign',
+              to: nextAssigned || 'Belum Di-assign',
+              by: session.user.name,
+              at: now,
+            },
+          ].slice(-30)
+        : prev.assignmentHistory;
+
+    const updated: LiveChatMeta = {
+      ...prev,
+      phone: waCheck.normalized,
+      contactName: payload.contactName !== undefined ? payload.contactName.trim() : prev.contactName,
+      status: payload.status || prev.status,
+      assignedTo: nextAssigned,
+      labels: Array.isArray(payload.labels) ? payload.labels : prev.labels,
+      internalNotes: payload.internalNotes !== undefined ? payload.internalNotes : prev.internalNotes,
+      assignmentHistory: nextHistory,
+      unreadCount: payload.markRead ? 0 : prev.unreadCount,
+      updatedAt: now,
+    };
+
+    if (idx >= 0) {
+      db.liveChatMeta = db.liveChatMeta.map((m, i) => (i === idx ? updated : m));
+    } else {
+      db.liveChatMeta = [updated, ...(db.liveChatMeta || [])];
+    }
+
+    if (payload.contactName && payload.contactName.trim()) {
+      const cleanName = payload.contactName.trim();
+      db.customers = db.customers.map((c) =>
+        normalizeWa(c.waNumber) === waCheck.normalized ? { ...c, name: cleanName, updatedAt: now } : c
+      );
+      db.leads = db.leads.map((l) =>
+        normalizeWa(l.waNumber) === waCheck.normalized ? { ...l, name: cleanName, updatedAt: now } : l
+      );
+    }
+
+    writeLocalDb(db);
+    return { ok: true, chatMeta: updated };
+  },
+
+  async seedDummyData(
+    session: AuthSession
+  ): Promise<{ ok: boolean; inserted: Record<string, number>; message: string }> {
+    if (session.user.role !== 'SUPER_ADMIN') {
+      throw new Error('Hanya Super Admin yang dapat memuat data contoh.');
+    }
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ ok: boolean; inserted: Record<string, number>; message: string }>(
+        'seedDummyData',
+        {},
+        session.token
+      );
+    }
+
+    const current = readLocalDb();
+    const fresh = buildInitialLocalDb();
+    const inserted: Record<string, number> = {
+      customers: 0,
+      leads: 0,
+      orders: 0,
+      invoices: 0,
+      liveChats: 0,
+      broadcastLogs: 0,
+    };
+
+    const existingCustWa = new Set(current.customers.map((c) => normalizeWa(c.waNumber)));
+    fresh.customers.forEach((c) => {
+      if (!existingCustWa.has(normalizeWa(c.waNumber))) {
+        current.customers.unshift(c);
+        inserted.customers++;
+      }
+    });
+
+    const existingLeadWa = new Set([
+      ...current.leads.map((l) => normalizeWa(l.waNumber)),
+      ...current.customers.map((c) => normalizeWa(c.waNumber)),
+    ]);
+    fresh.leads.forEach((l) => {
+      if (!existingLeadWa.has(normalizeWa(l.waNumber))) {
+        current.leads.unshift(l);
+        inserted.leads++;
+      }
+    });
+
+    const existingOrdCodes = new Set(current.orders.map((o) => o.orderCode));
+    fresh.orders.forEach((o) => {
+      if (!existingOrdCodes.has(o.orderCode)) {
+        current.orders.unshift(o);
+        inserted.orders++;
+      }
+    });
+
+    const existingInvNums = new Set(current.invoices.map((i) => i.invoiceNumber));
+    fresh.invoices.forEach((i) => {
+      if (!existingInvNums.has(i.invoiceNumber)) {
+        current.invoices.unshift(i);
+        inserted.invoices++;
+      }
+    });
+
+    const existingChatIds = new Set(current.liveChats.map((m) => m.id));
+    fresh.liveChats.forEach((m) => {
+      if (!existingChatIds.has(m.id)) {
+        current.liveChats.push(m);
+        inserted.liveChats++;
+      }
+    });
+
+    const existingMetaPhones = new Set((current.liveChatMeta || []).map((m) => normalizeWa(m.phone)));
+    fresh.liveChatMeta.forEach((m) => {
+      if (!existingMetaPhones.has(normalizeWa(m.phone))) {
+        current.liveChatMeta.push(m);
+      }
+    });
+
+    const existingBcIds = new Set(current.broadcastLogs.map((b) => b.id));
+    fresh.broadcastLogs.forEach((b) => {
+      if (!existingBcIds.has(b.id)) {
+        current.broadcastLogs.unshift(b);
+        inserted.broadcastLogs++;
+      }
+    });
+
+    writeLocalDb(current);
+    return {
+      ok: true,
+      inserted,
+      message: `Data contoh berhasil dimuat: ${inserted.customers} pelanggan, ${inserted.leads} calon pelanggan, ${inserted.orders} pesanan, ${inserted.invoices} nota, ${inserted.liveChats} pesan Live Chat, ${inserted.broadcastLogs} log pesan massal.`,
+    };
   },
 
   /* ---------- PENGATURAN & TIM ADMIN ---------- */
 
   async saveSettings(
     session: AuthSession,
-    payload: Partial<AppSettings> & { newSuperAdminCode?: string }
-  ): Promise<void> {
+    payload: Partial<AppSettings> & {
+      newSuperAdminCode?: string;
+      ogPreviewDataUrl?: string;
+      faviconDataUrl?: string;
+    }
+  ): Promise<{
+    ok?: boolean;
+    ogPreviewUrl?: string;
+    githubSynced?: boolean;
+    githubSyncDetail?: string;
+    message?: string;
+  }> {
     const isSuper = session.user.role === 'SUPER_ADMIN';
     // Non-Super Admin hanya boleh mengirim pengaturan profil bisnis, nota & pratinjau link
-    const safePayload: Partial<AppSettings> & { newSuperAdminCode?: string } = isSuper
+    const safePayload: Partial<AppSettings> & {
+      newSuperAdminCode?: string;
+      ogPreviewDataUrl?: string;
+      faviconDataUrl?: string;
+    } = isSuper
       ? payload
       : {
           businessName: payload.businessName,
@@ -2604,11 +3025,18 @@ export const api = {
           invoiceFooterNote: payload.invoiceFooterNote,
           previewTitle: payload.previewTitle,
           previewDescription: payload.previewDescription,
+          ogPreviewDataUrl: payload.ogPreviewDataUrl,
+          faviconDataUrl: payload.faviconDataUrl,
         };
 
     if (session.mode === 'GAS' && isGasConnected()) {
-      await callGas('saveSettings', safePayload as Record<string, unknown>, session.token);
-      return;
+      return callGas<{
+        ok?: boolean;
+        ogPreviewUrl?: string;
+        githubSynced?: boolean;
+        githubSyncDetail?: string;
+        message?: string;
+      }>('saveSettings', safePayload as Record<string, unknown>, session.token);
     }
     const db = readLocalDb();
     const cleanedFolder =
@@ -2616,15 +3044,17 @@ export const api = {
         ? extractDriveFolderId(safePayload.driveFolderId)
         : db.settings.driveFolderId;
 
-    const beforeSettings = { ...db.settings, waGatewayToken: '***', waDeviceKey: '***' };
+    const beforeSettings = { ...db.settings, waGatewayToken: '***', waDeviceKey: '***', githubToken: '***' };
+    const { ogPreviewDataUrl, faviconDataUrl: _faviconDataUrl, newSuperAdminCode, ...settingsPatch } = safePayload;
     db.settings = {
       ...db.settings,
-      ...safePayload,
-      whatsappAdmin: safePayload.whatsappAdmin ? normalizeWa(safePayload.whatsappAdmin) : db.settings.whatsappAdmin,
+      ...settingsPatch,
+      whatsappAdmin: settingsPatch.whatsappAdmin ? normalizeWa(settingsPatch.whatsappAdmin) : db.settings.whatsappAdmin,
       driveFolderId: cleanedFolder,
+      ogPreviewUrl: ogPreviewDataUrl || settingsPatch.ogPreviewUrl || db.settings.ogPreviewUrl || '',
     };
-    if (isSuper && safePayload.newSuperAdminCode && safePayload.newSuperAdminCode.trim().length >= 1) {
-      localStorage.setItem(STORAGE_KEYS.LOCAL_SUPER_CODE, safePayload.newSuperAdminCode.trim());
+    if (isSuper && newSuperAdminCode && newSuperAdminCode.trim().length >= 1) {
+      localStorage.setItem(STORAGE_KEYS.LOCAL_SUPER_CODE, newSuperAdminCode.trim());
     }
     pushLocalHistory(
       db,
@@ -2636,9 +3066,15 @@ export const api = {
       'Memperbarui pengaturan profil bisnis, nota, atau koneksi layanan.',
       'Pengaturan diperbarui',
       beforeSettings,
-      { ...db.settings, waGatewayToken: '***', waDeviceKey: '***' }
+      { ...db.settings, waGatewayToken: '***', waDeviceKey: '***', githubToken: '***' }
     );
     writeLocalDb(db);
+    return {
+      ok: true,
+      ogPreviewUrl: db.settings.ogPreviewUrl || '',
+      githubSynced: false,
+      message: 'Pengaturan dan pratinjau tautan berhasil disimpan.',
+    };
   },
 
   async uploadDriveAsset(
