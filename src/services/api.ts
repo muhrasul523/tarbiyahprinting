@@ -5,8 +5,10 @@ import type {
   AppNotification,
   AppSettings,
   AuthSession,
+  BackupStatusResponse,
   BroadcastLog,
   Customer,
+  DiscountType,
   Gender,
   Invoice,
   Lead,
@@ -25,6 +27,7 @@ import type {
   WapiValidationItem,
 } from '../types';
 import {
+  computeOrderPricing,
   extractDriveFolderId,
   formatGenderLabel,
   getOrderStatusMeta,
@@ -1869,7 +1872,9 @@ export const api = {
       customerWa: string;
       customerAddress: string;
       items: OrderItem[];
-      discount: number;
+      discountType?: DiscountType;
+      discountValue?: number;
+      discount?: number;
       paymentStatus: PaymentStatus;
       dpAmount: number;
       orderStatus: OrderStatus;
@@ -1878,8 +1883,13 @@ export const api = {
   ): Promise<{ order: Order; invoice: Invoice; waDispatch?: WaDispatchStatus }> {
     const waCheck = validateIndonesianMobile(payload.customerWa);
     if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp pelanggan tidak valid.');
+    const calc = computeOrderPricing(payload.items, payload.discountType, payload.discountValue, payload.discount);
     const cleanPayload = {
       ...payload,
+      items: calc.items,
+      discountType: calc.discountType,
+      discountValue: calc.discountValue,
+      discount: calc.discount,
       customerWa: waCheck.normalized,
       customerGender: normalizeGender(payload.customerGender),
     };
@@ -1896,29 +1906,41 @@ export const api = {
 
   async updateOrder(
     session: AuthSession,
-    payload: Partial<Order> & { id: string; notifyWa?: boolean }
-  ): Promise<{ order: Order; waNotified?: boolean }> {
+    payload: Partial<Order> & { id: string; notifyWa?: boolean; issueInvoice?: boolean; invoiceNote?: string }
+  ): Promise<{ order: Order; invoice?: Invoice | null; waNotified?: boolean }> {
     if (payload.customerWa) {
       const waCheck = validateIndonesianMobile(payload.customerWa);
       if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp tidak valid.');
       payload = { ...payload, customerWa: waCheck.normalized };
     }
     if (session.mode === 'GAS' && isGasConnected()) {
-      return callGas<{ order: Order; waNotified?: boolean }>('updateOrder', payload as Record<string, unknown>, session.token);
+      return callGas<{ order: Order; invoice?: Invoice | null; waNotified?: boolean }>(
+        'updateOrder',
+        payload as Record<string, unknown>,
+        session.token
+      );
     }
     const db = readLocalDb();
     let updatedOrder: Order | null = null;
     let beforeOrder: Order | null = null;
+    let createdInvoice: Invoice | null = null;
+    const pricingChanged =
+      (Array.isArray(payload.items) && payload.items.length > 0) ||
+      payload.discountType !== undefined ||
+      payload.discountValue !== undefined ||
+      payload.discount !== undefined;
 
     db.orders = db.orders.map((o) => {
       if (o.id !== payload.id) return o;
       beforeOrder = { ...o };
       const now = new Date().toISOString();
-      const items = payload.items && payload.items.length > 0 ? payload.items : o.items;
-      const totalQty = items.reduce((s, it) => s + Number(it.qty || 0), 0);
-      const subtotal = items.reduce((s, it) => s + Number(it.subtotal || 0), 0);
-      const discount = payload.discount !== undefined ? Math.max(0, Number(payload.discount)) : o.discount;
-      const grandTotal = Math.max(0, subtotal - discount);
+      const sourceItems = payload.items && payload.items.length > 0 ? payload.items : o.items;
+      const calc = computeOrderPricing(
+        sourceItems,
+        payload.discountType !== undefined ? payload.discountType : o.discountType,
+        payload.discountValue !== undefined ? payload.discountValue : o.discountValue,
+        payload.discount !== undefined ? payload.discount : o.discount
+      );
       const nextStatus = payload.orderStatus ? normalizeOrderStatus(payload.orderStatus) : o.orderStatus;
       const nextNote = payload.statusNote !== undefined ? payload.statusNote : o.statusNote;
       const statusChanged = nextStatus !== o.orderStatus;
@@ -1932,6 +1954,19 @@ export const api = {
         });
       }
 
+      let nextPaid = o.paidAmount;
+      let nextPayStatus: PaymentStatus = o.paymentStatus;
+      if (pricingChanged) {
+        if (o.paymentStatus === 'LUNAS') {
+          nextPaid = calc.grandTotal;
+        } else if (nextPaid > calc.grandTotal) {
+          nextPaid = calc.grandTotal;
+          nextPayStatus = calc.grandTotal > 0 ? 'LUNAS' : 'BELUM_BAYAR';
+        } else if (nextPaid > 0 && nextPaid >= calc.grandTotal) {
+          nextPayStatus = 'LUNAS';
+        }
+      }
+
       updatedOrder = {
         ...o,
         ...payload,
@@ -1941,12 +1976,18 @@ export const api = {
         orderStatus: nextStatus,
         statusNote: nextNote,
         statusHistory: nextHistory,
-        items,
-        totalQty,
-        subtotal,
-        discount,
-        grandTotal,
-        remainingAmount: Math.max(0, grandTotal - o.paidAmount),
+        items: calc.items,
+        totalQty: calc.totalQty,
+        grossTotal: calc.grossTotal,
+        itemDiscountTotal: calc.itemDiscountTotal,
+        subtotal: calc.subtotal,
+        discountType: calc.discountType,
+        discountValue: calc.discountValue,
+        discount: calc.discount,
+        grandTotal: calc.grandTotal,
+        paidAmount: nextPaid,
+        paymentStatus: nextPayStatus,
+        remainingAmount: Math.max(0, calc.grandTotal - nextPaid),
         updatedAt: now,
       };
       return updatedOrder;
@@ -1955,6 +1996,41 @@ export const api = {
     if (!updatedOrder || !beforeOrder) throw new Error('Pesanan tidak ditemukan.');
     const finalOrder: Order = updatedOrder;
     const prevOrder: Order = beforeOrder;
+
+    if (pricingChanged && payload.issueInvoice) {
+      const prevVersions = db.invoices.filter((inv) => inv.orderId === finalOrder.id);
+      const nextVersion = prevVersions.reduce((m, i) => Math.max(m, i.version), 0) + 1;
+      const invNumber = `${finalOrder.orderCode.replace('TP-', 'NOTA-')}-V${nextVersion}`;
+      createdInvoice = {
+        id: `INV-${Date.now().toString(36).toUpperCase()}`,
+        invoiceNumber: invNumber,
+        orderId: finalOrder.id,
+        orderCode: finalOrder.orderCode,
+        version: nextVersion,
+        paymentStatus: finalOrder.paymentStatus,
+        customerName: finalOrder.customerName,
+        customerWa: finalOrder.customerWa,
+        items: finalOrder.items,
+        totalQty: finalOrder.totalQty,
+        grossTotal: finalOrder.grossTotal,
+        itemDiscountTotal: finalOrder.itemDiscountTotal,
+        subtotal: finalOrder.subtotal,
+        discountType: finalOrder.discountType,
+        discountValue: finalOrder.discountValue,
+        discount: finalOrder.discount,
+        grandTotal: finalOrder.grandTotal,
+        paidAmount: finalOrder.paidAmount,
+        remainingAmount: finalOrder.remainingAmount,
+        issuedAt: finalOrder.updatedAt,
+        issuedBy: session.user.name,
+        driveFileId: '',
+        driveFileUrl: '',
+        sentStatus: 'BELUM_DIKIRIM',
+        sentAt: '',
+        notes: payload.invoiceNote?.trim() || 'Pembaruan harga/diskon & potongan pesanan.',
+      };
+      db.invoices.unshift(createdInvoice);
+    }
 
     recalculateLocalCustomerStats(db, finalOrder.customerWa);
     if (prevOrder.customerWa !== finalOrder.customerWa) {
@@ -1969,6 +2045,11 @@ export const api = {
     }
     if (prevOrder.statusNote !== finalOrder.statusNote && finalOrder.statusNote) {
       diffs.push(`Catatan Tahap: "${prevOrder.statusNote || '-'}" → "${finalOrder.statusNote}"`);
+    }
+    if (prevOrder.discount !== finalOrder.discount) {
+      diffs.push(
+        `Diskon/Potongan Total: Rp ${prevOrder.discount.toLocaleString('id-ID')} → Rp ${finalOrder.discount.toLocaleString('id-ID')}`
+      );
     }
     if (prevOrder.grandTotal !== finalOrder.grandTotal) {
       diffs.push(`Total: Rp ${prevOrder.grandTotal.toLocaleString('id-ID')} → Rp ${finalOrder.grandTotal.toLocaleString('id-ID')}`);
@@ -1990,7 +2071,7 @@ export const api = {
     );
 
     writeLocalDb(db);
-    return { order: finalOrder, waNotified: false };
+    return { order: finalOrder, invoice: createdInvoice, waNotified: false };
   },
 
   async updateOrderPayment(
@@ -2045,6 +2126,12 @@ export const api = {
       customerWa: updatedOrder.customerWa,
       items: updatedOrder.items,
       totalQty: updatedOrder.totalQty,
+      grossTotal: updatedOrder.grossTotal,
+      itemDiscountTotal: updatedOrder.itemDiscountTotal,
+      subtotal: updatedOrder.subtotal,
+      discountType: updatedOrder.discountType,
+      discountValue: updatedOrder.discountValue,
+      discount: updatedOrder.discount,
       grandTotal: updatedOrder.grandTotal,
       paidAmount: updatedOrder.paidAmount,
       remainingAmount: updatedOrder.remainingAmount,
@@ -3043,6 +3130,10 @@ export const api = {
       isSuper && safePayload.driveFolderId !== undefined
         ? extractDriveFolderId(safePayload.driveFolderId)
         : db.settings.driveFolderId;
+    const cleanedBackupFolder =
+      isSuper && safePayload.backupFolderId !== undefined
+        ? extractDriveFolderId(safePayload.backupFolderId)
+        : db.settings.backupFolderId;
 
     const beforeSettings = { ...db.settings, waGatewayToken: '***', waDeviceKey: '***', githubToken: '***' };
     const { ogPreviewDataUrl, faviconDataUrl: _faviconDataUrl, newSuperAdminCode, ...settingsPatch } = safePayload;
@@ -3051,6 +3142,11 @@ export const api = {
       ...settingsPatch,
       whatsappAdmin: settingsPatch.whatsappAdmin ? normalizeWa(settingsPatch.whatsappAdmin) : db.settings.whatsappAdmin,
       driveFolderId: cleanedFolder,
+      backupFolderId: cleanedBackupFolder,
+      backupRetentionDays:
+        isSuper && settingsPatch.backupRetentionDays !== undefined
+          ? Math.min(90, Math.max(1, Number(settingsPatch.backupRetentionDays || 14)))
+          : db.settings.backupRetentionDays || 14,
       ogPreviewUrl: ogPreviewDataUrl || settingsPatch.ogPreviewUrl || db.settings.ogPreviewUrl || '',
     };
     if (isSuper && newSuperAdminCode && newSuperAdminCode.trim().length >= 1) {
@@ -3085,6 +3181,66 @@ export const api = {
       return callGas<{ fileUrl: string; fileId: string }>('uploadDriveAsset', payload, session.token);
     }
     return { fileUrl: payload.base64 };
+  },
+
+  /* ---------- BACKUP OTOMATIS SPREADSHEET (SUPER ADMIN) ---------- */
+
+  async getBackupStatus(
+    session: AuthSession,
+    backupFolderId?: string
+  ): Promise<BackupStatusResponse> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<BackupStatusResponse>(
+        'getBackupStatus',
+        backupFolderId ? { backupFolderId: extractDriveFolderId(backupFolderId) } : {},
+        session.token
+      );
+    }
+    const db = readLocalDb();
+    return {
+      ok: true,
+      backupFolderId: extractDriveFolderId(backupFolderId || db.settings.backupFolderId || ''),
+      backupEnabled: Boolean(db.settings.backupEnabled),
+      triggerActive: false,
+      retentionDays: db.settings.backupRetentionDays || 14,
+      lastRunAt: db.settings.backupLastRunAt || '',
+      lastFileName: db.settings.backupLastFileName || '',
+      lastFileUrl: db.settings.backupLastFileUrl || '',
+      files: [],
+      message: 'Hubungkan URL Web App Google Apps Script terlebih dahulu agar jadwal backup otomatis pukul 00.00 ke Google Drive dapat berjalan.',
+    };
+  },
+
+  async configureBackupTrigger(
+    session: AuthSession,
+    payload: { enabled: boolean; backupFolderId?: string; retentionDays?: number }
+  ): Promise<BackupStatusResponse> {
+    const cleanFolder = extractDriveFolderId(payload.backupFolderId || '');
+    const retentionDays = Math.min(90, Math.max(1, Number(payload.retentionDays || 14)));
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<BackupStatusResponse>(
+        'configureBackupTrigger',
+        { enabled: payload.enabled, backupFolderId: cleanFolder, retentionDays },
+        session.token
+      );
+    }
+    throw new Error('Aktifkan koneksi Google Apps Script (Web App) terlebih dahulu agar jadwal backup 00.00 dapat dipasang di Google Drive.');
+  },
+
+  async runBackupNow(
+    session: AuthSession,
+    payload?: { backupFolderId?: string; retentionDays?: number }
+  ): Promise<BackupStatusResponse & { trashedCount?: number }> {
+    const cleanFolder = extractDriveFolderId(payload?.backupFolderId || '');
+    const retentionDays = Math.min(90, Math.max(1, Number(payload?.retentionDays || 14)));
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<BackupStatusResponse & { trashedCount?: number }>(
+        'runBackupNow',
+        { backupFolderId: cleanFolder, retentionDays },
+        session.token
+      );
+    }
+    throw new Error('Hubungkan URL Web App Google Apps Script terlebih dahulu untuk menyalin Spreadsheet ke Google Drive.');
   },
 
   async saveAdmin(session: AuthSession, admin: Partial<AdminUser>): Promise<{ admin: AdminUser }> {
@@ -3208,6 +3364,8 @@ function createLocalOrder(
     customerWa: string;
     customerAddress?: string;
     items: OrderItem[];
+    discountType?: DiscountType;
+    discountValue?: number;
     discount?: number;
     paymentStatus?: PaymentStatus;
     dpAmount?: number;
@@ -3225,16 +3383,12 @@ function createLocalOrder(
   if (!payload.items.length) throw new Error('Pilih minimal satu produk terlebih dahulu.');
 
   const wa = waCheck.normalized;
-  const normalizedItems = payload.items.map((it) => {
-    const qty = Math.max(1, Number(it.qty || 1));
-    const unitPrice = Math.max(0, Number(it.unitPrice || 0));
-    return { ...it, qty, unitPrice, subtotal: qty * unitPrice };
-  });
-
-  const totalQty = normalizedItems.reduce((s, it) => s + it.qty, 0);
-  const subtotal = normalizedItems.reduce((s, it) => s + it.subtotal, 0);
-  const discount = Math.max(0, Number(payload.discount || 0));
-  const grandTotal = Math.max(0, subtotal - discount);
+  const pricing = computeOrderPricing(payload.items, payload.discountType, payload.discountValue, payload.discount);
+  const normalizedItems = pricing.items;
+  const totalQty = pricing.totalQty;
+  const subtotal = pricing.subtotal;
+  const discount = pricing.discount;
+  const grandTotal = pricing.grandTotal;
   const paymentStatus: PaymentStatus = source === 'WEB' ? 'BELUM_BAYAR' : payload.paymentStatus || 'BELUM_BAYAR';
   const paidAmount =
     paymentStatus === 'LUNAS'
@@ -3262,7 +3416,11 @@ function createLocalOrder(
     customerAddress: (payload.customerAddress || '').trim(),
     items: normalizedItems,
     totalQty,
+    grossTotal: pricing.grossTotal,
+    itemDiscountTotal: pricing.itemDiscountTotal,
     subtotal,
+    discountType: pricing.discountType,
+    discountValue: pricing.discountValue,
     discount,
     grandTotal,
     dpAmount: paymentStatus === 'DP' ? paidAmount : 0,
@@ -3299,6 +3457,12 @@ function createLocalOrder(
     customerWa: order.customerWa,
     items: normalizedItems,
     totalQty,
+    grossTotal: pricing.grossTotal,
+    itemDiscountTotal: pricing.itemDiscountTotal,
+    subtotal,
+    discountType: pricing.discountType,
+    discountValue: pricing.discountValue,
+    discount,
     grandTotal,
     paidAmount,
     remainingAmount,

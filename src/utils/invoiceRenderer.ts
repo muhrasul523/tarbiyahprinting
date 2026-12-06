@@ -1,5 +1,13 @@
 import type { AppSettings, Invoice } from '../types';
-import { formatDateId, formatNumber, formatRupiah, formatWaDisplay, getPaymentStatusMeta } from './formatters';
+import {
+  computeOrderPricing,
+  formatDateId,
+  formatDiscountLabel,
+  formatNumber,
+  formatRupiah,
+  formatWaDisplay,
+  getPaymentStatusMeta,
+} from './formatters';
 
 function loadImage(src: string): Promise<HTMLImageElement | null> {
   if (!src) return Promise.resolve(null);
@@ -34,10 +42,14 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number)
  * directly on an HTML5 Canvas so it downloads cleanly on mobile & desktop for WhatsApp sharing.
  */
 export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSettings): Promise<string> {
+  const pricing = computeOrderPricing(invoice.items, invoice.discountType, invoice.discountValue, invoice.discount);
   const width = 1200;
-  const rowHeight = 58;
+  const itemHeights = pricing.items.map((it) => (it.discountAmount && it.discountAmount > 0 ? 74 : 58));
+  const totalItemsHeight = itemHeights.reduce((s, h) => s + h, 0);
+  const extraSummaryRows = (pricing.itemDiscountTotal > 0 ? 2 : 0) + (pricing.discount > 0 ? 2 : 0);
+  const summaryBoxHeight = 178 + extraSummaryRows * 34;
   const bankRows = Math.max(1, settings.bankAccounts?.length || 0);
-  const baseHeight = 980 + invoice.items.length * rowHeight + bankRows * 38;
+  const baseHeight = 960 + totalItemsHeight + extraSummaryRows * 34 + bankRows * 38;
   const height = Math.max(1380, baseHeight);
 
   const canvas = document.createElement('canvas');
@@ -196,38 +208,64 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
 
   y += 50;
 
-  invoice.items.forEach((item, idx) => {
+  pricing.items.forEach((item, idx) => {
+    const rh = itemHeights[idx] || 58;
+    const itemDisc = formatDiscountLabel(item.discountType, item.discountValue, item.discountAmount);
+    const gross = item.grossSubtotal ?? item.qty * item.unitPrice;
     if (idx % 2 === 1) {
       ctx.fillStyle = slate50;
-      ctx.fillRect(padX, y, tableW, rowHeight);
+      ctx.fillRect(padX, y, tableW, rh);
     }
     ctx.strokeStyle = slate200;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(padX, y + rowHeight);
-    ctx.lineTo(width - padX, y + rowHeight);
+    ctx.moveTo(padX, y + rh);
+    ctx.lineTo(width - padX, y + rh);
     ctx.stroke();
 
     ctx.fillStyle = slate900;
     ctx.font = '600 16px Montserrat, sans-serif';
     const prodText = item.productName.length > 34 ? `${item.productName.slice(0, 32)}…` : item.productName;
-    ctx.fillText(prodText, colX.produk, y + 35);
+    ctx.fillText(prodText, colX.produk, y + (itemDisc ? 30 : 35));
+    if (itemDisc) {
+      ctx.fillStyle = red;
+      ctx.font = '700 13px Montserrat, sans-serif';
+      ctx.fillText(itemDisc, colX.produk, y + 54);
+    }
 
     ctx.fillStyle = slate600;
     ctx.font = '500 14px Montserrat, sans-serif';
     const specText = (item.sizeSpec || '-').length > 28 ? `${item.sizeSpec.slice(0, 26)}…` : item.sizeSpec || '-';
-    ctx.fillText(specText, colX.ukuran, y + 35);
+    ctx.fillText(specText, colX.ukuran, y + (itemDisc ? 36 : 35));
 
     ctx.textAlign = 'right';
     ctx.fillStyle = slate900;
     ctx.font = '600 16px "JetBrains Mono", monospace';
-    ctx.fillText(`${formatNumber(item.qty)} ${item.unit || ''}`.trim(), colX.qty, y + 35);
-    ctx.fillText(formatRupiah(item.unitPrice), colX.harga, y + 35);
-    ctx.font = '700 16px "JetBrains Mono", monospace';
-    ctx.fillText(formatRupiah(item.subtotal), colX.subtotal, y + 35);
+    ctx.fillText(`${formatNumber(item.qty)} ${item.unit || ''}`.trim(), colX.qty, y + (itemDisc ? 36 : 35));
+    ctx.fillText(formatRupiah(item.unitPrice), colX.harga, y + (itemDisc ? 36 : 35));
+    if (itemDisc) {
+      ctx.fillStyle = '#94A3B8';
+      ctx.font = '500 13px "JetBrains Mono", monospace';
+      const grossText = formatRupiah(gross);
+      ctx.fillText(grossText, colX.subtotal, y + 28);
+      const gw = ctx.measureText(grossText).width;
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(colX.subtotal - gw, y + 23);
+      ctx.lineTo(colX.subtotal, y + 23);
+      ctx.stroke();
+
+      ctx.fillStyle = slate900;
+      ctx.font = '700 16px "JetBrains Mono", monospace';
+      ctx.fillText(formatRupiah(item.subtotal), colX.subtotal, y + 53);
+    } else {
+      ctx.font = '700 16px "JetBrains Mono", monospace';
+      ctx.fillText(formatRupiah(item.subtotal), colX.subtotal, y + 35);
+    }
     ctx.textAlign = 'left';
 
-    y += rowHeight;
+    y += rh;
   });
 
   // Summary Block
@@ -235,7 +273,7 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
   const summaryLeftX = width - padX - 440;
   ctx.fillStyle = slate50;
   ctx.beginPath();
-  ctx.roundRect(summaryLeftX, y, 440, 178, 16);
+  ctx.roundRect(summaryLeftX, y, 440, summaryBoxHeight, 16);
   ctx.fill();
   ctx.strokeStyle = slate200;
   ctx.stroke();
@@ -251,13 +289,31 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
     ctx.textAlign = 'left';
   };
 
-  drawSummaryRow('Total Jumlah / Qty', `${formatNumber(invoice.totalQty)} item`, y + 36);
-  drawSummaryRow('Total Tagihan', formatRupiah(invoice.grandTotal), y + 72, true, navy);
-  drawSummaryRow('Sudah Dibayar', formatRupiah(invoice.paidAmount), y + 112, false, '#059669');
+  let sRowY = y + 36;
+  drawSummaryRow('Total Jumlah / Qty', `${formatNumber(invoice.totalQty)} item`, sRowY);
+  sRowY += 34;
+  if (pricing.itemDiscountTotal > 0) {
+    drawSummaryRow('Harga Awal', formatRupiah(pricing.grossTotal), sRowY, false, slate600);
+    sRowY += 34;
+    drawSummaryRow('Diskon / Potongan Item', `-${formatRupiah(pricing.itemDiscountTotal)}`, sRowY, false, red);
+    sRowY += 34;
+  }
+  if (pricing.discount > 0) {
+    drawSummaryRow('Subtotal', formatRupiah(pricing.subtotal), sRowY, false, slate900);
+    sRowY += 34;
+    const totalDiscTitle =
+      pricing.discountType === 'PERCENT' ? `Diskon Total (${pricing.discountValue}%)` : 'Potongan Harga Total';
+    drawSummaryRow(totalDiscTitle, `-${formatRupiah(pricing.discount)}`, sRowY, false, red);
+    sRowY += 34;
+  }
+  drawSummaryRow('Total Tagihan', formatRupiah(invoice.grandTotal), sRowY + 4, true, navy);
+  sRowY += 40;
+  drawSummaryRow('Sudah Dibayar', formatRupiah(invoice.paidAmount), sRowY, false, '#059669');
+  sRowY += 38;
   drawSummaryRow(
     'Sisa Tagihan',
     formatRupiah(invoice.remainingAmount),
-    y + 150,
+    sRowY,
     true,
     invoice.remainingAmount > 0 ? red : '#059669'
   );
@@ -266,7 +322,7 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
   const bankBoxW = tableW - 470;
   ctx.fillStyle = '#FFFFFF';
   ctx.beginPath();
-  ctx.roundRect(padX, y, bankBoxW, 178, 16);
+  ctx.roundRect(padX, y, bankBoxW, summaryBoxHeight, 16);
   ctx.fill();
   ctx.strokeStyle = slate200;
   ctx.stroke();
@@ -294,7 +350,7 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
   }
 
   // Notes & Authorization Stamp Area
-  y += 216;
+  y += summaryBoxHeight + 38;
   ctx.fillStyle = slate600;
   ctx.font = '500 14px Montserrat, sans-serif';
   if (invoice.notes) {

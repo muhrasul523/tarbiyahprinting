@@ -43,7 +43,7 @@ var TP_CONFIG = {
 var TP_HEADERS = {
   Orders: [
     'id', 'order_code', 'source', 'customer_name', 'customer_gender', 'customer_wa',
-    'customer_address', 'items_json', 'total_qty', 'subtotal', 'discount',
+    'customer_address', 'items_json', 'total_qty', 'subtotal', 'discount_type', 'discount_value', 'discount',
     'grand_total', 'dp_amount', 'paid_amount', 'remaining_amount',
     'payment_status', 'order_status', 'status_note', 'status_history_json',
     'notes', 'created_by', 'created_at', 'updated_at'
@@ -56,7 +56,8 @@ var TP_HEADERS = {
   Invoices: [
     'id', 'invoice_number', 'order_id', 'order_code', 'version',
     'payment_status', 'customer_name', 'customer_wa', 'items_json',
-    'total_qty', 'grand_total', 'paid_amount', 'remaining_amount',
+    'total_qty', 'subtotal', 'discount_type', 'discount_value', 'discount',
+    'grand_total', 'paid_amount', 'remaining_amount',
     'issued_at', 'issued_by', 'drive_file_id', 'drive_file_url',
     'sent_status', 'sent_at', 'notes'
   ],
@@ -563,6 +564,15 @@ function doPost(e) {
       case 'seedDummyData':
         requireAuth_(token, 'SUPER_ADMIN');
         return jsonResponse_(handleSeedDummyData_(session));
+      case 'getBackupStatus':
+        requireAuth_(token, 'SUPER_ADMIN');
+        return jsonResponse_(handleGetBackupStatus_(data));
+      case 'configureBackupTrigger':
+        requireAuth_(token, 'SUPER_ADMIN');
+        return jsonResponse_(handleConfigureBackupTrigger_(data, session));
+      case 'runBackupNow':
+        requireAuth_(token, 'SUPER_ADMIN');
+        return jsonResponse_(handleRunBackupNow_(data, session));
       default:
         return jsonResponse_({ ok: false, error: 'Aksi POST tidak dikenal: ' + action });
     }
@@ -1038,6 +1048,12 @@ function handleGetAdminBootstrap_(session) {
     settingsOut.githubRepo = settingsMap.github_repo || '';
     settingsOut.githubBranch = settingsMap.github_branch || 'main';
     settingsOut.githubToken = settingsMap.github_token || '';
+    settingsOut.backupFolderId = settingsMap.backup_folder_id || '';
+    settingsOut.backupEnabled = isTruthy_(settingsMap.backup_enabled);
+    settingsOut.backupRetentionDays = Math.min(90, Math.max(1, Number(settingsMap.backup_retention_days || 14)));
+    settingsOut.backupLastRunAt = settingsMap.backup_last_run_at || '';
+    settingsOut.backupLastFileName = settingsMap.backup_last_file_name || '';
+    settingsOut.backupLastFileUrl = settingsMap.backup_last_file_url || '';
     admins = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS)).map(formatAdminOut_);
   } else if (isOwner) {
     admins = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS))
@@ -1100,28 +1116,14 @@ function handleCreateOrder_(data, source, actorName, session) {
     if (items.length === 0) throw new Error('Minimal satu produk harus dipilih.');
 
     var customerWa = waCheck.normalized;
-    var totalQty = 0;
-    var subtotal = 0;
-    var normalizedItems = [];
-    for (var i = 0; i < items.length; i++) {
-      var qty = Math.max(1, Number(items[i].qty || 1));
-      var unitPrice = Math.max(0, Number(items[i].unitPrice || 0));
-      var lineSub = qty * unitPrice;
-      totalQty += qty;
-      subtotal += lineSub;
-      normalizedItems.push({
-        productId: String(items[i].productId || ''),
-        productName: String(items[i].productName || 'Produk Custom'),
-        sizeSpec: String(items[i].sizeSpec || '-'),
-        qty: qty,
-        unit: String(items[i].unit || 'pcs'),
-        unitPrice: unitPrice,
-        subtotal: lineSub
-      });
-    }
-
-    var discount = Math.max(0, Number(data.discount || 0));
-    var grandTotal = Math.max(0, subtotal - discount);
+    var pricing = computeOrderPricing_(items, data.discountType, data.discountValue, data.discount);
+    var normalizedItems = pricing.items;
+    var totalQty = pricing.totalQty;
+    var subtotal = pricing.subtotal;
+    var discountType = pricing.discountType;
+    var discountValue = pricing.discountValue;
+    var discount = pricing.discount;
+    var grandTotal = pricing.grandTotal;
     var paymentStatus = String(data.paymentStatus || 'BELUM_BAYAR').toUpperCase();
     if (source === 'WEB') paymentStatus = 'BELUM_BAYAR';
 
@@ -1151,6 +1153,8 @@ function handleCreateOrder_(data, source, actorName, session) {
       items_json: JSON.stringify(normalizedItems),
       total_qty: totalQty,
       subtotal: subtotal,
+      discount_type: discountType,
+      discount_value: discountValue,
       discount: discount,
       grand_total: grandTotal,
       dp_amount: paymentStatus === 'DP' ? paidAmount : 0,
@@ -1261,40 +1265,65 @@ function handleUpdateOrder_(data, session) {
       }
     }
 
-    if (Array.isArray(data.items) && data.items.length > 0) {
-      var totalQty = 0;
-      var subtotal = 0;
-      var normalizedItems = data.items.map(function (it) {
-        var qty = Math.max(1, Number(it.qty || 1));
-        var unitPrice = Math.max(0, Number(it.unitPrice || 0));
-        var sub = qty * unitPrice;
-        totalQty += qty;
-        subtotal += sub;
-        return {
-          productId: String(it.productId || ''),
-          productName: String(it.productName || 'Produk Custom'),
-          sizeSpec: String(it.sizeSpec || '-'),
-          qty: qty,
-          unit: String(it.unit || 'pcs'),
-          unitPrice: unitPrice,
-          subtotal: sub
-        };
-      });
-      var discount = data.discount !== undefined ? Math.max(0, Number(data.discount)) : Number(existing.discount || 0);
-      var grandTotal = Math.max(0, subtotal - discount);
-      var paid = Number(existing.paid_amount || 0);
-      patch.items_json = JSON.stringify(normalizedItems);
-      patch.total_qty = totalQty;
-      patch.subtotal = subtotal;
-      patch.discount = discount;
-      patch.grand_total = grandTotal;
-      patch.remaining_amount = Math.max(0, grandTotal - paid);
+    var pricingChanged =
+      (Array.isArray(data.items) && data.items.length > 0) ||
+      data.discountType !== undefined ||
+      data.discountValue !== undefined ||
+      data.discount !== undefined;
+
+    if (pricingChanged) {
+      var sourceItems = Array.isArray(data.items) && data.items.length > 0
+        ? data.items
+        : safeJsonParse_(existing.items_json, []);
+      var nextDiscType = data.discountType !== undefined ? data.discountType : existing.discount_type;
+      var nextDiscVal = data.discountValue !== undefined ? data.discountValue : existing.discount_value;
+      var nextLegacyDisc = data.discount !== undefined ? data.discount : existing.discount;
+      var calc = computeOrderPricing_(sourceItems, nextDiscType, nextDiscVal, nextLegacyDisc);
+
+      var prevPaid = Number(existing.paid_amount || 0);
+      var prevPayStatus = String(existing.payment_status || 'BELUM_BAYAR').toUpperCase();
+      var nextPaid = prevPaid;
+      var nextPayStatus = prevPayStatus;
+      if (prevPayStatus === 'LUNAS') {
+        nextPaid = calc.grandTotal;
+      } else if (nextPaid > calc.grandTotal) {
+        nextPaid = calc.grandTotal;
+        nextPayStatus = calc.grandTotal > 0 ? 'LUNAS' : 'BELUM_BAYAR';
+      } else if (nextPaid > 0 && nextPaid >= calc.grandTotal) {
+        nextPayStatus = 'LUNAS';
+      }
+
+      patch.items_json = JSON.stringify(calc.items);
+      patch.total_qty = calc.totalQty;
+      patch.subtotal = calc.subtotal;
+      patch.discount_type = calc.discountType;
+      patch.discount_value = calc.discountValue;
+      patch.discount = calc.discount;
+      patch.grand_total = calc.grandTotal;
+      patch.paid_amount = nextPaid;
+      patch.payment_status = nextPayStatus;
+      patch.remaining_amount = Math.max(0, calc.grandTotal - nextPaid);
     }
 
     updateRowByHeaderMap_(ordersSheet, 'id', id, patch);
 
     var updated = Object.assign({}, existing, patch);
     var afterOut = formatOrderOut_(updated);
+    var createdInvoiceOut = null;
+
+    if (pricingChanged && isTruthy_(data.issueInvoice)) {
+      var invoicesSheet = ss.getSheetByName(TP_CONFIG.SHEETS.INVOICES);
+      var allInvoices = readSheetAsObjects_(invoicesSheet);
+      var maxVer = 0;
+      for (var iv = 0; iv < allInvoices.length; iv++) {
+        if (String(allInvoices[iv].order_id) === id) {
+          maxVer = Math.max(maxVer, Number(allInvoices[iv].version || 1));
+        }
+      }
+      var invNote = String(data.invoiceNote || 'Pembaruan harga/diskon & potongan pesanan.').trim();
+      var newInvRow = createInvoiceRecord_(invoicesSheet, updated, maxVer + 1, session.name, invNote);
+      createdInvoiceOut = formatInvoiceOut_(newInvRow);
+    }
 
     // Hitung ulang statistik pelanggan (terutama jumlah pesanan SELESAI)
     recalculateCustomerStats_(ss, normalizeWa_(updated.customer_wa));
@@ -1308,6 +1337,7 @@ function handleUpdateOrder_(data, session) {
         customerWa: beforeOut.customerWa,
         orderStatus: orderStatusLabel_(beforeOut.orderStatus),
         statusNote: beforeOut.statusNote,
+        discount: beforeOut.discount,
         grandTotal: beforeOut.grandTotal,
         notes: beforeOut.notes
       },
@@ -1316,6 +1346,7 @@ function handleUpdateOrder_(data, session) {
         customerWa: afterOut.customerWa,
         orderStatus: orderStatusLabel_(afterOut.orderStatus),
         statusNote: afterOut.statusNote,
+        discount: afterOut.discount,
         grandTotal: afterOut.grandTotal,
         notes: afterOut.notes
       },
@@ -1324,6 +1355,7 @@ function handleUpdateOrder_(data, session) {
         customerWa: 'Nomor WA',
         orderStatus: 'Status Pesanan',
         statusNote: 'Catatan Progres',
+        discount: 'Diskon/Potongan Total',
         grandTotal: 'Total Tagihan',
         notes: 'Catatan'
       }
@@ -1356,7 +1388,7 @@ function handleUpdateOrder_(data, session) {
       dispatchWhatsAppViaGateway_(settingsMap, afterOut.customerWa, waMsg, '');
     }
 
-    return { ok: true, order: afterOut };
+    return { ok: true, order: afterOut, invoice: createdInvoiceOut };
   });
 }
 
@@ -1578,6 +1610,10 @@ function createInvoiceRecord_(invoicesSheet, orderRow, version, actorName, notes
     customer_wa: normalizeWa_(orderRow.customer_wa),
     items_json: orderRow.items_json,
     total_qty: Number(orderRow.total_qty || 0),
+    subtotal: Number(orderRow.subtotal || orderRow.grand_total || 0),
+    discount_type: normalizeDiscountType_(orderRow.discount_type || (Number(orderRow.discount || 0) > 0 ? 'AMOUNT' : 'NONE')),
+    discount_value: Number(orderRow.discount_value || orderRow.discount || 0),
+    discount: Number(orderRow.discount || 0),
     grand_total: Number(orderRow.grand_total || 0),
     paid_amount: Number(orderRow.paid_amount || 0),
     remaining_amount: Number(orderRow.remaining_amount || 0),
@@ -2443,8 +2479,10 @@ function sendNewOrderWhatsAppNotifications_(settingsMap, orderRow, items) {
 
   var brand = settingsMap.business_name || 'Tarbiyah Printing';
   var itemLines = items.map(function (it, idx) {
-    return (idx + 1) + '. ' + it.productName + ' (' + it.sizeSpec + ') — ' + it.qty + ' ' + it.unit + ' × Rp ' + formatNumberId_(it.unitPrice);
+    var discNote = formatDiscountText_(it.discountType, it.discountValue, it.discountAmount);
+    return (idx + 1) + '. ' + it.productName + ' (' + it.sizeSpec + ') — ' + it.qty + ' ' + it.unit + ' × Rp ' + formatNumberId_(it.unitPrice) + (discNote ? ' [' + discNote + ']' : '') + ' = Rp ' + formatNumberId_(it.subtotal);
   }).join('\n');
+  var orderDiscNote = formatDiscountText_(orderRow.discount_type, orderRow.discount_value, orderRow.discount);
 
   var customerMsg = [
     "Assalamu'alaikum Bapak/Ibu *" + orderRow.customer_name + '*,',
@@ -2452,17 +2490,19 @@ function sendNewOrderWhatsAppNotifications_(settingsMap, orderRow, items) {
     '',
     'Kode Pesanan: *' + orderRow.order_code + '*',
     itemLines,
+    orderDiscNote ? ('Diskon/Potongan Total: ' + orderDiscNote) : '',
     'Perkiraan Total: *Rp ' + formatNumberId_(orderRow.grand_total) + '*',
     'Status Pembayaran: *' + statusLabel_(orderRow.payment_status) + '*',
     '',
     'Untuk berkas desain, silakan kirim langsung melalui chat WhatsApp ini agar tim kami segera memprosesnya. Terima kasih.'
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 
   var adminMsg = [
     '*PESANAN BARU MASUK — ' + brand + '*',
     'Kode: *' + orderRow.order_code + '* (' + (orderRow.source === 'WEB' ? 'Pesan Mandiri' : 'Input Admin') + ')',
     'Pelanggan: ' + orderRow.customer_name + ' (' + orderRow.customer_wa + ')',
     itemLines,
+    orderDiscNote ? ('Diskon/Potongan Total: ' + orderDiscNote) : '',
     'Total: *Rp ' + formatNumberId_(orderRow.grand_total) + '* (' + statusLabel_(orderRow.payment_status) + ')',
     orderRow.notes ? ('Catatan: ' + orderRow.notes) : ''
   ].filter(Boolean).join('\n');
@@ -3405,7 +3445,7 @@ function handleSaveSettings_(data, session) {
       previewDescription: 'preview_description'
     };
 
-    // Pengaturan backend, Drive, GitHub & WA Gateway (KHUSUS SUPER_ADMIN)
+    // Pengaturan backend, Drive, GitHub, Backup & WA Gateway (KHUSUS SUPER_ADMIN)
     var backendMapping = {
       driveFolderId: 'drive_folder_id',
       waGatewayProvider: 'wa_gateway_provider',
@@ -3415,7 +3455,10 @@ function handleSaveSettings_(data, session) {
       waWebhookAutoReply: 'wa_webhook_auto_reply',
       githubRepo: 'github_repo',
       githubBranch: 'github_branch',
-      githubToken: 'github_token'
+      githubToken: 'github_token',
+      backupFolderId: 'backup_folder_id',
+      backupEnabled: 'backup_enabled',
+      backupRetentionDays: 'backup_retention_days'
     };
 
     var mapping = {};
@@ -3449,8 +3492,15 @@ function handleSaveSettings_(data, session) {
         if (camel === 'waGatewayUrl' && val.trim()) {
           val = validateGatewayBaseUrl_(val);
         }
-        if (camel === 'waWebhookAutoReply') {
+        if (camel === 'waWebhookAutoReply' || camel === 'backupEnabled') {
           val = isTruthy_(data[camel]) ? 'true' : 'false';
+        }
+        if (camel === 'backupRetentionDays') {
+          val = String(Math.min(90, Math.max(1, Number(data[camel] || 14))));
+        }
+        if (camel === 'backupFolderId') {
+          val = extractDriveFolderId_(val);
+          props.setProperty('BACKUP_FOLDER_ID', val);
         }
         if (camel === 'driveFolderId') {
           val = extractDriveFolderId_(val);
@@ -4328,6 +4378,11 @@ function formatProductOut_(r) {
 }
 
 function formatOrderOut_(r) {
+  var rawItems = safeJsonParse_(r.items_json, []);
+  var calc = computeOrderPricing_(rawItems, r.discount_type, r.discount_value, r.discount);
+  var storedSubtotal = r.subtotal !== undefined && r.subtotal !== '' ? Number(r.subtotal) : calc.subtotal;
+  var storedDiscount = r.discount !== undefined && r.discount !== '' ? Number(r.discount) : calc.discount;
+  var storedGrandTotal = r.grand_total !== undefined && r.grand_total !== '' ? Number(r.grand_total) : calc.grandTotal;
   return {
     id: String(r.id),
     orderCode: String(r.order_code || ''),
@@ -4336,11 +4391,15 @@ function formatOrderOut_(r) {
     customerGender: normalizeGender_(r.customer_gender || ''),
     customerWa: normalizeWa_(r.customer_wa || ''),
     customerAddress: String(r.customer_address || ''),
-    items: safeJsonParse_(r.items_json, []),
-    totalQty: Number(r.total_qty || 0),
-    subtotal: Number(r.subtotal || 0),
-    discount: Number(r.discount || 0),
-    grandTotal: Number(r.grand_total || 0),
+    items: calc.items,
+    totalQty: Number(r.total_qty || calc.totalQty || 0),
+    grossTotal: calc.grossTotal,
+    itemDiscountTotal: calc.itemDiscountTotal,
+    subtotal: storedSubtotal,
+    discountType: calc.discountType,
+    discountValue: calc.discountValue,
+    discount: storedDiscount,
+    grandTotal: storedGrandTotal,
     dpAmount: Number(r.dp_amount || 0),
     paidAmount: Number(r.paid_amount || 0),
     remainingAmount: Number(r.remaining_amount || 0),
@@ -4356,6 +4415,11 @@ function formatOrderOut_(r) {
 }
 
 function formatInvoiceOut_(r) {
+  var rawItems = safeJsonParse_(r.items_json, []);
+  var calc = computeOrderPricing_(rawItems, r.discount_type, r.discount_value, r.discount);
+  var storedSubtotal = r.subtotal !== undefined && r.subtotal !== '' ? Number(r.subtotal) : calc.subtotal;
+  var storedDiscount = r.discount !== undefined && r.discount !== '' ? Number(r.discount) : calc.discount;
+  var storedGrandTotal = r.grand_total !== undefined && r.grand_total !== '' ? Number(r.grand_total) : calc.grandTotal;
   return {
     id: String(r.id),
     invoiceNumber: String(r.invoice_number || ''),
@@ -4365,9 +4429,15 @@ function formatInvoiceOut_(r) {
     paymentStatus: String(r.payment_status || 'BELUM_BAYAR'),
     customerName: String(r.customer_name || ''),
     customerWa: normalizeWa_(r.customer_wa || ''),
-    items: safeJsonParse_(r.items_json, []),
-    totalQty: Number(r.total_qty || 0),
-    grandTotal: Number(r.grand_total || 0),
+    items: calc.items,
+    totalQty: Number(r.total_qty || calc.totalQty || 0),
+    grossTotal: calc.grossTotal,
+    itemDiscountTotal: calc.itemDiscountTotal,
+    subtotal: storedSubtotal,
+    discountType: calc.discountType,
+    discountValue: calc.discountValue,
+    discount: storedDiscount,
+    grandTotal: storedGrandTotal,
     paidAmount: Number(r.paid_amount || 0),
     remainingAmount: Number(r.remaining_amount || 0),
     issuedAt: String(r.issued_at || ''),
@@ -4469,6 +4539,433 @@ function formatNotificationOut_(r) {
     isRead: isTruthy_(r.is_read),
     createdAt: String(r.created_at || '')
   };
+}
+
+/* ========================================================================== *
+ * 16. HELPER DISKON (%) & POTONGAN HARGA (RP) — PER ITEM & TOTAL PESANAN
+ * ========================================================================== */
+
+function normalizeDiscountType_(raw) {
+  var s = String(raw || '').trim().toUpperCase();
+  if (s === 'PERCENT' || s === 'PERSEN' || s === '%') return 'PERCENT';
+  if (s === 'AMOUNT' || s === 'POTONGAN' || s === 'NOMINAL' || s === 'RP') return 'AMOUNT';
+  return 'NONE';
+}
+
+function computeOrderItemPricing_(raw) {
+  var qty = Math.max(1, Math.round(Number(raw.qty || 1)));
+  var unitPrice = Math.max(0, Math.round(Number(raw.unitPrice || 0)));
+  var grossSubtotal = qty * unitPrice;
+
+  var discountType = normalizeDiscountType_(raw.discountType);
+  var discountValue = Math.max(0, Number(raw.discountValue || 0));
+  var discountAmount = 0;
+
+  if (discountType === 'PERCENT') {
+    discountValue = Math.min(100, Math.max(0, Math.round(discountValue * 100) / 100));
+    discountAmount = Math.min(grossSubtotal, Math.round((grossSubtotal * discountValue) / 100));
+    if (discountValue <= 0) {
+      discountType = 'NONE';
+      discountValue = 0;
+      discountAmount = 0;
+    }
+  } else if (discountType === 'AMOUNT') {
+    discountValue = Math.min(grossSubtotal, Math.round(discountValue));
+    discountAmount = discountValue;
+    if (discountValue <= 0) {
+      discountType = 'NONE';
+      discountValue = 0;
+      discountAmount = 0;
+    }
+  } else if (Number(raw.discountAmount || 0) > 0) {
+    discountType = 'AMOUNT';
+    discountValue = Math.min(grossSubtotal, Math.round(Number(raw.discountAmount || 0)));
+    discountAmount = discountValue;
+  } else {
+    discountType = 'NONE';
+    discountValue = 0;
+    discountAmount = 0;
+  }
+
+  var subtotal = Math.max(0, grossSubtotal - discountAmount);
+
+  return {
+    productId: String(raw.productId || 'custom'),
+    productName: String(raw.productName || 'Produk Custom'),
+    sizeSpec: String(raw.sizeSpec || '-'),
+    qty: qty,
+    unit: String(raw.unit || 'pcs'),
+    unitPrice: unitPrice,
+    grossSubtotal: grossSubtotal,
+    discountType: discountType,
+    discountValue: discountValue,
+    discountAmount: discountAmount,
+    subtotal: subtotal
+  };
+}
+
+function computeOrderPricing_(rawItems, orderDiscountTypeRaw, orderDiscountValueRaw, legacyDiscountAmount) {
+  var list = Array.isArray(rawItems) ? rawItems : [];
+  var items = [];
+  var totalQty = 0;
+  var grossTotal = 0;
+  var itemDiscountTotal = 0;
+  var subtotal = 0;
+
+  for (var i = 0; i < list.length; i++) {
+    var computed = computeOrderItemPricing_(list[i] || {});
+    items.push(computed);
+    totalQty += computed.qty;
+    grossTotal += computed.grossSubtotal;
+    itemDiscountTotal += computed.discountAmount;
+    subtotal += computed.subtotal;
+  }
+
+  var discountType = normalizeDiscountType_(orderDiscountTypeRaw);
+  var discountValue = Math.max(0, Number(orderDiscountValueRaw || 0));
+  var discount = 0;
+
+  if (discountType === 'NONE' && !orderDiscountTypeRaw && Number(legacyDiscountAmount || 0) > 0) {
+    discountType = 'AMOUNT';
+    discountValue = Number(legacyDiscountAmount || 0);
+  }
+
+  if (discountType === 'PERCENT') {
+    discountValue = Math.min(100, Math.max(0, Math.round(discountValue * 100) / 100));
+    discount = Math.min(subtotal, Math.round((subtotal * discountValue) / 100));
+    if (discountValue <= 0) {
+      discountType = 'NONE';
+      discountValue = 0;
+      discount = 0;
+    }
+  } else if (discountType === 'AMOUNT') {
+    discountValue = Math.min(subtotal, Math.round(discountValue));
+    discount = discountValue;
+    if (discountValue <= 0) {
+      discountType = 'NONE';
+      discountValue = 0;
+      discount = 0;
+    }
+  } else {
+    discountType = 'NONE';
+    discountValue = 0;
+    discount = 0;
+  }
+
+  var grandTotal = Math.max(0, subtotal - discount);
+
+  return {
+    items: items,
+    totalQty: totalQty,
+    grossTotal: grossTotal,
+    itemDiscountTotal: itemDiscountTotal,
+    subtotal: subtotal,
+    discountType: discountType,
+    discountValue: discountValue,
+    discount: discount,
+    grandTotal: grandTotal
+  };
+}
+
+function formatDiscountText_(discountType, discountValue, discountAmount) {
+  var type = normalizeDiscountType_(discountType);
+  var val = Number(discountValue || 0);
+  var amt = Math.round(Number(discountAmount || 0));
+  if (type === 'PERCENT' && val > 0) {
+    return amt > 0 ? ('Diskon ' + val + '% (-Rp ' + formatNumberId_(amt) + ')') : ('Diskon ' + val + '%');
+  }
+  if ((type === 'AMOUNT' && val > 0) || amt > 0) {
+    return 'Potongan -Rp ' + formatNumberId_(amt > 0 ? amt : val);
+  }
+  return '';
+}
+
+/* ========================================================================== *
+ * 17. BACKUP OTOMATIS HARIAN SPREADSHEET (00.00 · RETENSI 14 HARI)
+ *     Murni menyalin seluruh spreadsheet asli ke folder Drive Backup
+ *     dan otomatis memindahkan salinan >14 hari ke Sampah Drive.
+ * ========================================================================== */
+
+/**
+ * Dipanggil otomatis oleh pemicu harian Google Apps Script pukul 00.00.
+ * Fungsi ini murni hanya membuat salinan utuh spreadsheet asli dan membersihkan salinan >14 hari.
+ */
+function runDailySpreadsheetBackup() {
+  return executeSpreadsheetBackup_({ manual: false });
+}
+
+function executeSpreadsheetBackup_(options) {
+  var opts = options || {};
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var settingsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS);
+    var settingsMap = readSettingsMap_(settingsSheet);
+    var props = PropertiesService.getScriptProperties();
+
+    var rawFolderInput = opts.backupFolderId || settingsMap.backup_folder_id || props.getProperty('BACKUP_FOLDER_ID') || '';
+    var folderId = extractDriveFolderId_(rawFolderInput);
+    if (!folderId) {
+      throw new Error('Link atau ID Folder Google Drive Backup belum diatur oleh Super Admin.');
+    }
+
+    var backupFolder;
+    try {
+      backupFolder = DriveApp.getFolderById(folderId);
+    } catch (err) {
+      throw new Error('Folder Google Drive Backup tidak dapat diakses. Pastikan ID/link folder benar dan dimiliki akun Google ini.');
+    }
+
+    var retentionDays = Math.min(90, Math.max(1, Number(opts.retentionDays || settingsMap.backup_retention_days || 14)));
+    var tz = ss.getSpreadsheetTimeZone() || 'Asia/Makassar';
+    var nowDate = new Date();
+    var dateStr = Utilities.formatDate(nowDate, tz, 'yyyy-MM-dd');
+    var timeStr = Utilities.formatDate(nowDate, tz, 'HHmm');
+    var safeBrand = String(settingsMap.business_name || ss.getName() || 'Tarbiyah_Printing')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'Tarbiyah_Printing';
+
+    var baseDailyName = 'BACKUP_' + safeBrand + '_' + dateStr;
+    var targetFileName = opts.manual ? (baseDailyName + '_' + timeStr) : baseDailyName;
+
+    // Jika backup terjadwal harian menemukan file backup dengan tanggal persis sama, pindahkan versi sebelumnya ke Sampah agar 1 hari = 1 salinan bersih
+    if (!opts.manual) {
+      var existingSameDay = backupFolder.getFilesByName(baseDailyName);
+      while (existingSameDay.hasNext()) {
+        var dupFile = existingSameDay.next();
+        if (dupFile.getMimeType() === MimeType.GOOGLE_SHEETS) {
+          dupFile.setTrashed(true);
+        }
+      }
+    }
+
+    // Murni menyalin file Spreadsheet asli beserta seluruh sheet, isi, rumus, dan formatnya
+    var sourceFile = DriveApp.getFileById(ss.getId());
+    var copiedFile = sourceFile.makeCopy(targetFileName, backupFolder);
+
+    // Pembersihan otomatis: hanya kelola file Google Sheets berawalan "BACKUP_" di folder backup ini
+    // Simpan maksimal 14 hari terakhir (dan maksimal 14 file terbaru) — sisanya otomatis dipindahkan ke Sampah Drive
+    var backupFiles = listBackupFilesInFolder_(backupFolder);
+    var cutoffMs = nowDate.getTime() - (retentionDays * 24 * 60 * 60 * 1000);
+    var trashedCount = 0;
+    var keptFiles = [];
+
+    for (var i = 0; i < backupFiles.length; i++) {
+      var item = backupFiles[i];
+      var isTooOld = item.createdMs < cutoffMs;
+      var exceedsLimit = i >= retentionDays;
+      if ((isTooOld || exceedsLimit) && item.id !== copiedFile.getId()) {
+        try {
+          DriveApp.getFileById(item.id).setTrashed(true);
+          trashedCount++;
+        } catch (e) {}
+      } else {
+        keptFiles.push({
+          id: item.id,
+          name: item.name,
+          url: item.url,
+          createdAt: item.createdAt,
+          sizeBytes: item.sizeBytes
+        });
+      }
+    }
+
+    var nowIso = nowIso_();
+    upsertSetting_(settingsSheet, 'backup_folder_id', folderId);
+    upsertSetting_(settingsSheet, 'backup_retention_days', String(retentionDays));
+    upsertSetting_(settingsSheet, 'backup_last_run_at', nowIso);
+    upsertSetting_(settingsSheet, 'backup_last_file_name', copiedFile.getName());
+    upsertSetting_(settingsSheet, 'backup_last_file_url', copiedFile.getUrl());
+    props.setProperty('BACKUP_FOLDER_ID', folderId);
+
+    var actor = opts.session || { name: 'Sistem Backup Otomatis (00.00)', role: 'SYSTEM', waNumber: '' };
+    logActivity_(
+      ss,
+      actor,
+      'BACKUP',
+      'BACKUP',
+      copiedFile.getId(),
+      copiedFile.getName(),
+      (opts.manual ? 'Backup manual spreadsheet berhasil dibuat: ' : 'Backup otomatis harian 00.00 berhasil dibuat: ') + copiedFile.getName(),
+      'Folder: ' + backupFolder.getName() + ' · Tersimpan: ' + keptFiles.length + '/' + retentionDays + ' file' + (trashedCount > 0 ? (' · Dihapus otomatis (> ' + retentionDays + ' hari): ' + trashedCount + ' file') : ''),
+      null,
+      null
+    );
+
+    return {
+      ok: true,
+      backupFolderId: folderId,
+      backupFolderName: backupFolder.getName(),
+      backupFolderUrl: backupFolder.getUrl(),
+      backupEnabled: isTruthy_(readSettingsMap_(settingsSheet).backup_enabled),
+      triggerActive: hasDailyBackupTrigger_(),
+      retentionDays: retentionDays,
+      lastRunAt: nowIso,
+      lastFileName: copiedFile.getName(),
+      lastFileUrl: copiedFile.getUrl(),
+      trashedCount: trashedCount,
+      files: keptFiles,
+      message: 'Salinan spreadsheet "' + copiedFile.getName() + '" berhasil disimpan ke Google Drive.' + (trashedCount > 0 ? (' (' + trashedCount + ' salinan lama >' + retentionDays + ' hari dibersihkan otomatis).') : '')
+    };
+  });
+}
+
+function listBackupFilesInFolder_(folder) {
+  var result = [];
+  var iter = folder.getFilesByType(MimeType.GOOGLE_SHEETS);
+  while (iter.hasNext()) {
+    var f = iter.next();
+    if (f.isTrashed()) continue;
+    var name = String(f.getName() || '');
+    if (name.indexOf('BACKUP_') !== 0) continue;
+    var created = f.getDateCreated();
+    result.push({
+      id: f.getId(),
+      name: name,
+      url: f.getUrl(),
+      createdAt: created ? created.toISOString() : '',
+      createdMs: created ? created.getTime() : 0,
+      sizeBytes: Number(f.getSize() || 0)
+    });
+  }
+  result.sort(function (a, b) {
+    return b.createdMs - a.createdMs;
+  });
+  return result;
+}
+
+function hasDailyBackupTrigger_() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'runDailySpreadsheetBackup') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function handleGetBackupStatus_(data) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+  var props = PropertiesService.getScriptProperties();
+  var folderId = extractDriveFolderId_((data && data.backupFolderId) || settingsMap.backup_folder_id || props.getProperty('BACKUP_FOLDER_ID') || '');
+  var retentionDays = Math.min(90, Math.max(1, Number(settingsMap.backup_retention_days || 14)));
+  var triggerActive = hasDailyBackupTrigger_();
+  var files = [];
+  var folderName = '';
+  var folderUrl = '';
+  var note = '';
+
+  if (folderId) {
+    try {
+      var folder = DriveApp.getFolderById(folderId);
+      folderName = folder.getName();
+      folderUrl = folder.getUrl();
+      files = listBackupFilesInFolder_(folder).slice(0, 30).map(function (it) {
+        return {
+          id: it.id,
+          name: it.name,
+          url: it.url,
+          createdAt: it.createdAt,
+          sizeBytes: it.sizeBytes
+        };
+      });
+    } catch (err) {
+      note = 'Folder Drive Backup tidak dapat diakses. Periksa kembali ID/link folder.';
+    }
+  }
+
+  return {
+    ok: true,
+    backupFolderId: folderId,
+    backupFolderName: folderName,
+    backupFolderUrl: folderUrl,
+    backupEnabled: isTruthy_(settingsMap.backup_enabled),
+    triggerActive: triggerActive,
+    retentionDays: retentionDays,
+    lastRunAt: settingsMap.backup_last_run_at || '',
+    lastFileName: settingsMap.backup_last_file_name || '',
+    lastFileUrl: settingsMap.backup_last_file_url || '',
+    files: files,
+    message: note
+  };
+}
+
+function handleConfigureBackupTrigger_(data, session) {
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var settingsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS);
+    var settingsMap = readSettingsMap_(settingsSheet);
+    var props = PropertiesService.getScriptProperties();
+
+    var enabled = isTruthy_(data.enabled);
+    var folderId = extractDriveFolderId_(data.backupFolderId || settingsMap.backup_folder_id || props.getProperty('BACKUP_FOLDER_ID') || '');
+    var retentionDays = Math.min(90, Math.max(1, Number(data.retentionDays || settingsMap.backup_retention_days || 14)));
+
+    if (enabled) {
+      if (!folderId) {
+        throw new Error('Masukkan Link atau ID Folder Google Drive Backup terlebih dahulu sebelum mengaktifkan jadwal 00.00.');
+      }
+      try {
+        DriveApp.getFolderById(folderId);
+      } catch (err) {
+        throw new Error('Folder Google Drive Backup tidak dapat diakses. Pastikan folder ada dan dapat dibuka akun Google Anda.');
+      }
+    }
+
+    // Hapus pemicu backup lama agar tidak pernah terduplikasi
+    var triggers = ScriptApp.getProjectTriggers();
+    for (var i = 0; i < triggers.length; i++) {
+      if (triggers[i].getHandlerFunction() === 'runDailySpreadsheetBackup') {
+        ScriptApp.deleteTrigger(triggers[i]);
+      }
+    }
+
+    if (enabled) {
+      ScriptApp.newTrigger('runDailySpreadsheetBackup')
+        .timeBased()
+        .everyDays(1)
+        .atHour(0)
+        .nearMinute(0)
+        .create();
+    }
+
+    if (folderId) {
+      upsertSetting_(settingsSheet, 'backup_folder_id', folderId);
+      props.setProperty('BACKUP_FOLDER_ID', folderId);
+    }
+    upsertSetting_(settingsSheet, 'backup_enabled', enabled ? 'true' : 'false');
+    upsertSetting_(settingsSheet, 'backup_retention_days', String(retentionDays));
+
+    logActivity_(
+      ss,
+      session,
+      'SETTINGS',
+      'BACKUP',
+      'BACKUP_TRIGGER',
+      'Jadwal Backup Harian 00.00',
+      enabled
+        ? ('Jadwal backup harian otomatis pukul 00.00 diaktifkan (retensi ' + retentionDays + ' hari).')
+        : 'Jadwal backup harian otomatis dinonaktifkan.',
+      'Folder ID: ' + (folderId || '-'),
+      null,
+      null
+    );
+
+    var status = handleGetBackupStatus_({ backupFolderId: folderId });
+    status.message = enabled
+      ? ('Jadwal backup otomatis setiap hari pukul 00.00 aktif (simpan ' + retentionDays + ' hari terakhir).')
+      : 'Jadwal backup otomatis harian dinonaktifkan.';
+    return status;
+  });
+}
+
+function handleRunBackupNow_(data, session) {
+  return executeSpreadsheetBackup_({
+    manual: true,
+    backupFolderId: data && data.backupFolderId ? data.backupFolderId : '',
+    retentionDays: data && data.retentionDays ? data.retentionDays : 14,
+    session: session
+  });
 }
 
 function jsonResponse_(obj) {

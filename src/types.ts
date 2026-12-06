@@ -2,6 +2,8 @@ export type Role = 'ADMIN' | 'OWNER' | 'SUPER_ADMIN';
 
 export type PaymentStatus = 'BELUM_BAYAR' | 'DP' | 'LUNAS';
 
+export type DiscountType = 'NONE' | 'PERCENT' | 'AMOUNT';
+
 export type Gender = 'LAKI_LAKI' | 'PEREMPUAN' | '';
 
 export type OrderStatus =
@@ -78,6 +80,10 @@ export interface OrderItem {
   qty: number;
   unit: string;
   unitPrice: number;
+  grossSubtotal?: number;
+  discountType?: DiscountType;
+  discountValue?: number;
+  discountAmount?: number;
   subtotal: number;
 }
 
@@ -91,7 +97,11 @@ export interface Order {
   customerAddress: string;
   items: OrderItem[];
   totalQty: number;
+  grossTotal?: number;
+  itemDiscountTotal?: number;
   subtotal: number;
+  discountType?: DiscountType;
+  discountValue?: number;
   discount: number;
   grandTotal: number;
   dpAmount: number;
@@ -118,6 +128,12 @@ export interface Invoice {
   customerWa: string;
   items: OrderItem[];
   totalQty: number;
+  grossTotal?: number;
+  itemDiscountTotal?: number;
+  subtotal?: number;
+  discountType?: DiscountType;
+  discountValue?: number;
+  discount?: number;
   grandTotal: number;
   paidAmount: number;
   remainingAmount: number;
@@ -164,6 +180,35 @@ export interface AppSettings extends PublicProfile {
   githubRepo?: string;
   githubBranch?: string;
   githubToken?: string;
+  backupFolderId?: string;
+  backupEnabled?: boolean;
+  backupRetentionDays?: number;
+  backupLastRunAt?: string;
+  backupLastFileName?: string;
+  backupLastFileUrl?: string;
+}
+
+export interface BackupFileItem {
+  id: string;
+  name: string;
+  url: string;
+  createdAt: string;
+  sizeBytes?: number;
+}
+
+export interface BackupStatusResponse {
+  ok: boolean;
+  backupFolderId: string;
+  backupFolderName?: string;
+  backupFolderUrl?: string;
+  backupEnabled: boolean;
+  triggerActive: boolean;
+  retentionDays: number;
+  lastRunAt?: string;
+  lastFileName?: string;
+  lastFileUrl?: string;
+  files: BackupFileItem[];
+  message?: string;
 }
 
 export interface WapiProfileInfo {

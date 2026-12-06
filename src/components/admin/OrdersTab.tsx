@@ -9,12 +9,14 @@ import {
   MessageCircle,
   Plus,
   Search,
+  Tag,
   Trash2,
   Wallet,
   X,
 } from 'lucide-react';
 import type {
   AuthSession,
+  DiscountType,
   Gender,
   Invoice,
   Order,
@@ -26,7 +28,10 @@ import type {
 import {
   ALL_ORDER_STATUSES,
   buildWaMeUrl,
+  computeOrderItemPricing,
+  computeOrderPricing,
   formatDateTimeId,
+  formatDiscountLabel,
   formatGenderLabel,
   formatNumber,
   formatRupiah,
@@ -87,7 +92,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   const [cWa, setCWa] = useState('');
   const [cAddress, setCAddress] = useState('');
   const [cNotes, setCNotes] = useState('');
-  const [cDiscount, setCDiscount] = useState(0);
+  const [cDiscountType, setCDiscountType] = useState<DiscountType>('NONE');
+  const [cDiscountValue, setCDiscountValue] = useState(0);
   const [cPaymentStatus, setCPaymentStatus] = useState<PaymentStatus>('DP');
   const [cDpAmount, setCDpAmount] = useState(0);
   const [cOrderStatus, setCOrderStatus] = useState<OrderStatus>('MENUNGGU_KONFIRMASI');
@@ -104,6 +110,14 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   const [sNextStatus, setSNextStatus] = useState<OrderStatus>('KONFIRMASI_DESAIN');
   const [sNote, setSNote] = useState('');
   const [sNotifyWa, setSNotifyWa] = useState(true);
+
+  // Modal Atur Diskon (%) & Potongan Harga (Rp) Pesanan Eksisting (Per Item & Total)
+  const [discountModalOrder, setDiscountModalOrder] = useState<Order | null>(null);
+  const [dItems, setDItems] = useState<OrderItem[]>([]);
+  const [dOrderType, setDOrderType] = useState<DiscountType>('NONE');
+  const [dOrderValue, setDOrderValue] = useState(0);
+  const [dIssueInvoice, setDIssueInvoice] = useState(true);
+  const [dNote, setDNote] = useState('');
 
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const productOptions = useMemo(
@@ -165,40 +179,95 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     setCWa('');
     setCAddress('');
     setCNotes('');
-    setCDiscount(0);
+    setCDiscountType('NONE');
+    setCDiscountValue(0);
     setCPaymentStatus('DP');
     setCDpAmount(0);
     setCOrderStatus('MENUNGGU_KONFIRMASI');
     setCItems(
       first
         ? [
-            {
+            computeOrderItemPricing({
               productId: first.id,
               productName: first.name,
               sizeSpec: firstVar?.label || 'Standar',
               qty: Math.max(1, first.minOrder || 1),
               unit: first.unit,
               unitPrice: firstVar?.price ?? first.basePrice,
-              subtotal: Math.max(1, first.minOrder || 1) * (firstVar?.price ?? first.basePrice),
-            },
+              discountType: 'NONE',
+              discountValue: 0,
+            }),
           ]
         : [
-            {
+            computeOrderItemPricing({
               productId: '',
               productName: '',
               sizeSpec: '',
               qty: 1,
               unit: 'pcs',
               unitPrice: 0,
-              subtotal: 0,
-            },
+              discountType: 'NONE',
+              discountValue: 0,
+            }),
           ]
     );
     setShowCreateModal(true);
   };
 
-  const cSubtotal = useMemo(() => cItems.reduce((s, it) => s + it.qty * it.unitPrice, 0), [cItems]);
-  const cGrandTotal = Math.max(0, cSubtotal - Math.max(0, cDiscount));
+  const cPricing = useMemo(
+    () => computeOrderPricing(cItems, cDiscountType, cDiscountValue),
+    [cItems, cDiscountType, cDiscountValue]
+  );
+  const cGrandTotal = cPricing.grandTotal;
+
+  const dPricing = useMemo(
+    () => computeOrderPricing(dItems, dOrderType, dOrderValue),
+    [dItems, dOrderType, dOrderValue]
+  );
+
+  const openDiscountModal = (order: Order) => {
+    const calc = computeOrderPricing(order.items, order.discountType, order.discountValue, order.discount);
+    setDiscountModalOrder(order);
+    setDItems(calc.items.map((it) => ({ ...it })));
+    setDOrderType(calc.discountType);
+    setDOrderValue(calc.discountValue);
+    setDIssueInvoice(true);
+    setDNote('Penyesuaian diskon / potongan harga pesanan.');
+  };
+
+  const handleDiscountModalSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!discountModalOrder) return;
+    const target = discountModalOrder;
+    const calc = computeOrderPricing(dItems, dOrderType, dOrderValue);
+    const shouldIssue = dIssueInvoice;
+    const invNote = dNote.trim() || 'Penyesuaian diskon / potongan harga pesanan.';
+
+    setDiscountModalOrder(null);
+    void onRunBackground({
+      label: `Menyimpan diskon & potongan ${target.orderCode}...`,
+      doneLabel: shouldIssue
+        ? `Diskon ${target.orderCode} tersimpan & Nota versi baru diterbitkan`
+        : `Diskon & potongan ${target.orderCode} diperbarui`,
+      task: () =>
+        api.updateOrder(session, {
+          id: target.id,
+          items: calc.items,
+          discountType: calc.discountType,
+          discountValue: calc.discountValue,
+          discount: calc.discount,
+          issueInvoice: shouldIssue,
+          invoiceNote: invNote,
+        }),
+      onSuccess: (res) => {
+        onRefresh();
+        if (res.invoice) {
+          onOpenInvoice(res.invoice);
+        }
+      },
+      onError: (err) => onNotify(err.message, 'error'),
+    });
+  };
 
   const handleCreateOrderSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -220,21 +289,18 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       return;
     }
 
-    const normalizedItems = cItems.map((it) => ({
-      ...it,
-      qty: Math.max(1, Number(it.qty || 1)),
-      unitPrice: Math.max(0, Number(it.unitPrice || 0)),
-      subtotal: Math.max(1, Number(it.qty || 1)) * Math.max(0, Number(it.unitPrice || 0)),
-    }));
+    const pricing = computeOrderPricing(cItems, cDiscountType, cDiscountValue);
     const payload = {
       customerName: cName.trim(),
       customerGender: cGender,
       customerWa: waCheck.normalized,
       customerAddress: cAddress.trim(),
-      items: normalizedItems,
-      discount: Math.max(0, Number(cDiscount || 0)),
+      items: pricing.items,
+      discountType: pricing.discountType,
+      discountValue: pricing.discountValue,
+      discount: pricing.discount,
       paymentStatus: cPaymentStatus,
-      dpAmount: cPaymentStatus === 'DP' ? Math.max(0, Number(cDpAmount || 0)) : 0,
+      dpAmount: cPaymentStatus === 'DP' ? Math.min(pricing.grandTotal, Math.max(0, Number(cDpAmount || 0))) : 0,
       orderStatus: cOrderStatus,
       notes: cNotes.trim(),
     };
@@ -536,15 +602,23 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       </div>
 
                       <div className="pt-1 space-y-1">
-                        {order.items.map((it, idx) => (
-                          <div key={idx} className="text-xs text-slate-700 dark:text-slate-300 flex flex-wrap gap-x-2">
-                            <span className="font-semibold">{it.productName}</span>
-                            <span className="text-slate-500 dark:text-slate-400">({it.sizeSpec})</span>
-                            <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                              {formatNumber(it.qty)} {it.unit} × {formatRupiah(it.unitPrice)}
-                            </span>
-                          </div>
-                        ))}
+                        {order.items.map((it, idx) => {
+                          const itemDiscText = formatDiscountLabel(it.discountType, it.discountValue, it.discountAmount);
+                          return (
+                            <div key={idx} className="text-xs text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-x-2">
+                              <span className="font-semibold">{it.productName}</span>
+                              <span className="text-slate-500 dark:text-slate-400">({it.sizeSpec})</span>
+                              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                {formatNumber(it.qty)} {it.unit} × {formatRupiah(it.unitPrice)}
+                              </span>
+                              {itemDiscText && (
+                                <span className="font-mono text-[11px] font-bold text-[#D91B24] dark:text-rose-400">
+                                  ({itemDiscText})
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
 
                       {order.notes && (
@@ -561,9 +635,31 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
                     <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-3 shrink-0">
                       <div className="lg:text-right space-y-0.5">
-                        <p className="font-mono text-lg font-extrabold text-slate-900 dark:text-white tabular-nums">
-                          {formatRupiah(order.grandTotal)}
-                        </p>
+                        {(() => {
+                          const orderCalc = computeOrderPricing(order.items, order.discountType, order.discountValue, order.discount);
+                          const orderDiscLabel = formatDiscountLabel(orderCalc.discountType, orderCalc.discountValue, orderCalc.discount);
+                          return (
+                            <>
+                              {orderCalc.totalSavings > 0 && (
+                                <p className="font-mono text-[11px] text-slate-400 line-through tabular-nums">
+                                  {formatRupiah(orderCalc.grossTotal)}
+                                </p>
+                              )}
+                              <p className="font-mono text-lg font-extrabold text-slate-900 dark:text-white tabular-nums">
+                                {formatRupiah(order.grandTotal)}
+                              </p>
+                              {orderCalc.totalSavings > 0 && (
+                                <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                  {orderDiscLabel
+                                    ? orderCalc.itemDiscountTotal > 0
+                                      ? `Total Hemat ${formatRupiah(orderCalc.totalSavings)} (Item + ${orderDiscLabel})`
+                                      : orderDiscLabel
+                                    : `Diskon Item -${formatRupiah(orderCalc.itemDiscountTotal)}`}
+                                </p>
+                              )}
+                            </>
+                          );
+                        })()}
                         <div className="flex flex-wrap lg:justify-end items-center gap-2 text-xs tabular-nums">
                           <span className={`font-bold ${payMeta.textClass}`}>{payMeta.label}</span>
                           {order.paymentStatus === 'DP' && (
@@ -594,6 +690,16 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                         >
                           <ClipboardList className="h-3.5 w-3.5 text-[#1E2D7D] dark:text-blue-300" />
                           <span>Atur Tahap</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => openDiscountModal(order)}
+                          className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/70 dark:bg-rose-950/40 px-3 text-xs font-bold text-[#D91B24] dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/70 transition-colors whitespace-nowrap cursor-pointer"
+                          title="Atur Diskon (%) atau Potongan Harga (Rp) per item maupun total"
+                        >
+                          <Tag className="h-3.5 w-3.5" />
+                          <span>Diskon</span>
                         </button>
 
                         <button
@@ -795,116 +901,246 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                     </button>
                   </div>
 
-                  {cItems.map((it, idx) => (
-                    <div key={idx} className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-3">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <SearchableSelect
-                          options={productOptions}
-                          value={it.productId}
-                          onChange={(prodId) => {
-                            const prod = productMap.get(prodId);
-                            if (!prod) return;
-                            const v = prod.variants[0];
-                            setCItems((prev) =>
-                              prev.map((row, i) =>
-                                i === idx
-                                  ? {
-                                      ...row,
-                                      productId: prod.id,
-                                      productName: prod.name,
-                                      sizeSpec: v?.label || 'Standar',
-                                      unit: prod.unit,
-                                      unitPrice: v?.price ?? prod.basePrice,
-                                      subtotal: row.qty * (v?.price ?? prod.basePrice),
-                                    }
-                                  : row
+                  {cItems.map((it, idx) => {
+                    const rowCalc = computeOrderItemPricing(it);
+                    const rowDiscLabel = formatDiscountLabel(
+                      rowCalc.discountType,
+                      rowCalc.discountValue,
+                      rowCalc.discountAmount
+                    );
+                    const gross = rowCalc.grossSubtotal ?? rowCalc.qty * rowCalc.unitPrice;
+                    return (
+                      <div key={idx} className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-3 border border-slate-200/70 dark:border-slate-700/60">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <SearchableSelect
+                            options={productOptions}
+                            value={it.productId}
+                            onChange={(prodId) => {
+                              const prod = productMap.get(prodId);
+                              if (!prod) return;
+                              const v = prod.variants[0];
+                              setCItems((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx
+                                    ? computeOrderItemPricing({
+                                        ...row,
+                                        productId: prod.id,
+                                        productName: prod.name,
+                                        sizeSpec: v?.label || 'Standar',
+                                        unit: prod.unit,
+                                        unitPrice: v?.price ?? prod.basePrice,
+                                      })
+                                    : row
+                                )
+                              );
+                            }}
+                            placeholder="Pilih dari katalog produk..."
+                          />
+                          <input
+                            type="text"
+                            value={it.sizeSpec}
+                            onChange={(e) =>
+                              setCItems((prev) =>
+                                prev.map((row, i) => (i === idx ? { ...row, sizeSpec: e.target.value } : row))
                               )
-                            );
-                          }}
-                          placeholder="Pilih dari katalog produk..."
-                        />
-                        <input
-                          type="text"
-                          value={it.sizeSpec}
-                          onChange={(e) =>
-                            setCItems((prev) =>
-                              prev.map((row, i) => (i === idx ? { ...row, sizeSpec: e.target.value } : row))
-                            )
-                          }
-                          placeholder="Ukuran / Bahan"
-                          className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
-                        />
-                      </div>
-                      <div className="grid grid-cols-3 sm:grid-cols-12 gap-2.5 items-center">
-                        <div className="col-span-1 sm:col-span-3">
-                          <label className="text-[11px] text-slate-500">Jumlah</label>
-                          <input
-                            type="number"
-                            min={1}
-                            value={it.qty}
-                            onChange={(e) => {
-                              const qty = Math.max(1, Number(e.target.value || 1));
-                              setCItems((prev) =>
-                                prev.map((row, i) =>
-                                  i === idx ? { ...row, qty, subtotal: qty * row.unitPrice } : row
-                                )
-                              );
-                            }}
-                            className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-mono text-sm tabular-nums"
+                            }
+                            placeholder="Ukuran / Bahan"
+                            className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
                           />
                         </div>
-                        <div className="col-span-1 sm:col-span-4">
-                          <label className="text-[11px] text-slate-500">Harga Satuan (Rp)</label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={it.unitPrice}
-                            onChange={(e) => {
-                              const price = Math.max(0, Number(e.target.value || 0));
-                              setCItems((prev) =>
-                                prev.map((row, i) =>
-                                  i === idx ? { ...row, unitPrice: price, subtotal: row.qty * price } : row
-                                )
-                              );
-                            }}
-                            className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-mono text-sm tabular-nums"
-                          />
-                        </div>
-                        <div className="col-span-1 sm:col-span-4 text-right">
-                          <p className="text-[11px] text-slate-500">Subtotal</p>
-                          <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
-                            {formatRupiah(it.qty * it.unitPrice)}
-                          </p>
-                        </div>
-                        {cItems.length > 1 && (
-                          <div className="sm:col-span-1 text-right">
-                            <button
-                              type="button"
-                              onClick={() => setCItems((prev) => prev.filter((_, i) => i !== idx))}
-                              className="p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg cursor-pointer"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                        <div className="grid grid-cols-3 sm:grid-cols-12 gap-2.5 items-center">
+                          <div className="col-span-1 sm:col-span-3">
+                            <label className="text-[11px] text-slate-500">Jumlah</label>
+                            <input
+                              type="number"
+                              min={1}
+                              value={it.qty}
+                              onChange={(e) => {
+                                const qty = Math.max(1, Number(e.target.value || 1));
+                                setCItems((prev) =>
+                                  prev.map((row, i) => (i === idx ? computeOrderItemPricing({ ...row, qty }) : row))
+                                );
+                              }}
+                              className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-mono text-sm tabular-nums"
+                            />
                           </div>
-                        )}
+                          <div className="col-span-1 sm:col-span-4">
+                            <label className="text-[11px] text-slate-500">Harga Satuan (Rp)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={it.unitPrice}
+                              onChange={(e) => {
+                                const price = Math.max(0, Number(e.target.value || 0));
+                                setCItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? computeOrderItemPricing({ ...row, unitPrice: price }) : row
+                                  )
+                                );
+                              }}
+                              className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-mono text-sm tabular-nums"
+                            />
+                          </div>
+                          <div className="col-span-1 sm:col-span-4 text-right">
+                            <p className="text-[11px] text-slate-500">Subtotal Item</p>
+                            {rowCalc.discountAmount && rowCalc.discountAmount > 0 ? (
+                              <div className="leading-tight">
+                                <p className="font-mono text-[11px] text-slate-400 line-through tabular-nums">
+                                  {formatRupiah(gross)}
+                                </p>
+                                <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                                  {formatRupiah(rowCalc.subtotal)}
+                                </p>
+                              </div>
+                            ) : (
+                              <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                                {formatRupiah(rowCalc.subtotal)}
+                              </p>
+                            )}
+                          </div>
+                          {cItems.length > 1 && (
+                            <div className="sm:col-span-1 text-right">
+                              <button
+                                type="button"
+                                onClick={() => setCItems((prev) => prev.filter((_, i) => i !== idx))}
+                                className="p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg cursor-pointer"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Diskon (%) / Potongan Harga (Rp) Per Item */}
+                        <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/60 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                          <div className="sm:col-span-5">
+                            <select
+                              value={it.discountType || 'NONE'}
+                              onChange={(e) => {
+                                const nextType = e.target.value as DiscountType;
+                                setCItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx
+                                      ? {
+                                          ...row,
+                                          discountType: nextType,
+                                          discountValue: nextType === 'NONE' ? 0 : nextType === 'PERCENT' ? Math.min(100, row.discountValue || 10) : Math.min(gross, row.discountValue || 0),
+                                        }
+                                      : row
+                                  )
+                                );
+                              }}
+                              className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                            >
+                              <option value="NONE">Tanpa Diskon Item</option>
+                              <option value="PERCENT">Diskon Item (1–100%)</option>
+                              <option value="AMOUNT">Potongan Harga Item (Rp)</option>
+                            </select>
+                          </div>
+                          {it.discountType && it.discountType !== 'NONE' && (
+                            <div className="sm:col-span-4 relative">
+                              <input
+                                type="number"
+                                min={it.discountType === 'PERCENT' ? 1 : 0}
+                                max={it.discountType === 'PERCENT' ? 100 : gross}
+                                step={it.discountType === 'PERCENT' ? 1 : 500}
+                                value={it.discountValue ?? 0}
+                                onChange={(e) => {
+                                  const raw = Number(e.target.value || 0);
+                                  const clamped =
+                                    it.discountType === 'PERCENT'
+                                      ? Math.min(100, Math.max(0, raw))
+                                      : Math.min(gross, Math.max(0, Math.round(raw)));
+                                  setCItems((prev) =>
+                                    prev.map((row, i) => (i === idx ? { ...row, discountValue: clamped } : row))
+                                  );
+                                }}
+                                placeholder={it.discountType === 'PERCENT' ? '1 - 100' : `Maks. ${gross}`}
+                                className="w-full h-9 rounded-lg border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-900 pl-2.5 pr-9 font-mono text-xs font-bold tabular-nums"
+                              />
+                              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">
+                                {it.discountType === 'PERCENT' ? '%' : 'Rp'}
+                              </span>
+                            </div>
+                          )}
+                          <div className="sm:col-span-3 sm:text-right text-[11px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                            {rowDiscLabel
+                              ? rowDiscLabel
+                              : it.discountType === 'AMOUNT'
+                                ? `Maks. ${formatRupiah(gross)}`
+                                : ''}
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Potongan (Rp)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={cDiscount}
-                      onChange={(e) => setCDiscount(Math.max(0, Number(e.target.value || 0)))}
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm tabular-nums"
-                    />
+                {/* Diskon (%) / Potongan Harga (Rp) Total Keseluruhan */}
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
+                      <Tag className="h-3.5 w-3.5 text-[#D91B24]" />
+                      <span>Diskon / Potongan Total Keseluruhan (Opsional)</span>
+                    </span>
+                    {cPricing.discount > 0 && (
+                      <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                        {formatDiscountLabel(cPricing.discountType, cPricing.discountValue, cPricing.discount)}
+                      </span>
+                    )}
                   </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                    <div className="sm:col-span-5">
+                      <select
+                        value={cDiscountType}
+                        onChange={(e) => {
+                          const next = e.target.value as DiscountType;
+                          setCDiscountType(next);
+                          if (next === 'NONE') setCDiscountValue(0);
+                          else if (next === 'PERCENT') setCDiscountValue((prev) => Math.min(100, Math.max(1, prev || 10)));
+                          else setCDiscountValue((prev) => Math.min(cPricing.subtotal, Math.max(0, prev)));
+                        }}
+                        className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold"
+                      >
+                        <option value="NONE">Tanpa Diskon / Potongan Total</option>
+                        <option value="PERCENT">Diskon Total (1–100%)</option>
+                        <option value="AMOUNT">Potongan Harga Total (Rp)</option>
+                      </select>
+                    </div>
+                    {cDiscountType !== 'NONE' && (
+                      <div className="sm:col-span-4 relative">
+                        <input
+                          type="number"
+                          min={cDiscountType === 'PERCENT' ? 1 : 0}
+                          max={cDiscountType === 'PERCENT' ? 100 : cPricing.subtotal}
+                          step={cDiscountType === 'PERCENT' ? 1 : 1000}
+                          value={cDiscountValue}
+                          onChange={(e) => {
+                            const raw = Number(e.target.value || 0);
+                            setCDiscountValue(
+                              cDiscountType === 'PERCENT'
+                                ? Math.min(100, Math.max(0, raw))
+                                : Math.min(cPricing.subtotal, Math.max(0, Math.round(raw)))
+                            );
+                          }}
+                          className="w-full h-10 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-900 pl-3 pr-10 font-mono text-sm font-bold tabular-nums"
+                        />
+                        <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                          {cDiscountType === 'PERCENT' ? '%' : 'Rp'}
+                        </span>
+                      </div>
+                    )}
+                    <div className="sm:col-span-3 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {cDiscountType === 'PERCENT'
+                        ? 'Isi angka 1% s/d 100%.'
+                        : cDiscountType === 'AMOUNT'
+                          ? `Maks. ${formatRupiah(cPricing.subtotal)}`
+                          : 'Bisa digabung dengan diskon per item.'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       Status Bayar
@@ -929,7 +1165,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                         min={0}
                         max={cGrandTotal}
                         value={cDpAmount}
-                        onChange={(e) => setCDpAmount(Math.max(0, Number(e.target.value || 0)))}
+                        onChange={(e) => setCDpAmount(Math.min(cGrandTotal, Math.max(0, Number(e.target.value || 0))))}
                         className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm tabular-nums"
                       />
                     </div>
@@ -965,8 +1201,16 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   />
                 </div>
 
-                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-                  <div>
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+                  <div className="space-y-0.5 tabular-nums">
+                    {cPricing.totalSavings > 0 && (
+                      <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>Harga Awal: <span className="line-through font-mono">{formatRupiah(cPricing.grossTotal)}</span></span>
+                        <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                          Hemat {formatRupiah(cPricing.totalSavings)}
+                        </span>
+                      </div>
+                    )}
                     <p className="text-xs text-slate-500">Total Tagihan Akhir</p>
                     <p className="font-mono text-xl font-extrabold text-[#D91B24] tabular-nums">
                       {formatRupiah(cGrandTotal)}
@@ -1269,6 +1513,280 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                     className="flex-1 h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[#D91B24] text-sm font-bold text-white hover:bg-[#B5151D] cursor-pointer"
                   >
                     <span>Simpan &amp; Terbitkan Nota</span>
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL ATUR DISKON (%) & POTONGAN HARGA (RP) — PER ITEM & TOTAL PESANAN */}
+      <AnimatePresence>
+        {discountModalOrder && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/60 backdrop-blur-xs p-3 sm:p-6"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 24, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 18, scale: 0.97 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              className="w-full max-w-2xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-2xl my-4 space-y-5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-2">
+                    <Tag className="h-4 w-4 text-[#D91B24]" />
+                    <span>Atur Diskon (%) &amp; Potongan Harga (Rp)</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {discountModalOrder.orderCode} · {discountModalOrder.customerName} — dapat diterapkan per item maupun secara total.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDiscountModalOrder(null)}
+                  className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleDiscountModalSubmit} className="space-y-4">
+                {/* Daftar Item + Diskon/Potongan Per Item */}
+                <div className="space-y-2.5 max-h-[42vh] overflow-y-auto pr-1">
+                  <p className="text-xs font-extrabold text-slate-700 dark:text-slate-300">
+                    1. Diskon / Potongan Per Item ({dItems.length} item)
+                  </p>
+                  {dItems.map((it, idx) => {
+                    const rowCalc = computeOrderItemPricing(it);
+                    const gross = rowCalc.grossSubtotal ?? rowCalc.qty * rowCalc.unitPrice;
+                    const rowDisc = formatDiscountLabel(rowCalc.discountType, rowCalc.discountValue, rowCalc.discountAmount);
+                    return (
+                      <div
+                        key={`${it.productId}-${idx}`}
+                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                              {it.productName}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {it.sizeSpec || '-'} · {formatNumber(it.qty)} {it.unit} × {formatRupiah(it.unitPrice)} = {formatRupiah(gross)}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0 tabular-nums">
+                            {rowCalc.discountAmount && rowCalc.discountAmount > 0 ? (
+                              <>
+                                <p className="font-mono text-[11px] text-slate-400 line-through">{formatRupiah(gross)}</p>
+                                <p className="font-mono text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300">
+                                  {formatRupiah(rowCalc.subtotal)}
+                                </p>
+                              </>
+                            ) : (
+                              <p className="font-mono text-sm font-extrabold text-slate-900 dark:text-white">
+                                {formatRupiah(rowCalc.subtotal)}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                          <div className="sm:col-span-5">
+                            <select
+                              value={it.discountType || 'NONE'}
+                              onChange={(e) => {
+                                const nextType = e.target.value as DiscountType;
+                                setDItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx
+                                      ? {
+                                          ...row,
+                                          discountType: nextType,
+                                          discountValue:
+                                            nextType === 'NONE'
+                                              ? 0
+                                              : nextType === 'PERCENT'
+                                                ? Math.min(100, row.discountValue || 10)
+                                                : Math.min(gross, row.discountValue || 0),
+                                        }
+                                      : row
+                                  )
+                                );
+                              }}
+                              className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs font-semibold"
+                            >
+                              <option value="NONE">Tanpa Diskon Item</option>
+                              <option value="PERCENT">Diskon Persen (1–100%)</option>
+                              <option value="AMOUNT">Potongan Harga (Rp)</option>
+                            </select>
+                          </div>
+                          {it.discountType && it.discountType !== 'NONE' && (
+                            <div className="sm:col-span-4 relative">
+                              <input
+                                type="number"
+                                min={it.discountType === 'PERCENT' ? 1 : 0}
+                                max={it.discountType === 'PERCENT' ? 100 : gross}
+                                step={it.discountType === 'PERCENT' ? 1 : 500}
+                                value={it.discountValue ?? 0}
+                                onChange={(e) => {
+                                  const raw = Number(e.target.value || 0);
+                                  const clamped =
+                                    it.discountType === 'PERCENT'
+                                      ? Math.min(100, Math.max(0, raw))
+                                      : Math.min(gross, Math.max(0, Math.round(raw)));
+                                  setDItems((prev) =>
+                                    prev.map((row, i) => (i === idx ? { ...row, discountValue: clamped } : row))
+                                  );
+                                }}
+                                className="w-full h-9 rounded-lg border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-900 pl-2.5 pr-9 font-mono text-xs font-bold tabular-nums"
+                              />
+                              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">
+                                {it.discountType === 'PERCENT' ? '%' : 'Rp'}
+                              </span>
+                            </div>
+                          )}
+                          <div className="sm:col-span-3 sm:text-right text-[11px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                            {rowDisc || (it.discountType === 'AMOUNT' ? `Maks. ${formatRupiah(gross)}` : '')}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Diskon / Potongan Total Keseluruhan */}
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-extrabold text-slate-700 dark:text-slate-300">
+                      2. Diskon / Potongan Total Keseluruhan
+                    </p>
+                    {dPricing.discount > 0 && (
+                      <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                        {formatDiscountLabel(dPricing.discountType, dPricing.discountValue, dPricing.discount)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+                    <div className="sm:col-span-5">
+                      <select
+                        value={dOrderType}
+                        onChange={(e) => {
+                          const next = e.target.value as DiscountType;
+                          setDOrderType(next);
+                          if (next === 'NONE') setDOrderValue(0);
+                          else if (next === 'PERCENT') setDOrderValue((prev) => Math.min(100, Math.max(1, prev || 10)));
+                          else setDOrderValue((prev) => Math.min(dPricing.subtotal, Math.max(0, prev)));
+                        }}
+                        className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold"
+                      >
+                        <option value="NONE">Tanpa Diskon Total</option>
+                        <option value="PERCENT">Diskon Total (1–100%)</option>
+                        <option value="AMOUNT">Potongan Harga Total (Rp)</option>
+                      </select>
+                    </div>
+                    {dOrderType !== 'NONE' && (
+                      <div className="sm:col-span-4 relative">
+                        <input
+                          type="number"
+                          min={dOrderType === 'PERCENT' ? 1 : 0}
+                          max={dOrderType === 'PERCENT' ? 100 : dPricing.subtotal}
+                          step={dOrderType === 'PERCENT' ? 1 : 1000}
+                          value={dOrderValue}
+                          onChange={(e) => {
+                            const raw = Number(e.target.value || 0);
+                            setDOrderValue(
+                              dOrderType === 'PERCENT'
+                                ? Math.min(100, Math.max(0, raw))
+                                : Math.min(dPricing.subtotal, Math.max(0, Math.round(raw)))
+                            );
+                          }}
+                          className="w-full h-10 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-900 pl-3 pr-10 font-mono text-sm font-bold tabular-nums"
+                        />
+                        <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                          {dOrderType === 'PERCENT' ? '%' : 'Rp'}
+                        </span>
+                      </div>
+                    )}
+                    <div className="sm:col-span-3 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {dOrderType === 'PERCENT'
+                        ? 'Rentang 1% – 100%'
+                        : dOrderType === 'AMOUNT'
+                          ? `Maks. ${formatRupiah(dPricing.subtotal)}`
+                          : 'Subtotal: ' + formatRupiah(dPricing.subtotal)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Ringkasan Kalkulasi */}
+                <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 text-xs space-y-1.5 tabular-nums">
+                  <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                    <span>Harga Awal ({formatNumber(dPricing.totalQty)} item)</span>
+                    <span className="font-mono font-semibold">{formatRupiah(dPricing.grossTotal)}</span>
+                  </div>
+                  {dPricing.itemDiscountTotal > 0 && (
+                    <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                      <span>Total Diskon / Potongan Item</span>
+                      <span className="font-mono font-bold">-{formatRupiah(dPricing.itemDiscountTotal)}</span>
+                    </div>
+                  )}
+                  {dPricing.discount > 0 && (
+                    <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                      <span>
+                        {dPricing.discountType === 'PERCENT'
+                          ? `Diskon Total (${dPricing.discountValue}%)`
+                          : 'Potongan Harga Total'}
+                      </span>
+                      <span className="font-mono font-bold">-{formatRupiah(dPricing.discount)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700 text-sm">
+                    <span className="font-extrabold text-[#1E2D7D] dark:text-blue-300">Total Tagihan Baru</span>
+                    <span className="font-mono font-extrabold text-[#D91B24]">{formatRupiah(dPricing.grandTotal)}</span>
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dIssueInvoice}
+                      onChange={(e) => setDIssueInvoice(e.target.checked)}
+                      className="h-4 w-4 rounded accent-[#1E2D7D]"
+                    />
+                    <span>Terbitkan Nota versi baru otomatis dengan rincian diskon terbaru</span>
+                  </label>
+                  {dIssueInvoice && (
+                    <input
+                      type="text"
+                      value={dNote}
+                      onChange={(e) => setDNote(e.target.value)}
+                      placeholder="Catatan pada Nota versi baru..."
+                      className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs"
+                    />
+                  )}
+                </div>
+
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setDiscountModalOrder(null)}
+                    className="flex-1 h-11 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E2D7D] text-sm font-bold text-white hover:bg-[#15205B] cursor-pointer"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>Simpan Diskon &amp; Harga</span>
                   </button>
                 </div>
               </form>

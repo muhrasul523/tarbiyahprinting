@@ -14,7 +14,9 @@ import {
 import type { AppSettings, AuthSession, Invoice } from '../../types';
 import {
   buildWaMeUrl,
+  computeOrderPricing,
   formatDateId,
+  formatDiscountLabel,
   formatNumber,
   formatRupiah,
   formatWaDisplay,
@@ -68,13 +70,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
   const statusMeta = getPaymentStatusMeta(current.paymentStatus);
   const effectiveDriveUrl = driveUrlOverride || current.driveFileUrl;
+  const pricing = useMemo(
+    () => computeOrderPricing(current.items, current.discountType, current.discountValue, current.discount),
+    [current]
+  );
+  const orderDiscountLabel = formatDiscountLabel(pricing.discountType, pricing.discountValue, pricing.discount);
 
   const buildInvoiceMessage = () => {
-    const itemLines = current.items
-      .map(
-        (it, idx) =>
-          `${idx + 1}. ${it.productName} (${it.sizeSpec || '-'}) — ${formatNumber(it.qty)} ${it.unit} x ${formatRupiah(it.unitPrice)} = ${formatRupiah(it.subtotal)}`
-      )
+    const itemLines = pricing.items
+      .map((it, idx) => {
+        const itemDisc = formatDiscountLabel(it.discountType, it.discountValue, it.discountAmount);
+        return `${idx + 1}. ${it.productName} (${it.sizeSpec || '-'}) — ${formatNumber(it.qty)} ${it.unit} x ${formatRupiah(it.unitPrice)}${itemDisc ? ` [${itemDisc}]` : ''} = ${formatRupiah(it.subtotal)}`;
+      })
       .join('\n');
 
     const bankLines = (settings.bankAccounts || [])
@@ -93,6 +100,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       itemLines,
       ``,
       `Total Jumlah: ${formatNumber(current.totalQty)}`,
+      pricing.totalSavings > 0 ? `Subtotal: ${formatRupiah(pricing.subtotal)}` : '',
+      orderDiscountLabel ? `Diskon / Potongan Total: ${orderDiscountLabel}` : '',
       `Total Tagihan: *${formatRupiah(current.grandTotal)}*`,
       `Sudah Dibayar: ${formatRupiah(current.paidAmount)}`,
       `Sisa Tagihan: *${formatRupiah(current.remainingAmount)}*`,
@@ -478,21 +487,39 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {current.items.map((item, idx) => (
-                      <tr key={`${item.productId}-${idx}`} className={idx % 2 === 1 ? 'bg-slate-50/80' : 'bg-white'}>
-                        <td className="py-3 px-3.5 font-semibold text-slate-900">{item.productName}</td>
-                        <td className="py-3 px-3.5 text-slate-600">{item.sizeSpec || '-'}</td>
-                        <td className="py-3 px-3.5 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                          {formatNumber(item.qty)} {item.unit}
-                        </td>
-                        <td className="py-3 px-3.5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                          {formatRupiah(item.unitPrice)}
-                        </td>
-                        <td className="py-3 px-3.5 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
-                          {formatRupiah(item.subtotal)}
-                        </td>
-                      </tr>
-                    ))}
+                    {pricing.items.map((item, idx) => {
+                      const itemDisc = formatDiscountLabel(item.discountType, item.discountValue, item.discountAmount);
+                      const gross = item.grossSubtotal ?? item.qty * item.unitPrice;
+                      return (
+                        <tr key={`${item.productId}-${idx}`} className={idx % 2 === 1 ? 'bg-slate-50/80' : 'bg-white'}>
+                          <td className="py-3 px-3.5 font-semibold text-slate-900">
+                            <div>{item.productName}</div>
+                            {itemDisc && (
+                              <div className="text-[11px] font-bold text-[#D91B24] mt-0.5 tabular-nums">{itemDisc}</div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3.5 text-slate-600">{item.sizeSpec || '-'}</td>
+                          <td className="py-3 px-3.5 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                            {formatNumber(item.qty)} {item.unit}
+                          </td>
+                          <td className="py-3 px-3.5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {formatRupiah(item.unitPrice)}
+                          </td>
+                          <td className="py-3 px-3.5 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
+                            {item.discountAmount && item.discountAmount > 0 ? (
+                              <div className="leading-tight">
+                                <div className="text-[11px] font-normal text-slate-400 line-through">
+                                  {formatRupiah(gross)}
+                                </div>
+                                <div>{formatRupiah(item.subtotal)}</div>
+                              </div>
+                            ) : (
+                              formatRupiah(item.subtotal)
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -524,6 +551,42 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       {formatNumber(current.totalQty)} buah
                     </span>
                   </div>
+                  {pricing.itemDiscountTotal > 0 && (
+                    <>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>Harga Awal</span>
+                        <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                          {formatRupiah(pricing.grossTotal)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[#D91B24]">
+                        <span>Diskon / Potongan Item</span>
+                        <span className="font-mono font-semibold tabular-nums">
+                          -{formatRupiah(pricing.itemDiscountTotal)}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                  {pricing.discount > 0 && (
+                    <>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>Subtotal</span>
+                        <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                          {formatRupiah(pricing.subtotal)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[#D91B24]">
+                        <span>
+                          {pricing.discountType === 'PERCENT'
+                            ? `Diskon Total (${pricing.discountValue}%)`
+                            : 'Potongan Harga Total'}
+                        </span>
+                        <span className="font-mono font-semibold tabular-nums">
+                          -{formatRupiah(pricing.discount)}
+                        </span>
+                      </div>
+                    </>
+                  )}
                   <div className="flex items-center justify-between pt-2 border-t border-slate-200">
                     <span className="font-bold text-[#1E2D7D]">Total Tagihan</span>
                     <span className="font-mono text-base font-extrabold text-[#1E2D7D] tabular-nums">

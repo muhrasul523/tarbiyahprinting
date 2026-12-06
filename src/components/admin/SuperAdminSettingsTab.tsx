@@ -2,26 +2,32 @@ import React, { useEffect, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  Clock,
   Database,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
   GitBranch,
   Globe,
+  HardDriveDownload,
   KeyRound,
   Landmark,
+  Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Server,
   Share2,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { AppSettings, AuthSession, BankAccount } from '../../types';
+import type { AppSettings, AuthSession, BackupStatusResponse, BankAccount } from '../../types';
 import { api, DEFAULT_GAS_WEBAPP_URL, getGasUrl, resetGasUrlToDefault, setGasUrl } from '../../services/api';
-import { extractDriveFolderId } from '../../utils/formatters';
+import { extractDriveFolderId, formatDateTimeId } from '../../utils/formatters';
 import {
   applyBrandToDocument,
   compressBrandImageForSheet,
@@ -64,6 +70,90 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
   const [showApiKey, setShowApiKey] = useState(false);
   const [showGithubToken, setShowGithubToken] = useState(false);
   const [seedingDummy, setSeedingDummy] = useState(false);
+  const [backupStatus, setBackupStatus] = useState<BackupStatusResponse | null>(null);
+  const [loadingBackup, setLoadingBackup] = useState(false);
+  const [togglingBackup, setTogglingBackup] = useState(false);
+  const [runningBackupNow, setRunningBackupNow] = useState(false);
+
+  const loadBackupStatus = async (folderOverride?: string) => {
+    if (!isSuperAdmin) return;
+    setLoadingBackup(true);
+    try {
+      const res = await api.getBackupStatus(session, folderOverride ?? form.backupFolderId);
+      setBackupStatus(res);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal memuat status backup.', 'error');
+    } finally {
+      setLoadingBackup(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isSuperAdmin && sectionTab === 'backend') {
+      void loadBackupStatus();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSuperAdmin, sectionTab]);
+
+  const handleToggleBackupTrigger = async (enable: boolean) => {
+    if (!isSuperAdmin || togglingBackup) return;
+    const folderId = extractDriveFolderId(form.backupFolderId || '');
+    if (enable && !folderId) {
+      onNotify('Masukkan Link atau ID Folder Google Drive Backup terlebih dahulu.', 'error');
+      return;
+    }
+    setTogglingBackup(true);
+    try {
+      const res = await api.configureBackupTrigger(session, {
+        enabled: enable,
+        backupFolderId: folderId,
+        retentionDays: form.backupRetentionDays || 14,
+      });
+      setBackupStatus(res);
+      setForm((prev) => ({
+        ...prev,
+        backupFolderId: res.backupFolderId || prev.backupFolderId,
+        backupEnabled: res.triggerActive,
+        backupRetentionDays: res.retentionDays,
+      }));
+      onNotify(res.message || (enable ? 'Jadwal backup 00.00 diaktifkan.' : 'Jadwal backup dinonaktifkan.'));
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal mengatur jadwal backup.', 'error');
+    } finally {
+      setTogglingBackup(false);
+    }
+  };
+
+  const handleRunBackupNow = async () => {
+    if (!isSuperAdmin || runningBackupNow) return;
+    const folderId = extractDriveFolderId(form.backupFolderId || '');
+    if (!folderId) {
+      onNotify('Masukkan Link atau ID Folder Google Drive Backup terlebih dahulu.', 'error');
+      return;
+    }
+    setRunningBackupNow(true);
+    try {
+      const res = await api.runBackupNow(session, {
+        backupFolderId: folderId,
+        retentionDays: form.backupRetentionDays || 14,
+      });
+      setBackupStatus(res);
+      setForm((prev) => ({
+        ...prev,
+        backupFolderId: res.backupFolderId || prev.backupFolderId,
+        backupLastRunAt: res.lastRunAt,
+        backupLastFileName: res.lastFileName,
+        backupLastFileUrl: res.lastFileUrl,
+      }));
+      onNotify(res.message || 'Salinan backup spreadsheet berhasil dibuat di Google Drive.');
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal menjalankan backup spreadsheet.', 'error');
+    } finally {
+      setRunningBackupNow(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -239,6 +329,8 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
     setGasUrl(cleanedGas);
     const payload: Partial<AppSettings> & { newSuperAdminCode?: string } = {
       driveFolderId: extractDriveFolderId(form.driveFolderId || ''),
+      backupFolderId: extractDriveFolderId(form.backupFolderId || ''),
+      backupRetentionDays: Math.min(90, Math.max(1, Number(form.backupRetentionDays || 14))),
       waGatewayProvider: form.waGatewayProvider || 'wapisender',
       waGatewayUrl: form.waGatewayUrl || 'https://wapisender.id/api',
       waGatewayToken: form.waGatewayToken || '',
@@ -759,11 +851,223 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
             </div>
           </section>
 
-          {/* 2. Koneksi WhatsApp Gateway (WapiSender) */}
+          {/* 2. Backup Otomatis Harian Spreadsheet (00.00 · Simpan 14 Hari) */}
+          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300 inline-flex items-center gap-2">
+                  <HardDriveDownload className="h-4 w-4 text-emerald-600" />
+                  <span>2. Backup Otomatis Harian Spreadsheet (Pukul 00.00 · 14 Hari)</span>
+                </h3>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Setiap hari pukul <strong>00.00</strong>, sistem hanya membuat salinan utuh Spreadsheet asli beserta seluruh sheet &amp; isinya (dengan tanggal di nama file) ke folder Google Drive di bawah. Salinan yang melewati batas masa simpan otomatis dipindahkan ke Sampah Drive sehingga hanya tersisa <strong>{form.backupRetentionDays || 14} file terbaru</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={loadingBackup}
+                onClick={() => void loadBackupStatus()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingBackup ? 'animate-spin' : ''}`} />
+                <span>Segarkan Status</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <div className="sm:col-span-9 space-y-1.5">
+                <label className="block text-xs font-bold inline-flex items-center gap-1.5">
+                  <FolderOpen className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Link / ID Folder Google Drive Khusus Backup Spreadsheet</span>
+                </label>
+                <input
+                  type="text"
+                  value={form.backupFolderId || ''}
+                  onChange={(e) => setForm({ ...form, backupFolderId: e.target.value })}
+                  placeholder="Tempel link folder Google Drive tujuan backup (contoh: https://drive.google.com/drive/folders/1AbC...)"
+                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 font-mono text-xs"
+                />
+                {form.backupFolderId && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 font-mono">
+                    <span>
+                      ID Folder Backup: <strong>{extractDriveFolderId(form.backupFolderId)}</strong>
+                    </span>
+                    {backupStatus?.backupFolderUrl && (
+                      <a
+                        href={backupStatus.backupFolderUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[#1E2D7D] dark:text-blue-400 font-sans font-bold hover:underline"
+                      >
+                        <span>Buka Folder ({backupStatus.backupFolderName || 'Drive'})</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="sm:col-span-3 space-y-1.5">
+                <label className="block text-xs font-bold">Batas Simpan (Hari)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={form.backupRetentionDays || 14}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      backupRetentionDays: Math.min(90, Math.max(1, Number(e.target.value || 14))),
+                    })
+                  }
+                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 font-mono text-sm font-bold tabular-nums"
+                />
+                <p className="text-[11px] text-slate-500">Bawaan: 14 hari (14 file).</p>
+              </div>
+            </div>
+
+            {/* Panel Status & Tombol Aksi Backup */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {backupStatus?.triggerActive ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-800 px-2.5 py-1 text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        <span>Jadwal Otomatis 00.00 Aktif</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 px-2.5 py-1 text-xs font-extrabold text-amber-800 dark:text-amber-300">
+                        <Clock className="h-3.5 w-3.5" />
+                        <span>Jadwal Otomatis 00.00 Belum Aktif</span>
+                      </span>
+                    )}
+
+                    <span className="font-mono text-xs font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                      {backupStatus?.files?.length ?? 0} / {backupStatus?.retentionDays || form.backupRetentionDays || 14} salinan tersimpan
+                    </span>
+                  </div>
+
+                  {(backupStatus?.lastRunAt || form.backupLastRunAt) && (
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      Backup terakhir:{' '}
+                      <strong className="text-slate-900 dark:text-slate-200">
+                        {formatDateTimeId(backupStatus?.lastRunAt || form.backupLastRunAt)}
+                      </strong>
+                      {(backupStatus?.lastFileUrl || form.backupLastFileUrl) && (
+                        <>
+                          {' '}·{' '}
+                          <a
+                            href={backupStatus?.lastFileUrl || form.backupLastFileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-mono text-[#1E2D7D] dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                          >
+                            <span>{backupStatus?.lastFileName || form.backupLastFileName || 'Buka Salinan'}</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        </>
+                      )}
+                    </p>
+                  )}
+
+                  {backupStatus?.message && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300">{backupStatus.message}</p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={togglingBackup}
+                    onClick={() => void handleToggleBackupTrigger(!backupStatus?.triggerActive)}
+                    className={`inline-flex h-10 items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+                      backupStatus?.triggerActive
+                        ? 'border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-[#D91B24] dark:text-rose-300 hover:bg-rose-100'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    }`}
+                  >
+                    {togglingBackup ? (
+                      <>
+                        <TypingDots dotClassName={backupStatus?.triggerActive ? 'bg-[#D91B24]' : 'bg-white'} />
+                        <TextShimmer light={!backupStatus?.triggerActive}>Mengatur...</TextShimmer>
+                      </>
+                    ) : backupStatus?.triggerActive ? (
+                      <>
+                        <Clock className="h-3.5 w-3.5" />
+                        <span>Nonaktifkan Jadwal 00.00</span>
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="h-3.5 w-3.5" />
+                        <span>Aktifkan Jadwal 00.00</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={runningBackupNow}
+                    onClick={() => void handleRunBackupNow()}
+                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  >
+                    {runningBackupNow ? (
+                      <>
+                        <TypingDots dotClassName="bg-white" />
+                        <TextShimmer light>Menyalin Spreadsheet...</TextShimmer>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3.5 w-3.5" />
+                        <span>Backup Sekarang (Tes Manual)</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Daftar Salinan Backup yang Tersimpan di Drive */}
+              {backupStatus && backupStatus.files.length > 0 && (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                  <p className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                    Daftar Salinan Backup di Folder Drive ({backupStatus.files.length} file terbaru):
+                  </p>
+                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-200/70 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                    {backupStatus.files.map((file) => (
+                      <div
+                        key={file.id}
+                        className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-mono font-bold text-slate-800 dark:text-slate-100 truncate">
+                            {file.name}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            Dibuat: {formatDateTimeId(file.createdAt)}
+                          </p>
+                        </div>
+                        <a
+                          href={file.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-[11px] font-bold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                        >
+                          <span>Buka</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 3. Koneksi WhatsApp Gateway (WapiSender) */}
           <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
             <h3 className="text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300 inline-flex items-center gap-2">
               <Server className="h-4 w-4 text-emerald-600" />
-              <span>2. Koneksi WhatsApp Gateway (WapiSender)</span>
+              <span>3. Koneksi WhatsApp Gateway (WapiSender)</span>
             </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -862,12 +1166,12 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
               />
             )}
 
-            {/* 3. Sinkronisasi Otomatis Pratinjau Tautan WA ke GitHub Pages */}
+            {/* 4. Sinkronisasi Otomatis Pratinjau Tautan WA ke GitHub Pages */}
             <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-3">
               <div>
                 <h4 className="text-xs sm:text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300 inline-flex items-center gap-1.5">
                   <GitBranch className="h-4 w-4 text-emerald-600" />
-                  <span>3. Sinkronisasi Otomatis Pratinjau Link WhatsApp ke GitHub Pages (Sekali Atur)</span>
+                  <span>4. Sinkronisasi Otomatis Pratinjau Link WhatsApp ke GitHub Pages (Sekali Atur)</span>
                 </h4>
                 <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                   Setelah diisi sekali di sini, setiap kali Admin/Pemilik mengubah logo atau teks pratinjau link lalu menekan <strong>Simpan</strong>, server GAS otomatis memperbarui <code className="font-mono">public/og-preview.jpg</code>, <code className="font-mono">public/favicon.png</code>, dan <code className="font-mono">index.html</code> di GitHub tanpa perlu unduh &amp; unggah manual.

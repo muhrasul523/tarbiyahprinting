@@ -1,4 +1,4 @@
-import type { Gender, OrderStatus, PaymentStatus } from '../types';
+import type { DiscountType, Gender, OrderItem, OrderStatus, PaymentStatus } from '../types';
 
 export const BRAND_IMAGES = {
   hero: '/src/assets/images/hero_tarbiyah_printing_1796376756046.jpg',
@@ -407,3 +407,153 @@ export function getOrderStatusMeta(status: OrderStatus | string) {
       };
   }
 }
+
+export function normalizeDiscountType(raw?: string): DiscountType {
+  const s = String(raw || '')
+    .trim()
+    .toUpperCase();
+  if (s === 'PERCENT' || s === 'PERSEN' || s === '%') return 'PERCENT';
+  if (s === 'AMOUNT' || s === 'POTONGAN' || s === 'NOMINAL' || s === 'RP') return 'AMOUNT';
+  return 'NONE';
+}
+
+export function computeOrderItemPricing(raw: Partial<OrderItem>): OrderItem {
+  const qty = Math.max(1, Math.round(Number(raw.qty || 1)));
+  const unitPrice = Math.max(0, Math.round(Number(raw.unitPrice || 0)));
+  const grossSubtotal = qty * unitPrice;
+
+  let discountType = normalizeDiscountType(raw.discountType);
+  let discountValue = Math.max(0, Number(raw.discountValue || 0));
+  let discountAmount = 0;
+
+  if (discountType === 'PERCENT') {
+    discountValue = Math.min(100, Math.max(0, Math.round(discountValue * 100) / 100));
+    discountAmount = Math.min(grossSubtotal, Math.round((grossSubtotal * discountValue) / 100));
+    if (discountValue <= 0) {
+      discountType = 'NONE';
+      discountValue = 0;
+      discountAmount = 0;
+    }
+  } else if (discountType === 'AMOUNT') {
+    discountValue = Math.min(grossSubtotal, Math.round(discountValue));
+    discountAmount = discountValue;
+    if (discountValue <= 0) {
+      discountType = 'NONE';
+      discountValue = 0;
+      discountAmount = 0;
+    }
+  } else if (Number(raw.discountAmount || 0) > 0) {
+    discountType = 'AMOUNT';
+    discountValue = Math.min(grossSubtotal, Math.round(Number(raw.discountAmount || 0)));
+    discountAmount = discountValue;
+  } else {
+    discountType = 'NONE';
+    discountValue = 0;
+    discountAmount = 0;
+  }
+
+  const subtotal = Math.max(0, grossSubtotal - discountAmount);
+
+  return {
+    productId: String(raw.productId || 'custom'),
+    productName: String(raw.productName || 'Produk Cetak'),
+    sizeSpec: String(raw.sizeSpec || '-'),
+    qty,
+    unit: String(raw.unit || 'pcs'),
+    unitPrice,
+    grossSubtotal,
+    discountType,
+    discountValue,
+    discountAmount,
+    subtotal,
+  };
+}
+
+export function computeOrderPricing(
+  rawItems: Partial<OrderItem>[],
+  orderDiscountTypeRaw?: DiscountType | string,
+  orderDiscountValueRaw?: number,
+  legacyDiscountAmount?: number
+): {
+  items: OrderItem[];
+  totalQty: number;
+  grossTotal: number;
+  itemDiscountTotal: number;
+  subtotal: number;
+  discountType: DiscountType;
+  discountValue: number;
+  discount: number;
+  grandTotal: number;
+  totalSavings: number;
+} {
+  const items = (rawItems || []).map((it) => computeOrderItemPricing(it));
+  const totalQty = items.reduce((sum, it) => sum + it.qty, 0);
+  const grossTotal = items.reduce((sum, it) => sum + (it.grossSubtotal ?? it.qty * it.unitPrice), 0);
+  const itemDiscountTotal = items.reduce((sum, it) => sum + (it.discountAmount ?? 0), 0);
+  const subtotal = items.reduce((sum, it) => sum + it.subtotal, 0);
+
+  let discountType = normalizeDiscountType(orderDiscountTypeRaw);
+  let discountValue = Math.max(0, Number(orderDiscountValueRaw || 0));
+  let discount = 0;
+
+  if (discountType === 'NONE' && !orderDiscountTypeRaw && Number(legacyDiscountAmount || 0) > 0) {
+    discountType = 'AMOUNT';
+    discountValue = Number(legacyDiscountAmount || 0);
+  }
+
+  if (discountType === 'PERCENT') {
+    discountValue = Math.min(100, Math.max(0, Math.round(discountValue * 100) / 100));
+    discount = Math.min(subtotal, Math.round((subtotal * discountValue) / 100));
+    if (discountValue <= 0) {
+      discountType = 'NONE';
+      discountValue = 0;
+      discount = 0;
+    }
+  } else if (discountType === 'AMOUNT') {
+    discountValue = Math.min(subtotal, Math.round(discountValue));
+    discount = discountValue;
+    if (discountValue <= 0) {
+      discountType = 'NONE';
+      discountValue = 0;
+      discount = 0;
+    }
+  } else {
+    discountType = 'NONE';
+    discountValue = 0;
+    discount = 0;
+  }
+
+  const grandTotal = Math.max(0, subtotal - discount);
+  const totalSavings = itemDiscountTotal + discount;
+
+  return {
+    items,
+    totalQty,
+    grossTotal,
+    itemDiscountTotal,
+    subtotal,
+    discountType,
+    discountValue,
+    discount,
+    grandTotal,
+    totalSavings,
+  };
+}
+
+export function formatDiscountLabel(
+  discountType?: DiscountType | string,
+  discountValue?: number,
+  discountAmount?: number
+): string {
+  const type = normalizeDiscountType(discountType);
+  const val = Number(discountValue || 0);
+  const amt = Math.round(Number(discountAmount || 0));
+  if (type === 'PERCENT' && val > 0) {
+    return amt > 0 ? `Diskon ${val}% (-${formatRupiah(amt)})` : `Diskon ${val}%`;
+  }
+  if ((type === 'AMOUNT' && val > 0) || amt > 0) {
+    return `Potongan -${formatRupiah(amt > 0 ? amt : val)}`;
+  }
+  return '';
+}
+
