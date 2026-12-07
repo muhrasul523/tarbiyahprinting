@@ -186,6 +186,7 @@ export interface AppSettings extends PublicProfile {
   backupLastRunAt?: string;
   backupLastFileName?: string;
   backupLastFileUrl?: string;
+  liveChatEnabledForAdmin?: boolean;
 }
 
 export interface BackupFileItem {

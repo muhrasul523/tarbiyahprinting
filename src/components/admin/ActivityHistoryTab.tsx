@@ -102,7 +102,7 @@ function parseSnapshotPairs(raw: string): Array<{ key: string; value: string }> 
     const entries: Array<{ key: string; value: string }> = [];
     Object.entries(obj).forEach(([k, v]) => {
       if (v === null || v === undefined || v === '') return;
-      if (k === 'password_hash' || k === 'password_salt' || k === 'waGatewayToken') return;
+      if (k === 'password' || k === 'password_hash' || k === 'password_salt' || k === 'waGatewayToken') return;
       const label = FIELD_LABELS_ID[k] || k;
       let valStr = '';
       if (Array.isArray(v)) {

@@ -13,6 +13,7 @@ import {
   HardDriveDownload,
   KeyRound,
   Landmark,
+  MessageCircle,
   Play,
   Plus,
   RefreshCw,
@@ -74,6 +75,28 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
   const [loadingBackup, setLoadingBackup] = useState(false);
   const [togglingBackup, setTogglingBackup] = useState(false);
   const [runningBackupNow, setRunningBackupNow] = useState(false);
+  const [togglingLiveChatAccess, setTogglingLiveChatAccess] = useState(false);
+
+  const handleToggleLiveChatForAdmin = async (nextEnabled: boolean) => {
+    if (!isSuperAdmin || togglingLiveChatAccess) return;
+    const prevValue = Boolean(form.liveChatEnabledForAdmin);
+    setForm((prev) => ({ ...prev, liveChatEnabledForAdmin: nextEnabled }));
+    setTogglingLiveChatAccess(true);
+    try {
+      await api.saveSettings(session, { liveChatEnabledForAdmin: nextEnabled });
+      onNotify(
+        nextEnabled
+          ? 'Menu Live Chat sekarang AKTIF dan tampil untuk seluruh Admin & Pemilik.'
+          : 'Menu Live Chat disembunyikan dari Admin & Pemilik (hanya tampil untuk Super Admin).'
+      );
+      onRefresh();
+    } catch (err) {
+      setForm((prev) => ({ ...prev, liveChatEnabledForAdmin: prevValue }));
+      onNotify(err instanceof Error ? err.message : 'Gagal memperbarui akses menu Live Chat.', 'error');
+    } finally {
+      setTogglingLiveChatAccess(false);
+    }
+  };
 
   const loadBackupStatus = async (folderOverride?: string) => {
     if (!isSuperAdmin) return;
@@ -336,6 +359,7 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
       waGatewayToken: form.waGatewayToken || '',
       waDeviceKey: form.waDeviceKey || '',
       waWebhookAutoReply: Boolean(form.waWebhookAutoReply),
+      liveChatEnabledForAdmin: Boolean(form.liveChatEnabledForAdmin),
       githubRepo: (form.githubRepo || '').trim(),
       githubBranch: (form.githubBranch || 'main').trim() || 'main',
       githubToken: (form.githubToken || '').trim(),
@@ -1165,6 +1189,53 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
                 onNotify={onNotify}
               />
             )}
+
+            {/* Kontrol Tampilan Menu Live Chat untuk Admin & Pemilik */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <MessageCircle className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <p className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                    Tampilkan Menu Live Chat untuk Admin &amp; Pemilik
+                  </p>
+                  <span
+                    className={`inline-flex items-center rounded-lg px-2 py-0.5 text-[10px] font-extrabold ${
+                      form.liveChatEnabledForAdmin
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                    }`}
+                  >
+                    {form.liveChatEnabledForAdmin ? 'Aktif untuk Admin' : 'Disembunyikan dari Admin'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Saat nonaktif, menu <strong>Live Chat</strong> disembunyikan dari akun Admin &amp; Pemilik (hanya tampil di panel Super Admin untuk pengujian &amp; penyempurnaan). Menu lain tetap tampil normal.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(form.liveChatEnabledForAdmin)}
+                disabled={togglingLiveChatAccess}
+                onClick={() => void handleToggleLiveChatForAdmin(!form.liveChatEnabledForAdmin)}
+                className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl px-4 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+                  form.liveChatEnabledForAdmin
+                    ? 'border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100'
+                    : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                }`}
+              >
+                {togglingLiveChatAccess ? (
+                  <>
+                    <TypingDots dotClassName={form.liveChatEnabledForAdmin ? 'bg-amber-700' : 'bg-white'} />
+                    <TextShimmer light={!form.liveChatEnabledForAdmin}>Menyimpan...</TextShimmer>
+                  </>
+                ) : form.liveChatEnabledForAdmin ? (
+                  <span>Sembunyikan dari Admin</span>
+                ) : (
+                  <span>Aktifkan untuk Admin</span>
+                )}
+              </button>
+            </div>
 
             {/* 4. Sinkronisasi Otomatis Pratinjau Tautan WA ke GitHub Pages */}
             <div className="pt-5 border-t border-slate-100 dark:border-slate-800 space-y-3">

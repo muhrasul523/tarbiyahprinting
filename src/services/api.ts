@@ -1815,7 +1815,10 @@ export const api = {
     const isSuper = session.user.role === 'SUPER_ADMIN';
     const isOwner = session.user.role === 'OWNER';
     const settingsOut: AppSettings = isSuper
-      ? db.settings
+      ? {
+          ...db.settings,
+          liveChatEnabledForAdmin: Boolean(db.settings.liveChatEnabledForAdmin),
+        }
       : {
           businessName: db.settings.businessName,
           tagline: db.settings.tagline,
@@ -1831,6 +1834,7 @@ export const api = {
           previewTitle: db.settings.previewTitle || '',
           previewDescription: db.settings.previewDescription || '',
           ogPreviewUrl: db.settings.ogPreviewUrl || '',
+          liveChatEnabledForAdmin: Boolean(db.settings.liveChatEnabledForAdmin),
         };
     const visibleAdmins = isSuper
       ? db.admins
@@ -2792,6 +2796,9 @@ export const api = {
       };
     }
     const db = readLocalDb();
+    if (session.user.role !== 'SUPER_ADMIN' && !db.settings.liveChatEnabledForAdmin) {
+      throw new Error('Menu Live Chat sedang dinonaktifkan oleh Super Admin.');
+    }
     const waReady = Boolean(
       (db.settings.waGatewayProvider === 'wapisender' && db.settings.waGatewayToken && db.settings.waDeviceKey) ||
         (db.settings.waGatewayProvider &&
@@ -2845,6 +2852,9 @@ export const api = {
     }
 
     const db = readLocalDb();
+    if (session.user.role !== 'SUPER_ADMIN' && !db.settings.liveChatEnabledForAdmin) {
+      throw new Error('Menu Live Chat sedang dinonaktifkan oleh Super Admin.');
+    }
     const now = new Date().toISOString();
     const msgObj: LiveChatMessage = {
       id: `WOUT-${Date.now().toString(36).toUpperCase()}`,
@@ -2919,6 +2929,9 @@ export const api = {
     }
 
     const db = readLocalDb();
+    if (session.user.role !== 'SUPER_ADMIN' && !db.settings.liveChatEnabledForAdmin) {
+      throw new Error('Menu Live Chat sedang dinonaktifkan oleh Super Admin.');
+    }
     const now = new Date().toISOString();
     const idx = (db.liveChatMeta || []).findIndex((m) => normalizeWa(m.phone) === waCheck.normalized);
     const prev: LiveChatMeta =
@@ -3147,6 +3160,10 @@ export const api = {
         isSuper && settingsPatch.backupRetentionDays !== undefined
           ? Math.min(90, Math.max(1, Number(settingsPatch.backupRetentionDays || 14)))
           : db.settings.backupRetentionDays || 14,
+      liveChatEnabledForAdmin:
+        isSuper && settingsPatch.liveChatEnabledForAdmin !== undefined
+          ? Boolean(settingsPatch.liveChatEnabledForAdmin)
+          : Boolean(db.settings.liveChatEnabledForAdmin),
       ogPreviewUrl: ogPreviewDataUrl || settingsPatch.ogPreviewUrl || db.settings.ogPreviewUrl || '',
     };
     if (isSuper && newSuperAdminCode && newSuperAdminCode.trim().length >= 1) {

@@ -63,7 +63,7 @@ var TP_HEADERS = {
   ],
   Admins: [
     'id', 'name', 'wa_number', 'role', 'is_active',
-    'password_hash', 'password_salt', 'created_at', 'last_login'
+    'password', 'password_hash', 'password_salt', 'created_at', 'last_login'
   ],
   Sessions: [
     'token', 'admin_id', 'name', 'wa_number', 'role',
@@ -108,7 +108,7 @@ var TP_HEADERS = {
 var TEXT_COLUMNS = [
   'customer_wa', 'wa_number', 'actor_wa', 'phone', 'device_id', 'order_code', 'invoice_number',
   'code', 'token', 'id', 'order_id', 'admin_id', 'ref_id', 'entity_id',
-  'password_hash', 'password_salt'
+  'password', 'password_hash', 'password_salt'
 ];
 
 /* ========================================================================== *
@@ -206,6 +206,7 @@ function seedInitialData_(ss) {
       wa_gateway_token: '',
       wa_device_key: '',
       wa_webhook_auto_reply: 'false',
+      live_chat_enabled_for_admin: 'false',
       preview_title: 'Tarbiyah Printing — Percetakan & Souvenir Custom',
       preview_description: 'Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan · Spanduk, Buku, Brosur, Stiker, Mug & Tumbler Custom',
       invoice_footer_note: 'Terima kasih telah mempercayakan kebutuhan cetak & souvenir Anda kepada Tarbiyah Printing. Mohon simpan nota ini sebagai bukti transaksi resmi.'
@@ -518,7 +519,7 @@ function doPost(e) {
       case 'wapiValidateNumbers':
         return jsonResponse_(handleWapiValidateNumbers_(data));
       case 'getLiveChats':
-        return jsonResponse_(handleGetLiveChats_(data));
+        return jsonResponse_(handleGetLiveChats_(data, session));
       case 'sendLiveChatReply':
         return jsonResponse_(handleSendLiveChatReply_(data, session));
       case 'updateLiveChatMeta':
@@ -647,7 +648,7 @@ function handleCheckLoginAccount_(data) {
       error: 'Akun ini sedang dinonaktifkan. Hubungi Pemilik atau Super Admin.'
     };
   }
-  var hasPassword = Boolean(String(acc.password_hash || '').trim());
+  var hasPassword = Boolean(String(acc.password_hash || '').trim() || String(acc.password || '').trim());
   return {
     ok: true,
     exists: true,
@@ -704,7 +705,7 @@ function handleSetInitialPasswordAndLogin_(data) {
     if (!isTruthy_(acc.is_active)) {
       return { ok: false, error: 'Akun ini sedang dinonaktifkan.' };
     }
-    if (String(acc.password_hash || '').trim()) {
+    if (String(acc.password_hash || '').trim() || String(acc.password || '').trim()) {
       return { ok: false, error: 'Kata sandi akun ini sudah pernah dibuat. Silakan masuk menggunakan kata sandi Anda.' };
     }
 
@@ -720,7 +721,9 @@ function handleSetInitialPasswordAndLogin_(data) {
     var salt = Utilities.getUuid().replace(/-/g, '');
     var hash = hashPassword_(password, salt);
 
+    ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.ADMINS, TP_HEADERS.Admins);
     updateRowByHeaderMap_(lookup.sheet, 'id', acc.id, {
+      password: password,
       password_hash: hash,
       password_salt: salt
     });
@@ -756,7 +759,8 @@ function handleLogin_(data) {
 
     var storedHash = String(acc.password_hash || '').trim();
     var storedSalt = String(acc.password_salt || '').trim();
-    if (!storedHash) {
+    var storedPlain = String(acc.password || '');
+    if (!storedHash && !storedPlain.trim()) {
       return {
         ok: false,
         needsPasswordSetup: true,
@@ -769,9 +773,29 @@ function handleLogin_(data) {
       return { ok: false, error: 'Masukkan kata sandi Anda.' };
     }
 
-    var computedHash = hashPassword_(password, storedSalt);
-    if (!safeCompare_(computedHash, storedHash)) {
-      return { ok: false, error: 'Kata sandi salah. Periksa kembali dan coba lagi.' };
+    ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.ADMINS, TP_HEADERS.Admins);
+
+    if (storedHash) {
+      var computedHash = hashPassword_(password, storedSalt);
+      if (!safeCompare_(computedHash, storedHash)) {
+        return { ok: false, error: 'Kata sandi salah. Periksa kembali dan coba lagi.' };
+      }
+      // Sinkronkan kolom password asli di sheet Admins bila belum terisi
+      if (storedPlain !== password) {
+        updateRowByHeaderMap_(lookup.sheet, 'id', acc.id, { password: password });
+      }
+    } else {
+      // Fallback bila Super Admin mengisi langsung kolom password di sheet Admins
+      if (!safeCompare_(password, storedPlain)) {
+        return { ok: false, error: 'Kata sandi salah. Periksa kembali dan coba lagi.' };
+      }
+      var nextSalt = Utilities.getUuid().replace(/-/g, '');
+      var nextHash = hashPassword_(password, nextSalt);
+      updateRowByHeaderMap_(lookup.sheet, 'id', acc.id, {
+        password: password,
+        password_hash: nextHash,
+        password_salt: nextSalt
+      });
     }
 
     var res = createSessionForAccount_(ss, lookup.sheet, acc);
@@ -1032,7 +1056,8 @@ function handleGetAdminBootstrap_(session) {
     invoiceFooterNote: settingsMap.invoice_footer_note || '',
     previewTitle: settingsMap.preview_title || '',
     previewDescription: settingsMap.preview_description || '',
-    ogPreviewUrl: settingsMap.og_preview_url || ''
+    ogPreviewUrl: settingsMap.og_preview_url || '',
+    liveChatEnabledForAdmin: isTruthy_(settingsMap.live_chat_enabled_for_admin)
   };
 
   var isSuper = session.role === 'SUPER_ADMIN';
@@ -3180,8 +3205,19 @@ function upsertWaChatMeta_(ss, phone, opts) {
   return formatChatMetaRow_(updateObj);
 }
 
-function handleGetLiveChats_(data) {
+function requireLiveChatAccess_(ss, session) {
+  if (session && String(session.role || '').toUpperCase() === 'SUPER_ADMIN') {
+    return;
+  }
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+  if (!isTruthy_(settingsMap.live_chat_enabled_for_admin)) {
+    throw new Error('Menu Live Chat sedang dinonaktifkan oleh Super Admin.');
+  }
+}
+
+function handleGetLiveChats_(data, session) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  requireLiveChatAccess_(ss, session);
   var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
   var provider = String(settingsMap.wa_gateway_provider || 'none').toLowerCase();
   var token = String(settingsMap.wa_gateway_token || '').trim();
@@ -3229,6 +3265,7 @@ function handleSendLiveChatReply_(data, session) {
   var pushName = String(data.pushName || '').trim();
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  requireLiveChatAccess_(ss, session);
   var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
   var sendRes = dispatchWhatsAppViaGateway_(settingsMap, phoneCheck.normalized, message, '', {
     base64: mediaBase64,
@@ -3292,6 +3329,7 @@ function handleUpdateLiveChatMeta_(data, session) {
 
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
+    requireLiveChatAccess_(ss, session);
     var opts = {
       actorName: session.name || 'Admin',
       clearUnread: Boolean(data.markRead)
@@ -3458,7 +3496,8 @@ function handleSaveSettings_(data, session) {
       githubToken: 'github_token',
       backupFolderId: 'backup_folder_id',
       backupEnabled: 'backup_enabled',
-      backupRetentionDays: 'backup_retention_days'
+      backupRetentionDays: 'backup_retention_days',
+      liveChatEnabledForAdmin: 'live_chat_enabled_for_admin'
     };
 
     var mapping = {};
@@ -3492,7 +3531,7 @@ function handleSaveSettings_(data, session) {
         if (camel === 'waGatewayUrl' && val.trim()) {
           val = validateGatewayBaseUrl_(val);
         }
-        if (camel === 'waWebhookAutoReply' || camel === 'backupEnabled') {
+        if (camel === 'waWebhookAutoReply' || camel === 'backupEnabled' || camel === 'liveChatEnabledForAdmin') {
           val = isTruthy_(data[camel]) ? 'true' : 'false';
         }
         if (camel === 'backupRetentionDays') {
@@ -3874,12 +3913,14 @@ function handleSaveAdmin_(data, session) {
     var isNew = !id || !existingRow;
     if (!id) id = 'ADM-' + Utilities.getUuid().slice(0, 6).toUpperCase();
 
+    ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.ADMINS, TP_HEADERS.Admins);
     var row = {
       id: id,
       name: name,
       wa_number: wa,
       role: role,
       is_active: data.isActive === false ? 'FALSE' : 'TRUE',
+      password: existingRow ? String(existingRow.password || '') : '',
       password_hash: existingRow ? String(existingRow.password_hash || '') : '',
       password_salt: existingRow ? String(existingRow.password_salt || '') : '',
       created_at: existingRow ? String(existingRow.created_at || nowIso_()) : nowIso_(),
@@ -3938,7 +3979,9 @@ function handleResetAdminPassword_(data, session) {
       throw new Error('Pemilik hanya dapat mengatur ulang kata sandi akun Admin.');
     }
 
+    ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.ADMINS, TP_HEADERS.Admins);
     updateRowByHeaderMap_(sheet, 'id', id, {
+      password: '',
       password_hash: '',
       password_salt: ''
     });
@@ -4492,7 +4535,7 @@ function formatAdminOut_(r) {
     waNumber: normalizeWa_(r.wa_number || ''),
     role: String(r.role || 'ADMIN'),
     isActive: isTruthy_(r.is_active),
-    hasPassword: Boolean(String(r.password_hash || '').trim()),
+    hasPassword: Boolean(String(r.password_hash || '').trim() || String(r.password || '').trim()),
     createdAt: String(r.created_at || ''),
     lastLogin: String(r.last_login || '')
   };

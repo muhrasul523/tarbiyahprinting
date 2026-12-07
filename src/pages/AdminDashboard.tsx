@@ -126,10 +126,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const isSuperAdmin = session.user.role === 'SUPER_ADMIN';
   const isOwner = session.user.role === 'OWNER';
   const canManageAdmins = isSuperAdmin || isOwner;
+  const canAccessLiveChat = isSuperAdmin || Boolean(data?.settings?.liveChatEnabledForAdmin);
   const roleLabel = isSuperAdmin ? 'Super Admin' : isOwner ? 'Pemilik' : 'Admin';
 
   const switchTab = useCallback(
     (next: AdminTab) => {
+      if (next === 'livechat' && !canAccessLiveChat) return;
       if (next === activeTab) return;
       const curIdx = TAB_ORDER.indexOf(activeTab);
       const nextIdx = TAB_ORDER.indexOf(next);
@@ -137,8 +139,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setActiveTab(next);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [activeTab]
+    [activeTab, canAccessLiveChat]
   );
+
+  useEffect(() => {
+    if (activeTab === 'livechat' && !canAccessLiveChat) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, canAccessLiveChat]);
 
   const notify = useCallback((msg: string, type: 'success' | 'error' = 'success') => {
     setToast({ msg, type });
@@ -217,14 +225,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       { id: 'products', label: 'Barang Jualan', icon: Package },
       { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
       { id: 'invoices', label: 'Nota', icon: FileText },
-      { id: 'livechat', label: 'Live Chat', icon: MessageCircle },
-      { id: 'broadcast', label: isSuperAdmin ? 'Broadcast' : 'Pesan Massal', icon: Megaphone },
     ];
+    if (canAccessLiveChat) {
+      items.push({ id: 'livechat', label: 'Live Chat', icon: MessageCircle });
+    }
+    items.push({ id: 'broadcast', label: isSuperAdmin ? 'Broadcast' : 'Pesan Massal', icon: Megaphone });
     if (isSuperAdmin) {
       items.push({ id: 'history', label: 'Riwayat Aktivitas', icon: History });
     }
     return items;
-  }, [isSuperAdmin]);
+  }, [isSuperAdmin, canAccessLiveChat]);
 
   const bottomNavItems = useMemo(() => {
     const items: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [];
@@ -729,7 +739,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <InvoicesTab invoices={data.invoices} onOpenInvoice={(inv) => setSelectedInvoice(inv)} />
               )}
 
-              {activeTab === 'livechat' && data && (
+              {activeTab === 'livechat' && canAccessLiveChat && data && (
                 <LiveChatTab
                   session={session}
                   customers={data.customers || []}
@@ -787,13 +797,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* NAVIGASI BAWAH PONSEL */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md pb-safe no-print">
         <div className="grid grid-cols-5 h-16 items-center">
-          {(
-            [
-              { id: 'overview', label: 'Dashboard', icon: Home },
-              { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
-              { id: 'livechat', label: 'Live Chat', icon: MessageCircle },
-              { id: 'invoices', label: 'Nota', icon: FileText },
-            ] as const
+          {(canAccessLiveChat
+            ? ([
+                { id: 'overview', label: 'Dashboard', icon: Home },
+                { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
+                { id: 'livechat', label: 'Live Chat', icon: MessageCircle },
+                { id: 'invoices', label: 'Nota', icon: FileText },
+              ] as const)
+            : ([
+                { id: 'overview', label: 'Dashboard', icon: Home },
+                { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
+                { id: 'customers', label: 'Pelanggan', icon: UserCheck },
+                { id: 'invoices', label: 'Nota', icon: FileText },
+              ] as const)
           ).map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -819,7 +835,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             type="button"
             onClick={() => setMobileMoreOpen(true)}
             className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
-              ['customers', 'products', 'broadcast', 'history', 'admins', 'settings', 'code'].includes(activeTab)
+              (canAccessLiveChat
+                ? ['customers', 'products', 'broadcast', 'history', 'admins', 'settings', 'code']
+                : ['products', 'broadcast', 'history', 'admins', 'settings', 'code']
+              ).includes(activeTab)
                 ? 'text-[#1E2D7D] dark:text-blue-400'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
