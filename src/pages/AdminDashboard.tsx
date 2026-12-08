@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Award,
+  BarChart3,
   Bell,
   CheckCheck,
+  CheckCircle2,
   Code2,
   ExternalLink,
   FileText,
   History,
   Home,
+  Layers,
   LayoutGrid,
   LogOut,
   Maximize2,
@@ -20,6 +24,7 @@ import {
   Settings,
   ShoppingBag,
   Sun,
+  Tags,
   UserCheck,
   Users,
   Wallet,
@@ -38,7 +43,7 @@ import {
   formatRelativeTime,
   formatRupiah,
   getOrderStatusMeta,
-  getPaymentStatusMeta,
+  normalizeOrderStatus,
 } from '../utils/formatters';
 import { applyBrandToDocument } from '../utils/branding';
 import { requestBrowserNotifications, showBrowserNotification } from '../hooks/usePWAInstall';
@@ -51,7 +56,9 @@ import { InvoiceModal } from '../components/common/InvoiceModal';
 import { OrdersTab } from '../components/admin/OrdersTab';
 import { CustomersLeadsTab } from '../components/admin/CustomersLeadsTab';
 import { ProductsTab } from '../components/admin/ProductsTab';
+import { CatalogTaxonomyTab } from '../components/admin/CatalogTaxonomyTab';
 import { InvoicesTab } from '../components/admin/InvoicesTab';
+import { ReportsTab } from '../components/admin/ReportsTab';
 import { LiveChatTab } from '../components/admin/LiveChatTab';
 import { BroadcastTab } from '../components/admin/BroadcastTab';
 import { ActivityHistoryTab } from '../components/admin/ActivityHistoryTab';
@@ -63,8 +70,10 @@ type AdminTab =
   | 'overview'
   | 'customers'
   | 'products'
+  | 'taxonomy'
   | 'orders'
   | 'invoices'
+  | 'reports'
   | 'livechat'
   | 'broadcast'
   | 'history'
@@ -76,8 +85,10 @@ const TAB_ORDER: AdminTab[] = [
   'overview',
   'customers',
   'products',
+  'taxonomy',
   'orders',
   'invoices',
+  'reports',
   'livechat',
   'broadcast',
   'history',
@@ -201,30 +212,97 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const stats = useMemo(() => {
     const orders = data?.orders || [];
-    const totalRevenue = orders
-      .filter((o) => o.orderStatus !== 'DIBATALKAN')
-      .reduce((s, o) => s + o.grandTotal, 0);
-    const totalPaid = orders
-      .filter((o) => o.orderStatus !== 'DIBATALKAN')
-      .reduce((s, o) => s + o.paidAmount, 0);
-    const activeOrders = orders.filter((o) => !['SELESAI', 'DIBATALKAN'].includes(o.orderStatus)).length;
-    const unpaidOrDp = orders.filter(
-      (o) => o.orderStatus !== 'DIBATALKAN' && (o.paymentStatus === 'BELUM_BAYAR' || o.paymentStatus === 'DP')
-    ).length;
+    const completedOrders = orders.filter((o) => normalizeOrderStatus(o.orderStatus) === 'SELESAI');
+    const inProgressOrders = orders.filter((o) => normalizeOrderStatus(o.orderStatus) === 'PROGRES');
+    const totalIncome = completedOrders.reduce((s, o) => s + Number(o.grandTotal || 0), 0);
     const uniqueCustomers =
       data?.customers && data.customers.length > 0
         ? data.customers.length
         : new Set(orders.map((o) => o.customerWa)).size;
-    return { totalRevenue, totalPaid, activeOrders, unpaidOrDp, uniqueCustomers };
+    return {
+      totalIncome,
+      completedCount: completedOrders.length,
+      inProgressCount: inProgressOrders.length,
+      uniqueCustomers,
+    };
   }, [data?.orders, data?.customers]);
+
+  const salesOverview = useMemo(() => {
+    const orders = data?.orders || [];
+    const products = data?.products || [];
+    const completedOrders = orders.filter((o) => normalizeOrderStatus(o.orderStatus) === 'SELESAI');
+
+    const now = new Date();
+    const curMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const prodById = new Map(products.map((p) => [p.id, p]));
+    const prodByName = new Map(products.map((p) => [p.name.trim().toLowerCase(), p]));
+
+    let thisMonthRevenue = 0;
+    let thisMonthOrders = 0;
+    const catMap = new Map<string, { category: string; qty: number; revenue: number }>();
+    const prodMap = new Map<string, { name: string; qty: number; revenue: number }>();
+
+    completedOrders.forEach((ord) => {
+      const d = new Date(ord.updatedAt || ord.createdAt || Date.now());
+      const mk = Number.isNaN(d.getTime())
+        ? ''
+        : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      if (mk === curMonthKey) {
+        thisMonthRevenue += Number(ord.grandTotal || 0);
+        thisMonthOrders += 1;
+      }
+
+      const items = ord.items || [];
+      const itemsSubtotalSum = items.reduce((s, it) => s + Math.max(0, Number(it.subtotal || 0)), 0);
+      const orderDiscount = Math.max(0, Number(ord.discount || 0));
+
+      items.forEach((it) => {
+        const prod =
+          prodById.get(it.productId) ||
+          prodByName.get(String(it.productName || '').trim().toLowerCase());
+        const category = prod?.category || 'Produk Custom / Lainnya';
+        const sub = Math.max(0, Number(it.subtotal || 0));
+        const shareDiscount =
+          itemsSubtotalSum > 0 && orderDiscount > 0 ? Math.round((sub / itemsSubtotalSum) * orderDiscount) : 0;
+        const net = Math.max(0, sub - shareDiscount);
+        const qty = Math.max(1, Number(it.qty || 1));
+
+        const cEntry = catMap.get(category) || { category, qty: 0, revenue: 0 };
+        cEntry.qty += qty;
+        cEntry.revenue += net;
+        catMap.set(category, cEntry);
+
+        const pKey = String(it.productName || prod?.name || 'Produk Cetak').trim();
+        const pEntry = prodMap.get(pKey) || { name: pKey, qty: 0, revenue: 0 };
+        pEntry.qty += qty;
+        pEntry.revenue += net;
+        prodMap.set(pKey, pEntry);
+      });
+    });
+
+    const catList = Array.from(catMap.values());
+    const topCategoryByQty = [...catList].sort((a, b) => b.qty - a.qty)[0] || null;
+    const topCategoryByRevenue = [...catList].sort((a, b) => b.revenue - a.revenue)[0] || null;
+    const topProduct = Array.from(prodMap.values()).sort((a, b) => b.revenue - a.revenue)[0] || null;
+
+    return {
+      thisMonthRevenue,
+      thisMonthOrders,
+      topCategoryByQty,
+      topCategoryByRevenue,
+      topProduct,
+    };
+  }, [data?.orders, data?.products]);
 
   const mainNavItems = useMemo(() => {
     const items: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
       { id: 'overview', label: 'Dashboard', icon: Home },
       { id: 'customers', label: isSuperAdmin ? 'Database' : 'Pelanggan & Calon', icon: UserCheck },
       { id: 'products', label: 'Barang Jualan', icon: Package },
+      { id: 'taxonomy', label: 'Kategori & Satuan', icon: Tags },
       { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
       { id: 'invoices', label: 'Nota', icon: FileText },
+      { id: 'reports', label: 'Laporan Penjualan', icon: BarChart3 },
     ];
     if (canAccessLiveChat) {
       items.push({ id: 'livechat', label: 'Live Chat', icon: MessageCircle });
@@ -527,7 +605,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           Ringkasan Harian {safeSettings.businessName}
                         </h1>
                         <p className="text-xs sm:text-sm text-blue-100/90 max-w-xl">
-                          Pantau pesanan mandiri dan pesanan WhatsApp, terbitkan nota DP hingga Lunas, serta kirim pesan kepada pelanggan dengan cepat.
+                          Kelola pesanan Progres &amp; Selesai, atur diskon saat penyelesaian, terbitkan nota otomatis, dan pantau rangkuman pemasukan.
                         </p>
                       </div>
 
@@ -542,11 +620,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => switchTab('invoices')}
+                          onClick={() => switchTab('reports')}
                           className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-white/15 border border-white/25 px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-white/25 transition-colors cursor-pointer whitespace-nowrap"
                         >
-                          <FileText className="h-4 w-4" />
-                          <span>Lihat Nota</span>
+                          <BarChart3 className="h-4 w-4" />
+                          <span>Laporan Penjualan</span>
                         </button>
                       </div>
                     </div>
@@ -556,24 +634,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
                     {[
                       {
-                        label: 'Total Nilai Pesanan',
-                        value: formatRupiah(stats.totalRevenue),
-                        sub: `Masuk ${formatRupiah(stats.totalPaid)}`,
+                        label: 'Total Pemasukan',
+                        value: formatRupiah(stats.totalIncome),
+                        sub: `Dari ${formatNumber(stats.completedCount)} pesanan selesai`,
                         icon: Wallet,
+                        iconBg: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400',
+                      },
+                      {
+                        label: 'Dalam Progres',
+                        value: formatNumber(stats.inProgressCount),
+                        sub: `Dari ${formatNumber(data?.orders.length || 0)} total pesanan`,
+                        icon: ShoppingBag,
                         iconBg: 'bg-blue-50 dark:bg-blue-950/60 text-[#1E2D7D] dark:text-blue-300',
                       },
                       {
-                        label: 'Pesanan Berjalan',
-                        value: formatNumber(stats.activeOrders),
-                        sub: `Dari ${formatNumber(data?.orders.length || 0)} total pesanan`,
-                        icon: ShoppingBag,
-                        iconBg: 'bg-rose-50 dark:bg-rose-950/50 text-[#D91B24] dark:text-rose-400',
-                      },
-                      {
-                        label: 'Menunggu DP / Lunas',
-                        value: formatNumber(stats.unpaidOrDp),
-                        sub: 'Perlu tindak lanjut nota',
-                        icon: FileText,
+                        label: 'Pesanan Selesai',
+                        value: formatNumber(stats.completedCount),
+                        sub: `Total nota terbit: ${formatNumber(data?.invoices.length || 0)}`,
+                        icon: CheckCircle2,
                         iconBg: 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-400',
                       },
                       {
@@ -581,7 +659,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         value: `${formatNumber(stats.uniqueCustomers)} / ${formatNumber(data?.leads.length || 0)}`,
                         sub: 'Siap dihubungi lewat pesan',
                         icon: Users,
-                        iconBg: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400',
+                        iconBg: 'bg-rose-50 dark:bg-rose-950/50 text-[#D91B24] dark:text-rose-400',
                       },
                     ].map((card) => {
                       const Icon = card.icon;
@@ -607,6 +685,87 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     })}
                   </section>
 
+                  {/* Rangkuman Penjualan & Kategori Teratas */}
+                  <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                          <BarChart3 className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
+                          <span>Rangkuman Penjualan &amp; Kategori Teratas</span>
+                        </h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Ringkasan otomatis dari seluruh pesanan berstatus Selesai.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => switchTab('reports')}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#1E2D7D] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#15205B] transition-colors cursor-pointer"
+                      >
+                        <span>Buka Laporan Lengkap</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          Pemasukan Bulan Ini
+                        </p>
+                        <p className="mt-1 font-mono text-base font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          {formatRupiah(salesOverview.thisMonthRevenue)}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          {formatNumber(salesOverview.thisMonthOrders)} transaksi selesai
+                        </p>
+                      </div>
+
+                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                          <Layers className="h-3.5 w-3.5 text-[#1E2D7D] dark:text-blue-400" />
+                          Kategori Paling Banyak Dibeli
+                        </p>
+                        <p className="mt-1 text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                          {salesOverview.topCategoryByQty?.category || 'Belum ada data'}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                          {salesOverview.topCategoryByQty
+                            ? `${formatNumber(salesOverview.topCategoryByQty.qty)} item terjual`
+                            : '-'}
+                        </p>
+                      </div>
+
+                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                          <Award className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                          Kategori Terbanyak Menghasilkan
+                        </p>
+                        <p className="mt-1 text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                          {salesOverview.topCategoryByRevenue?.category || 'Belum ada data'}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          {salesOverview.topCategoryByRevenue
+                            ? formatRupiah(salesOverview.topCategoryByRevenue.revenue)
+                            : '-'}
+                        </p>
+                      </div>
+
+                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                          <Package className="h-3.5 w-3.5 text-[#D91B24] dark:text-rose-400" />
+                          Produk Penghasil Tertinggi
+                        </p>
+                        <p className="mt-1 text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                          {salesOverview.topProduct?.name || 'Belum ada data'}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] text-[#D91B24] dark:text-rose-400 tabular-nums">
+                          {salesOverview.topProduct
+                            ? `${formatRupiah(salesOverview.topProduct.revenue)} (${formatNumber(salesOverview.topProduct.qty)} item)`
+                            : '-'}
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+
                   {/* Pesanan Terbaru & Nota Terakhir Terbit */}
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                     <section className="lg:col-span-7 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
@@ -622,7 +781,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                       <div className="divide-y divide-slate-100 dark:divide-slate-800">
                         {(data?.orders || []).slice(0, 5).map((o) => {
-                          const payMeta = getPaymentStatusMeta(o.paymentStatus);
                           const stMeta = getOrderStatusMeta(o.orderStatus);
                           return (
                             <button
@@ -640,7 +798,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     {o.orderCode}
                                   </span>
                                   {' · '}
-                                  {stMeta.label}
+                                  {formatNumber(o.totalQty)} item
                                   {' · '}
                                   {formatRelativeTime(o.createdAt)}
                                 </p>
@@ -649,7 +807,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <p className="font-mono text-sm font-extrabold text-slate-900 dark:text-white">
                                   {formatRupiah(o.grandTotal)}
                                 </p>
-                                <p className={`text-[11px] font-bold ${payMeta.textClass}`}>{payMeta.shortLabel}</p>
+                                <p className={`text-[11px] font-bold ${stMeta.textClass}`}>{stMeta.label}</p>
                               </div>
                             </button>
                           );
@@ -669,32 +827,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </button>
                       </div>
                       <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {(data?.invoices || []).slice(0, 5).map((inv) => {
-                          const payMeta = getPaymentStatusMeta(inv.paymentStatus);
-                          return (
-                            <button
-                              key={inv.id}
-                              type="button"
-                              onClick={() => setSelectedInvoice(inv)}
-                              className="w-full py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/40 rounded-xl px-2 -mx-2 transition-colors cursor-pointer"
-                            >
-                              <div className="min-w-0">
-                                <p className="font-mono text-xs font-bold text-[#1E2D7D] dark:text-blue-300 truncate">
-                                  {inv.invoiceNumber}
-                                </p>
-                                <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                                  {inv.customerName}
-                                </p>
-                              </div>
-                              <div className="text-right shrink-0 tabular-nums">
-                                <p className={`text-xs font-bold ${payMeta.textClass}`}>
-                                  {payMeta.shortLabel} V{inv.version}
-                                </p>
-                                <p className="font-mono text-xs text-slate-500">{formatRupiah(inv.grandTotal)}</p>
-                              </div>
-                            </button>
-                          );
-                        })}
+                        {(data?.invoices || []).slice(0, 5).map((inv) => (
+                          <button
+                            key={inv.id}
+                            type="button"
+                            onClick={() => setSelectedInvoice(inv)}
+                            className="w-full py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/40 rounded-xl px-2 -mx-2 transition-colors cursor-pointer"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-mono text-xs font-bold text-[#1E2D7D] dark:text-blue-300 truncate">
+                                {inv.invoiceNumber}
+                              </p>
+                              <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                {inv.customerName}
+                              </p>
+                            </div>
+                            <div className="text-right shrink-0 tabular-nums">
+                              <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                                Sudah Dibayar · V{inv.version}
+                              </p>
+                              <p className="font-mono text-xs text-slate-500">{formatRupiah(inv.grandTotal)}</p>
+                            </div>
+                          </button>
+                        ))}
                       </div>
                     </section>
                   </div>
@@ -728,6 +883,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {activeTab === 'products' && data && (
                 <ProductsTab
                   products={data.products}
+                  categories={data.categories}
+                  units={data.units}
+                  session={session}
+                  onRefresh={() => void fetchBootstrap(true)}
+                  onNotify={notify}
+                  onRunBackground={runInBackground}
+                />
+              )}
+
+              {activeTab === 'taxonomy' && data && (
+                <CatalogTaxonomyTab
+                  categories={data.categories}
+                  units={data.units}
+                  products={data.products}
                   session={session}
                   onRefresh={() => void fetchBootstrap(true)}
                   onNotify={notify}
@@ -737,6 +906,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               {activeTab === 'invoices' && data && (
                 <InvoicesTab invoices={data.invoices} onOpenInvoice={(inv) => setSelectedInvoice(inv)} />
+              )}
+
+              {activeTab === 'reports' && data && (
+                <ReportsTab
+                  orders={data.orders}
+                  products={data.products}
+                  categories={data.categories}
+                />
               )}
 
               {activeTab === 'livechat' && canAccessLiveChat && data && (
@@ -836,8 +1013,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             onClick={() => setMobileMoreOpen(true)}
             className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
               (canAccessLiveChat
-                ? ['customers', 'products', 'broadcast', 'history', 'admins', 'settings', 'code']
-                : ['products', 'broadcast', 'history', 'admins', 'settings', 'code']
+                ? ['customers', 'products', 'taxonomy', 'reports', 'broadcast', 'history', 'admins', 'settings', 'code']
+                : ['products', 'taxonomy', 'reports', 'broadcast', 'history', 'admins', 'settings', 'code']
               ).includes(activeTab)
                 ? 'text-[#1E2D7D] dark:text-blue-400'
                 : 'text-slate-500 dark:text-slate-400'
@@ -903,6 +1080,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   <Package className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
                   <span>Barang Jualan</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    switchTab('taxonomy');
+                    setMobileMoreOpen(false);
+                  }}
+                  className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
+                >
+                  <Tags className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
+                  <span>Kategori &amp; Satuan</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    switchTab('reports');
+                    setMobileMoreOpen(false);
+                  }}
+                  className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
+                >
+                  <BarChart3 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>Laporan Penjualan</span>
                 </button>
 
                 <button

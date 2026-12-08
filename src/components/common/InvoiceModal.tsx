@@ -20,7 +20,6 @@ import {
   formatNumber,
   formatRupiah,
   formatWaDisplay,
-  getPaymentStatusMeta,
 } from '../../utils/formatters';
 import { renderInvoiceToDataUrl } from '../../utils/invoiceRenderer';
 import { api, isGasConnected } from '../../services/api';
@@ -68,7 +67,6 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     [sortedVersions, activeInvoiceId, invoice]
   );
 
-  const statusMeta = getPaymentStatusMeta(current.paymentStatus);
   const effectiveDriveUrl = driveUrlOverride || current.driveFileUrl;
   const pricing = useMemo(
     () => computeOrderPricing(current.items, current.discountType, current.discountValue, current.discount),
@@ -91,9 +89,9 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     return [
       `*NOTA TRANSAKSI — ${settings.businessName.toUpperCase()}*`,
       `${settings.tagline}`,
-      `No. Nota: *${current.invoiceNumber}* (Versi ${current.version})`,
+      `No. Nota: *${current.invoiceNumber}*`,
       `Tanggal: ${settings.city || 'Makassar'}, ${formatDateId(current.issuedAt)}`,
-      `Status Pembayaran: *${statusMeta.shortLabel}*`,
+      `Status: *SELESAI · SUDAH DIBAYAR*`,
       ``,
       `Kepada Yth. Bapak/Ibu *${current.customerName}*`,
       `Rincian Pesanan:`,
@@ -102,12 +100,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       `Total Jumlah: ${formatNumber(current.totalQty)}`,
       pricing.totalSavings > 0 ? `Subtotal: ${formatRupiah(pricing.subtotal)}` : '',
       orderDiscountLabel ? `Diskon / Potongan Total: ${orderDiscountLabel}` : '',
-      `Total Tagihan: *${formatRupiah(current.grandTotal)}*`,
-      `Sudah Dibayar: ${formatRupiah(current.paidAmount)}`,
-      `Sisa Tagihan: *${formatRupiah(current.remainingAmount)}*`,
+      `Total Pembayaran: *${formatRupiah(current.grandTotal)}*`,
       bankLines ? `\nRekening Pembayaran:\n${bankLines}` : '',
       effectiveDriveUrl ? `\nTautan Berkas Nota: ${effectiveDriveUrl}` : '',
-      `\nTerima kasih telah memesan di ${settings.businessName}.`,
+      `\nTerima kasih telah mempercayakan pesanan Anda kepada ${settings.businessName}.`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -121,7 +117,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       setDownloadPercent(85);
       const a = document.createElement('a');
       a.href = dataUrl;
-      a.download = `${current.invoiceNumber}_${current.paymentStatus}.png`;
+      a.download = `${current.invoiceNumber}.png`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -129,7 +125,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       onNotify('Gambar nota berhasil diunduh. Siap dikirim ke WhatsApp pelanggan.');
       void onRunBackground({
         label: `Mencatat status unduh ${current.invoiceNumber}...`,
-        doneLabel: `Status nota ${current.invoiceNumber} diperbarui`,
+        doneLabel: `Nota ${current.invoiceNumber} selesai diunduh`,
         task: () => api.markInvoiceSent(session, current.id, 'DIUNDUH_MANUAL'),
         onSuccess: () => onRefresh(),
       });
@@ -185,20 +181,16 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         message,
         mediaUrl: effectiveDriveUrl || undefined,
         mediaBase64: invoiceDataUrl,
-        mediaFilename: `${current.invoiceNumber}_${current.paymentStatus}.png`,
+        mediaFilename: `${current.invoiceNumber}.png`,
         mediaMimetype: 'image/png',
         invoiceId: current.id,
       });
       if (res.ok) {
-        onNotify(
-          invoiceDataUrl
-            ? 'Gambar nota dan rincian berhasil dikirim langsung ke WhatsApp pelanggan.'
-            : 'Nota berhasil dikirim langsung kepada pelanggan.'
-        );
+        onNotify('Gambar nota dan rincian berhasil dikirim langsung ke WhatsApp pelanggan.');
         onRefresh();
       } else {
         onNotify(
-          res.error || 'Pengiriman otomatis belum aktif. Gunakan tombol Buka WhatsApp di samping.',
+          res.error || 'Pengiriman otomatis belum aktif. Gunakan tombol Buka WhatsApp atau Unduh Nota.',
           'error'
         );
       }
@@ -240,21 +232,21 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/70 backdrop-blur-xs p-3 sm:p-6"
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/70 backdrop-blur-xs p-3 sm:p-5"
     >
       <motion.div
-        initial={{ opacity: 0, y: 26, scale: 0.98 }}
+        initial={{ opacity: 0, y: 24, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={{ opacity: 0, y: 20, scale: 0.98 }}
-        transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
+        exit={{ opacity: 0, y: 18, scale: 0.98 }}
+        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden my-2"
+        className="w-full max-w-3xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden my-2"
       >
         {/* Bilah Atas Modal */}
-        <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/90 px-4 sm:px-6 py-4">
+        <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/90 px-4 sm:px-6 py-3.5">
           <div>
             <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-              Pratinjau &amp; Kirim Nota
+              Nota Resmi &amp; Unduh Gambar
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {current.invoiceNumber} · {current.customerName}
@@ -270,16 +262,15 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           </button>
         </div>
 
-        {/* Riwayat Versi Nota (DP -> Lunas) */}
+        {/* Pilihan Versi Nota jika lebih dari 1 */}
         {sortedVersions.length > 1 && (
-          <div className="no-print flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-6 py-3">
+          <div className="no-print flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-6 py-2.5">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400 mr-1">
               <History className="h-3.5 w-3.5" />
-              Riwayat Versi Nota:
+              Versi Nota:
             </span>
             {sortedVersions.map((ver) => {
               const active = ver.id === current.id;
-              const vMeta = getPaymentStatusMeta(ver.paymentStatus);
               return (
                 <button
                   key={ver.id}
@@ -288,202 +279,190 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     setActiveInvoiceId(ver.id);
                     setDriveUrlOverride('');
                   }}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`rounded-xl px-3 py-1 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     active
                       ? 'bg-[#1E2D7D] text-white'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                   }`}
                 >
-                  V{ver.version} · {vMeta.shortLabel} ({formatDateId(ver.issuedAt)})
+                  V{ver.version} ({formatDateId(ver.issuedAt)})
                 </button>
               );
             })}
           </div>
         )}
 
-        {/* Pilihan Cara Kirim Nota */}
-        <div className="no-print space-y-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-4 sm:px-6 py-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                1. Unduh Manual (Kirim ke WhatsApp Pelanggan)
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={downloadingPng}
-                  onClick={handleDownloadPng}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#1E2D7D] px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-[#15205B] disabled:opacity-65 transition-colors cursor-pointer"
-                >
-                  {downloadingPng ? (
-                    <>
-                      <TypingDots dotClassName="bg-white" />
-                      <TextShimmer light>Menyiapkan...</TextShimmer>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="h-3.5 w-3.5" />
-                      <span>Unduh Gambar Nota</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePrintPdf}
-                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  <span>Cetak / PDF</span>
-                </button>
-                {isSuperAdmin && (
-                  <button
-                    type="button"
-                    disabled={uploadingDrive}
-                    onClick={handleUploadDrive}
-                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-65 transition-colors cursor-pointer"
-                  >
-                    {uploadingDrive ? (
-                      <>
-                        <TypingDots className="text-[#1E2D7D]" />
-                        <TextShimmer>Mengunggah...</TextShimmer>
-                      </>
-                    ) : (
-                      <>
-                        <CloudUpload className="h-3.5 w-3.5" />
-                        <span>Arsip Drive</span>
-                      </>
-                    )}
-                  </button>
-                )}
-              </div>
-            </div>
+        {/* Tombol Aksi Unduh & Kirim */}
+        <div className="no-print space-y-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-4 sm:px-6 py-3.5">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={downloadingPng}
+              onClick={handleDownloadPng}
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] disabled:opacity-65 transition-colors cursor-pointer"
+            >
+              {downloadingPng ? (
+                <>
+                  <TypingDots dotClassName="bg-white" />
+                  <TextShimmer light>Menyiapkan...</TextShimmer>
+                </>
+              ) : (
+                <>
+                  <Download className="h-4 w-4" />
+                  <span>Unduh Gambar Nota</span>
+                </>
+              )}
+            </button>
 
-            <div className="space-y-2">
-              <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                2. Kirim Langsung Lewat WhatsApp
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={sendingWa}
-                  onClick={handleSendViaApp}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#D91B24] px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-[#B5151D] disabled:opacity-65 transition-colors cursor-pointer"
-                >
-                  {sendingWa ? (
-                    <>
-                      <TypingDots dotClassName="bg-white" />
-                      <TextShimmer light>Mengirim...</TextShimmer>
-                    </>
-                  ) : (
-                    <>
-                      <Send className="h-3.5 w-3.5" />
-                      <span>Kirim Otomatis</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOpenWaMe}
-                  className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 py-2.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Buka WhatsApp</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopyText}
-                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>Salin Teks</span>
-                </button>
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={handlePrintPdf}
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              <span>Cetak / PDF</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={sendingWa}
+              onClick={handleSendViaApp}
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#D91B24] px-3.5 text-xs font-bold text-white hover:bg-[#B5151D] disabled:opacity-65 transition-colors cursor-pointer"
+            >
+              {sendingWa ? (
+                <>
+                  <TypingDots dotClassName="bg-white" />
+                  <TextShimmer light>Mengirim...</TextShimmer>
+                </>
+              ) : (
+                <>
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Kirim WA Otomatis</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenWaMe}
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>Buka WhatsApp</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCopyText}
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              <span>Salin Teks</span>
+            </button>
+
+            {isSuperAdmin && (
+              <button
+                type="button"
+                disabled={uploadingDrive}
+                onClick={handleUploadDrive}
+                className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-65 transition-colors cursor-pointer"
+              >
+                {uploadingDrive ? (
+                  <>
+                    <TypingDots className="text-[#1E2D7D]" />
+                    <TextShimmer>Mengunggah...</TextShimmer>
+                  </>
+                ) : (
+                  <>
+                    <CloudUpload className="h-3.5 w-3.5" />
+                    <span>Arsip Drive</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
           {downloadingPng && (
-            <PercentBar percent={downloadPercent} label="Menyiapkan berkas gambar nota beresolusi tinggi..." compact />
+            <PercentBar percent={downloadPercent} label="Menyiapkan berkas gambar nota..." compact />
           )}
         </div>
 
-        {/* Lembar Visual Nota Tarbiyah Printing */}
-        <div className="p-4 sm:p-8 bg-slate-100 dark:bg-slate-950/80 overflow-x-auto">
-          <div className="print-only-invoice mx-auto w-full max-w-[780px] rounded-2xl bg-white text-slate-900 border border-slate-200 shadow-sm overflow-hidden">
-            <div className="flex h-2.5 w-full">
+        {/* Lembar Visual Nota Ringkas & Besar */}
+        <div className="p-3 sm:p-5 bg-slate-100 dark:bg-slate-950/80 overflow-x-auto">
+          <div className="print-only-invoice mx-auto w-full max-w-[700px] rounded-2xl bg-white text-slate-900 border border-slate-200 shadow-sm overflow-hidden">
+            <div className="flex h-2 w-full">
               <div className="w-[72%] bg-[#1E2D7D]" />
               <div className="w-[28%] bg-[#D91B24]" />
             </div>
 
-            <div className="p-6 sm:p-9 space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-5 border-b border-slate-200 pb-6">
-                <div className="flex items-start gap-4">
-                  <BrandLogo logoDataUrl={settings.logoDataUrl} size="lg" />
+            <div className="p-4 sm:p-6 space-y-4">
+              {/* Kepala Nota */}
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 pb-4">
+                <div className="flex items-start gap-3.5">
+                  <BrandLogo logoDataUrl={settings.logoDataUrl} size="md" />
                   <div>
                     <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#1E2D7D]">
                       {settings.businessName || 'Tarbiyah Printing'}
                     </h1>
-                    <p className="text-xs sm:text-sm font-semibold text-[#D91B24]">
+                    <p className="text-xs sm:text-sm font-bold text-[#D91B24]">
                       {settings.tagline || 'Percetakan & Souvenir Custom'}
                     </p>
-                    <p className="mt-1.5 text-xs text-slate-600 max-w-sm leading-relaxed">
-                      {settings.address}
-                    </p>
-                    <p className="mt-0.5 text-xs text-slate-600 tabular-nums">
+                    {settings.address && (
+                      <p className="mt-1 text-xs sm:text-sm text-slate-600 max-w-sm leading-snug">
+                        {settings.address}
+                      </p>
+                    )}
+                    <p className="mt-0.5 text-xs sm:text-sm text-slate-600 tabular-nums">
                       WA: {formatWaDisplay(settings.whatsappAdmin)}
-                      {settings.email ? ` · ${settings.email}` : ''}
                     </p>
                   </div>
                 </div>
 
-                <div className="sm:text-right space-y-1.5 shrink-0">
-                  <p className="text-xs font-semibold text-slate-600">
+                <div className="sm:text-right space-y-1 shrink-0">
+                  <p className="text-xs sm:text-sm font-semibold text-slate-600">
                     {settings.city || 'Makassar'}, {formatDateId(current.issuedAt)}
                   </p>
-                  <p className="font-mono text-base font-bold text-[#1E2D7D] tabular-nums">
+                  <p className="font-mono text-base sm:text-lg font-extrabold text-[#1E2D7D] tabular-nums">
                     {current.invoiceNumber}
                   </p>
-                  <div
-                    className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-bold text-white"
-                    style={{ backgroundColor: statusMeta.stampColor }}
-                  >
+                  <div className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-extrabold text-white">
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>
-                      {statusMeta.shortLabel} · V{current.version}
-                    </span>
+                    <span>SELESAI · LUNAS</span>
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-2xl bg-slate-50 border border-slate-200 p-4">
+              {/* Informasi Penerima */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl bg-slate-50 border border-slate-200 px-4 py-3">
                 <div>
                   <p className="text-[11px] font-bold tracking-wider text-[#D91B24]">KEPADA YTH.</p>
-                  <p className="mt-1 text-base font-bold text-slate-900">Bapak / Ibu {current.customerName}</p>
-                  <p className="mt-0.5 text-xs text-slate-600 tabular-nums">
-                    Nomor HP: {formatWaDisplay(current.customerWa)}
+                  <p className="mt-0.5 text-base sm:text-lg font-bold text-slate-900">
+                    Bapak / Ibu {current.customerName}
+                  </p>
+                  <p className="text-xs sm:text-sm text-slate-600 tabular-nums">
+                    WA: {formatWaDisplay(current.customerWa)}
                   </p>
                 </div>
-                <div className="sm:text-right text-xs text-slate-600 space-y-1">
+                <div className="sm:text-right text-xs sm:text-sm text-slate-600 space-y-0.5 self-center">
                   <p>
                     Kode Pesanan: <strong className="font-mono text-slate-900">{current.orderCode}</strong>
                   </p>
                   <p>
-                    Penerbit: <strong className="text-slate-900">{current.issuedBy || 'Admin'}</strong>
-                  </p>
-                  <p>
-                    Status Kirim: <strong className="text-slate-900">{current.sentStatus.replace(/_/g, ' ')}</strong>
+                    Admin: <strong className="text-slate-900">{current.issuedBy || 'Admin'}</strong>
                   </p>
                 </div>
               </div>
 
+              {/* Tabel Rincian Barang */}
               <div className="overflow-x-auto rounded-xl border border-slate-200">
-                <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                <table className="w-full text-left text-sm border-collapse">
                   <thead>
-                    <tr className="bg-[#1E2D7D] text-white">
-                      <th className="py-3 px-3.5 font-semibold">Produk</th>
-                      <th className="py-3 px-3.5 font-semibold">Ukuran / Keterangan</th>
-                      <th className="py-3 px-3.5 font-semibold text-right">Jumlah</th>
-                      <th className="py-3 px-3.5 font-semibold text-right">Harga</th>
-                      <th className="py-3 px-3.5 font-semibold text-right">Subtotal</th>
+                    <tr className="bg-[#1E2D7D] text-white text-xs sm:text-sm">
+                      <th className="py-2.5 px-3 font-bold">Barang / Produk</th>
+                      <th className="py-2.5 px-3 font-bold">Ukuran / Ket.</th>
+                      <th className="py-2.5 px-3 font-bold text-right">Qty</th>
+                      <th className="py-2.5 px-3 font-bold text-right">Harga</th>
+                      <th className="py-2.5 px-3 font-bold text-right">Subtotal</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
@@ -492,23 +471,23 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       const gross = item.grossSubtotal ?? item.qty * item.unitPrice;
                       return (
                         <tr key={`${item.productId}-${idx}`} className={idx % 2 === 1 ? 'bg-slate-50/80' : 'bg-white'}>
-                          <td className="py-3 px-3.5 font-semibold text-slate-900">
+                          <td className="py-2.5 px-3 font-bold text-slate-900">
                             <div>{item.productName}</div>
                             {itemDisc && (
-                              <div className="text-[11px] font-bold text-[#D91B24] mt-0.5 tabular-nums">{itemDisc}</div>
+                              <div className="text-xs font-bold text-[#D91B24] mt-0.5 tabular-nums">{itemDisc}</div>
                             )}
                           </td>
-                          <td className="py-3 px-3.5 text-slate-600">{item.sizeSpec || '-'}</td>
-                          <td className="py-3 px-3.5 text-right font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                          <td className="py-2.5 px-3 text-slate-600">{item.sizeSpec || '-'}</td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums text-slate-900 whitespace-nowrap">
                             {formatNumber(item.qty)} {item.unit}
                           </td>
-                          <td className="py-3 px-3.5 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                             {formatRupiah(item.unitPrice)}
                           </td>
-                          <td className="py-3 px-3.5 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
                             {item.discountAmount && item.discountAmount > 0 ? (
                               <div className="leading-tight">
-                                <div className="text-[11px] font-normal text-slate-400 line-through">
+                                <div className="text-xs font-normal text-slate-400 line-through">
                                   {formatRupiah(gross)}
                                 </div>
                                 <div>{formatRupiah(item.subtotal)}</div>
@@ -524,31 +503,30 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 </table>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-start">
-                <div className="sm:col-span-6 rounded-2xl border border-slate-200 p-4 space-y-2.5">
+              {/* Rekening + Ringkasan Total Pembayaran */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5 items-stretch">
+                <div className="sm:col-span-6 rounded-xl border border-slate-200 p-3.5 space-y-2">
                   <p className="text-xs font-bold text-[#1E2D7D]">REKENING PEMBAYARAN</p>
                   {settings.bankAccounts && settings.bankAccounts.length > 0 ? (
-                    <div className="space-y-2">
-                      {settings.bankAccounts.map((bank) => (
-                        <div key={bank.id} className="text-xs border-b last:border-b-0 border-slate-100 pb-2 last:pb-0">
+                    <div className="space-y-1.5">
+                      {settings.bankAccounts.slice(0, 2).map((bank) => (
+                        <div key={bank.id} className="text-xs sm:text-sm border-b last:border-b-0 border-slate-100 pb-1.5 last:pb-0">
                           <p className="font-bold text-slate-900">{bank.bankName}</p>
-                          <p className="font-mono text-sm font-semibold text-[#1E2D7D] tabular-nums">
-                            {bank.accountNumber}
-                          </p>
-                          <p className="text-slate-600">a.n. {bank.accountHolder}</p>
+                          <p className="font-mono font-bold text-[#1E2D7D] tabular-nums">{bank.accountNumber}</p>
+                          <p className="text-xs text-slate-600">a.n. {bank.accountHolder}</p>
                         </div>
                       ))}
                     </div>
                   ) : (
-                    <p className="text-xs text-slate-500">Hubungi admin untuk nomor rekening resmi.</p>
+                    <p className="text-xs text-slate-500">Pembayaran langsung / transfer rekening resmi toko.</p>
                   )}
                 </div>
 
-                <div className="sm:col-span-6 rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2 text-xs sm:text-sm">
+                <div className="sm:col-span-6 rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5 text-sm flex flex-col justify-center">
                   <div className="flex items-center justify-between text-slate-600">
                     <span>Total Jumlah</span>
-                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                      {formatNumber(current.totalQty)} buah
+                    <span className="font-mono font-bold text-slate-900 tabular-nums">
+                      {formatNumber(current.totalQty)} item
                     </span>
                   </div>
                   {pricing.itemDiscountTotal > 0 && (
@@ -561,7 +539,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       </div>
                       <div className="flex items-center justify-between text-[#D91B24]">
                         <span>Diskon / Potongan Item</span>
-                        <span className="font-mono font-semibold tabular-nums">
+                        <span className="font-mono font-bold tabular-nums">
                           -{formatRupiah(pricing.itemDiscountTotal)}
                         </span>
                       </div>
@@ -578,82 +556,61 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       <div className="flex items-center justify-between text-[#D91B24]">
                         <span>
                           {pricing.discountType === 'PERCENT'
-                            ? `Diskon Total (${pricing.discountValue}%)`
-                            : 'Potongan Harga Total'}
+                            ? `Diskon (${pricing.discountValue}%)`
+                            : 'Potongan Harga'}
                         </span>
-                        <span className="font-mono font-semibold tabular-nums">
-                          -{formatRupiah(pricing.discount)}
-                        </span>
+                        <span className="font-mono font-bold tabular-nums">-{formatRupiah(pricing.discount)}</span>
                       </div>
                     </>
                   )}
                   <div className="flex items-center justify-between pt-2 border-t border-slate-200">
-                    <span className="font-bold text-[#1E2D7D]">Total Tagihan</span>
-                    <span className="font-mono text-base font-extrabold text-[#1E2D7D] tabular-nums">
+                    <span className="font-extrabold text-[#1E2D7D] text-base">Total Pembayaran</span>
+                    <span className="font-mono text-lg sm:text-xl font-extrabold text-emerald-700 tabular-nums">
                       {formatRupiah(current.grandTotal)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-emerald-700">
-                    <span>Sudah Dibayar</span>
-                    <span className="font-mono font-semibold tabular-nums">
-                      {formatRupiah(current.paidAmount)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-200">
-                    <span className="font-bold text-slate-900">Sisa Tagihan</span>
-                    <span
-                      className={`font-mono text-base font-extrabold tabular-nums ${
-                        current.remainingAmount > 0 ? 'text-[#D91B24]' : 'text-emerald-700'
-                      }`}
-                    >
-                      {formatRupiah(current.remainingAmount)}
                     </span>
                   </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 pt-4 border-t border-slate-200 items-end">
-                <div className="sm:col-span-7 space-y-2">
+              {/* Catatan & Hormat Kami Kompak */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 pt-3 border-t border-slate-200 items-center">
+                <div className="sm:col-span-7 space-y-1.5">
                   {current.notes && (
                     <div>
-                      <p className="text-xs font-bold text-[#1E2D7D]">Catatan Nota</p>
-                      <p className="text-xs text-slate-600 leading-relaxed">{current.notes}</p>
+                      <p className="text-xs font-bold text-[#1E2D7D]">Catatan:</p>
+                      <p className="text-xs sm:text-sm text-slate-600 leading-snug">{current.notes}</p>
                     </div>
                   )}
-                  <p className="text-[11px] text-slate-500 leading-relaxed">{settings.invoiceFooterNote}</p>
+                  <p className="text-xs text-slate-500 leading-snug">{settings.invoiceFooterNote}</p>
                 </div>
 
-                <div className="sm:col-span-5 text-center space-y-2">
+                <div className="sm:col-span-5 text-center space-y-1">
                   <p className="text-xs font-semibold text-slate-600">Hormat Kami,</p>
-                  <div className="h-24 flex items-center justify-center">
+                  <div className="h-16 flex items-center justify-center">
                     {settings.stampDataUrl ? (
                       <img
                         src={settings.stampDataUrl}
-                        alt="Stempel / Tanda Tangan Tarbiyah Printing"
+                        alt="Stempel Resmi"
                         referrerPolicy="no-referrer"
-                        className="max-h-24 max-w-[180px] object-contain"
+                        className="max-h-16 max-w-[140px] object-contain"
                       />
                     ) : (
-                      <div
-                        className="inline-block -rotate-6 rounded-xl border-2 px-4 py-2 text-center"
-                        style={{ borderColor: statusMeta.stampColor, color: statusMeta.stampColor }}
-                      >
-                        <p className="text-sm font-extrabold tracking-wide">{statusMeta.shortLabel}</p>
-                        <p className="text-[10px] font-bold tracking-wider">TARBIYAH PRINTING</p>
+                      <div className="inline-block -rotate-3 rounded-lg border-2 border-emerald-600 px-3.5 py-1 text-center text-emerald-700">
+                        <p className="text-xs font-extrabold tracking-wide">LUNAS</p>
+                        <p className="text-[10px] font-bold tracking-wider">
+                          {(settings.businessName || 'TARBIYAH PRINTING').toUpperCase()}
+                        </p>
                       </div>
                     )}
                   </div>
-                  <div>
-                    <p className="text-xs font-bold text-slate-900">
-                      {current.issuedBy || 'Admin Tarbiyah Printing'}
-                    </p>
-                    <p className="text-[11px] text-slate-500">{settings.businessName}</p>
-                  </div>
+                  <p className="text-xs sm:text-sm font-bold text-slate-900">
+                    {current.issuedBy || settings.businessName}
+                  </p>
                 </div>
               </div>
             </div>
 
-            <div className="flex h-2 w-full">
+            <div className="flex h-1.5 w-full">
               <div className="w-[28%] bg-[#D91B24]" />
               <div className="w-[72%] bg-[#1E2D7D]" />
             </div>

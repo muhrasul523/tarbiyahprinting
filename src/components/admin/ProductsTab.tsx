@@ -1,14 +1,33 @@
-import React, { useDeferredValue, useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Edit3, Plus, Power, Search, Trash2, X } from 'lucide-react';
-import type { AuthSession, Product, ProductVariant } from '../../types';
+import {
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  Edit3,
+  Plus,
+  Power,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  AuthSession,
+  CatalogCategoryItem,
+  CatalogUnitItem,
+  Product,
+  ProductVariant,
+} from '../../types';
 import { formatNumber, formatRupiah, getProductImage } from '../../utils/formatters';
-import { api } from '../../services/api';
+import { api, DEFAULT_CATEGORIES, DEFAULT_UNITS } from '../../services/api';
 import type { RunInBackgroundFn } from '../../hooks/useBackgroundTasks';
 import { PaginationBar, type PageSizeOption } from '../common/PaginationBar';
+import { SquareImageCropModal } from '../common/SquareImageCropModal';
 
 interface ProductsTabProps {
   products: Product[];
+  categories?: CatalogCategoryItem[];
+  units?: CatalogUnitItem[];
   session: AuthSession;
   onRefresh: () => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
@@ -17,13 +36,23 @@ interface ProductsTabProps {
 
 const IMAGE_KEYS = [
   { value: 'spanduk', label: 'Spanduk & Banner' },
-  { value: 'souvenir', label: 'Souvenir Custom (Mug/Tumbler/Tas)' },
+  { value: 'souvenir', label: 'Souvenir Custom' },
   { value: 'buku', label: 'Buku, Brosur & Undangan' },
-  { value: 'stiker', label: 'Stiker & Kemasan Kotak' },
+  { value: 'stiker', label: 'Stiker & Kemasan' },
 ];
+
+function inferFallbackImageKey(categoryName: string): string {
+  const s = categoryName.toLowerCase();
+  if (s.includes('spanduk') || s.includes('banner')) return 'spanduk';
+  if (s.includes('buku') || s.includes('brosur') || s.includes('cetak')) return 'buku';
+  if (s.includes('stiker') || s.includes('kemasan') || s.includes('label')) return 'stiker';
+  return 'souvenir';
+}
 
 export const ProductsTab: React.FC<ProductsTabProps> = ({
   products,
+  categories,
+  units,
   session,
   onRefresh,
   onNotify,
@@ -31,23 +60,51 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
-  const [category, setCategory] = useState('Semua');
+  const [categoryFilter, setCategoryFilter] = useState('Semua');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(10);
 
-  const [editing, setEditing] = useState<Partial<Product> | null>(null);
+  const [editing, setEditing] = useState<(Partial<Product> & { imageDataUrl?: string; clearImage?: boolean }) | null>(null);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [cropFile, setCropFile] = useState<File | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
-  const categories = useMemo(() => {
+  const managedCategories = useMemo(
+    () =>
+      (categories && categories.length > 0 ? categories : DEFAULT_CATEGORIES)
+        .slice()
+        .sort((a, b) => a.order - b.order),
+    [categories]
+  );
+
+  const managedUnits = useMemo(
+    () =>
+      (units && units.length > 0 ? units : DEFAULT_UNITS)
+        .slice()
+        .sort((a, b) => a.order - b.order),
+    [units]
+  );
+
+  const filterCategoryTabs = useMemo(() => {
     const s = new Set<string>(['Semua']);
+    managedCategories.forEach((c) => s.add(c.name));
     products.forEach((p) => p.category && s.add(p.category));
     return Array.from(s);
+  }, [managedCategories, products]);
+
+  const nextAutoCodePreview = useMemo(() => {
+    const maxNum = products.reduce((mx, p) => {
+      const m = String(p.code || '').match(/BRG-(\d+)/i);
+      return m && m[1] ? Math.max(mx, Number(m[1])) : mx;
+    }, 0);
+    return `BRG-${String(Math.max(maxNum + 1, products.length + 1)).padStart(3, '0')}`;
   }, [products]);
 
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
     return products.filter((p) => {
-      if (category !== 'Semua' && p.category !== category) return false;
+      if (categoryFilter !== 'Semua' && p.category !== categoryFilter) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -55,7 +112,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
         p.category.toLowerCase().includes(q)
       );
     });
-  }, [products, category, deferredSearch]);
+  }, [products, categoryFilter, deferredSearch]);
 
   const paginated = useMemo(() => {
     if (pageSize === 'ALL') return filtered;
@@ -64,41 +121,61 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
   }, [filtered, page, pageSize]);
 
   const openModal = (prod?: Product) => {
+    setShowAdvanced(false);
+    setCropFile(null);
     if (prod) {
       setEditing({ ...prod });
       setVariants(prod.variants.length ? prod.variants.map((v) => ({ ...v })) : []);
     } else {
+      const defaultCat = managedCategories[0]?.name || 'Souvenir Custom';
+      const defaultUnit = managedUnits[0]?.name || 'pcs';
       setEditing({
         code: '',
         name: '',
-        category: 'Souvenir Custom',
-        unit: 'pcs',
+        category: defaultCat,
+        unit: defaultUnit,
         basePrice: 15000,
         minOrder: 1,
-        leadTime: '2-3 Hari Kerja',
+        leadTime: '1-2 Hari Kerja',
         description: '',
-        imageKey: 'souvenir',
+        imageKey: inferFallbackImageKey(defaultCat),
+        imageUrl: '',
         isActive: true,
         sortOrder: products.length + 1,
       });
-      setVariants([{ label: 'Standar', price: 15000 }]);
+      setVariants([]);
     }
+  };
+
+  const handlePhotoFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      onNotify('Silakan pilih berkas gambar (JPG, PNG, WEBP).', 'error');
+      return;
+    }
+    setCropFile(file);
   };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing?.name?.trim()) {
-      onNotify('Nama produk wajib diisi.', 'error');
+      onNotify('Nama barang wajib diisi.', 'error');
       return;
     }
     const cleanVariants = variants.filter((v) => v.label.trim());
-    const payload = { ...editing, variants: cleanVariants };
+    const payload = {
+      ...editing,
+      imageKey: editing.imageKey || inferFallbackImageKey(editing.category || ''),
+      variants: cleanVariants,
+    };
     const prodName = editing.name.trim();
     setEditing(null);
 
     void onRunBackground({
-      label: `Menyimpan produk "${prodName}"...`,
-      doneLabel: `Produk "${prodName}" berhasil disimpan`,
+      label: `Menyimpan "${prodName}"${payload.imageDataUrl ? ' & mengunggah foto 1:1 ke Drive' : ''}...`,
+      doneLabel: `Barang "${prodName}" berhasil disimpan`,
       task: () => api.saveProduct(session, payload),
       onSuccess: () => onRefresh(),
       onError: (err) => onNotify(err.message, 'error'),
@@ -109,7 +186,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
     const nextActive = !prod.isActive;
     void onRunBackground({
       label: `${nextActive ? 'Mengaktifkan' : 'Menonaktifkan'} "${prod.name}"...`,
-      doneLabel: `Produk "${prod.name}" berhasil ${nextActive ? 'diaktifkan' : 'dinonaktifkan'}`,
+      doneLabel: `"${prod.name}" berhasil ${nextActive ? 'diaktifkan' : 'dinonaktifkan'}`,
       task: () => api.saveProduct(session, { ...prod, isActive: nextActive }),
       onSuccess: () => onRefresh(),
       onError: (err) => onNotify(err.message, 'error'),
@@ -119,12 +196,16 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
   const handleDelete = (prod: Product) => {
     void onRunBackground({
       label: `Menghapus "${prod.name}"...`,
-      doneLabel: `Produk "${prod.name}" telah dihapus`,
+      doneLabel: `"${prod.name}" telah dihapus`,
       task: () => api.deleteProduct(session, prod.id),
       onSuccess: () => onRefresh(),
       onError: (err) => onNotify(err.message, 'error'),
     });
   };
+
+  const modalPreviewSrc = editing
+    ? getProductImage(editing.imageKey, editing.clearImage ? '' : editing.imageDataUrl || editing.imageUrl)
+    : '';
 
   return (
     <div className="space-y-5">
@@ -132,7 +213,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
         <div>
           <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Barang Jualan &amp; Patokan Harga</h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Kelola katalog percetakan, satuan, harga dasar, dan pilihan ukuran yang tampil di halaman utama.
+            ID barang terisi otomatis, kategori &amp; satuan pilihan ganda, dan foto produk rasio 1:1 tersimpan di Google Drive.
           </p>
         </div>
         <button
@@ -141,7 +222,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
           className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-[#D91B24] px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#B5151D] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="h-4 w-4" />
-          <span>Tambah Produk</span>
+          <span>Tambah Barang</span>
         </button>
       </div>
 
@@ -156,21 +237,21 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Cari kode atau nama barang jualan..."
+              placeholder="Cari kode atau nama barang..."
               className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 pl-10 pr-3.5 text-sm"
             />
           </div>
           <div className="flex items-center gap-1.5 overflow-x-auto">
-            {categories.map((cat) => (
+            {filterCategoryTabs.map((cat) => (
               <button
                 key={cat}
                 type="button"
                 onClick={() => {
-                  setCategory(cat);
+                  setCategoryFilter(cat);
                   setPage(1);
                 }}
                 className={`h-11 rounded-xl px-3.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                  category === cat
+                  categoryFilter === cat
                     ? 'bg-[#1E2D7D] text-white'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                 }`}
@@ -191,10 +272,10 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
             >
               <div className="flex items-start gap-3.5 min-w-0">
                 <img
-                  src={getProductImage(prod.imageKey)}
+                  src={getProductImage(prod.imageKey, prod.imageUrl)}
                   alt={prod.name}
                   referrerPolicy="no-referrer"
-                  className="h-16 w-20 rounded-2xl object-cover bg-slate-100 dark:bg-slate-800 shrink-0"
+                  className="h-16 w-16 sm:h-20 sm:w-20 aspect-square rounded-2xl object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 shrink-0"
                 />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -207,15 +288,17 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
                         prod.isActive ? 'font-semibold text-emerald-600 dark:text-emerald-400' : 'font-semibold text-slate-400'
                       }
                     >
-                      {prod.isActive ? 'Aktif di Katalog' : 'Nonaktif'}
+                      {prod.isActive ? 'Tampil di Katalog' : 'Disembunyikan'}
                     </span>
                   </div>
                   <h3 className="mt-0.5 text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
                     {prod.name}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    Mulai <strong className="font-mono text-slate-900 dark:text-slate-100">{formatRupiah(prod.basePrice)}</strong>/
-                    {prod.unit} · Min. {formatNumber(prod.minOrder)} {prod.unit} · {prod.variants.length} pilihan
+                    Harga satuan:{' '}
+                    <strong className="font-mono text-slate-900 dark:text-slate-100">{formatRupiah(prod.basePrice)}</strong> /{' '}
+                    {prod.unit}
+                    {prod.variants.length > 0 ? ` · ${formatNumber(prod.variants.length)} pilihan ukuran/bahan` : ''}
                   </p>
                 </div>
               </div>
@@ -259,7 +342,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
         />
       </div>
 
-      {/* Modal Tambah / Ubah Produk */}
+      {/* Modal Tambah / Ubah Barang */}
       <AnimatePresence>
         {editing && (
           <motion.div
@@ -277,9 +360,14 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
               className="w-full max-w-2xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl my-4 overflow-hidden"
             >
               <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-6 py-4">
-                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                  {editing.id ? 'Ubah Barang Jualan' : 'Tambah Barang Jualan Baru'}
-                </h3>
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                    {editing.id ? 'Ubah Barang Jualan' : 'Tambah Barang Jualan Baru'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Cukup isi data inti barang dan unggah foto 1:1 — mudah &amp; siap tampil di katalog.
+                  </p>
+                </div>
                 <button
                   type="button"
                   onClick={() => setEditing(null)}
@@ -290,165 +378,298 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
               </div>
 
               <form onSubmit={handleSave} className="p-6 space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {/* Baris 1: ID Otomatis & Kategori */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Kode</label>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      ID Barang (Otomatis)
+                    </label>
                     <input
                       type="text"
-                      value={editing.code || ''}
+                      readOnly={!editing.id}
+                      value={editing.code || nextAutoCodePreview}
                       onChange={(e) => setEditing({ ...editing, code: e.target.value })}
-                      placeholder="SPK-FLX"
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm uppercase"
+                      className={`w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 px-3 font-mono text-sm font-bold uppercase ${
+                        editing.id
+                          ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white'
+                          : 'bg-slate-100 dark:bg-slate-800/70 text-[#1E2D7D] dark:text-blue-300'
+                      }`}
                     />
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Nama Produk *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={editing.name || ''}
-                      onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                      placeholder="Contoh: Mug Keramik Custom"
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm"
-                    />
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Kategori</label>
-                    <input
-                      type="text"
-                      value={editing.category || ''}
-                      onChange={(e) => setEditing({ ...editing, category: e.target.value })}
-                      placeholder="Souvenir Custom"
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Satuan</label>
-                    <input
-                      type="text"
-                      value={editing.unit || ''}
-                      onChange={(e) => setEditing({ ...editing, unit: e.target.value })}
-                      placeholder="pcs / m² / set"
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
-                    />
-                  </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Harga Dasar (Rp)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={editing.basePrice ?? 0}
-                      onChange={(e) => setEditing({ ...editing, basePrice: Number(e.target.value || 0) })}
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm tabular-nums"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Min. Pesan</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={editing.minOrder ?? 1}
-                      onChange={(e) => setEditing({ ...editing, minOrder: Math.max(1, Number(e.target.value || 1)) })}
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Perkiraan Kerja
-                    </label>
-                    <input
-                      type="text"
-                      value={editing.leadTime || ''}
-                      onChange={(e) => setEditing({ ...editing, leadTime: e.target.value })}
-                      placeholder="2-3 Hari Kerja"
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Gambar Kategori
+                      Kategori Barang *
                     </label>
                     <select
-                      value={editing.imageKey || 'souvenir'}
-                      onChange={(e) => setEditing({ ...editing, imageKey: e.target.value })}
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
+                      value={editing.category || managedCategories[0]?.name || ''}
+                      onChange={(e) =>
+                        setEditing({
+                          ...editing,
+                          category: e.target.value,
+                          imageKey: inferFallbackImageKey(e.target.value),
+                        })
+                      }
+                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm font-semibold"
                     >
-                      {IMAGE_KEYS.map((k) => (
-                        <option key={k.value} value={k.value}>
-                          {k.label}
+                      {managedCategories.map((cat) => (
+                        <option key={cat.id} value={cat.name}>
+                          {cat.name}
                         </option>
                       ))}
+                      {editing.category &&
+                        !managedCategories.some((c) => c.name === editing.category) && (
+                          <option value={editing.category}>{editing.category}</option>
+                        )}
                     </select>
                   </div>
                 </div>
 
+                {/* Baris 2: Nama Barang */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Keterangan</label>
-                  <textarea
-                    rows={2}
-                    value={editing.description || ''}
-                    onChange={(e) => setEditing({ ...editing, description: e.target.value })}
-                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Nama Barang *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editing.name || ''}
+                    onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                    placeholder="Contoh: Mug Keramik Custom / Spanduk Flexi Outdoor"
+                    className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm"
                   />
                 </div>
 
-                <div className="space-y-2.5 border-t border-slate-100 dark:border-slate-800 pt-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                      Daftar Pilihan Bahan / Ukuran &amp; Patokan Harga
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setVariants((prev) => [...prev, { label: '', price: editing.basePrice || 0 }])}
-                      className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 cursor-pointer"
+                {/* Baris 3: Satuan & Harga Satuan */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Satuan *
+                    </label>
+                    <select
+                      value={editing.unit || managedUnits[0]?.name || ''}
+                      onChange={(e) => setEditing({ ...editing, unit: e.target.value })}
+                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm font-semibold"
                     >
-                      <Plus className="h-3.5 w-3.5" />
-                      Tambah Pilihan
-                    </button>
+                      {managedUnits.map((u) => (
+                        <option key={u.id} value={u.name}>
+                          {u.name}
+                        </option>
+                      ))}
+                      {editing.unit && !managedUnits.some((u) => u.name === editing.unit) && (
+                        <option value={editing.unit}>{editing.unit}</option>
+                      )}
+                    </select>
                   </div>
 
-                  {variants.map((v, idx) => (
-                    <div key={idx} className="flex gap-2">
-                      <input
-                        type="text"
-                        value={v.label}
-                        onChange={(e) =>
-                          setVariants((prev) => prev.map((row, i) => (i === idx ? { ...row, label: e.target.value } : row)))
-                        }
-                        placeholder="Contoh: Flexi Korea 340gr"
-                        className="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                      Harga Satuan (Rp) *
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={editing.basePrice ?? 0}
+                      onChange={(e) => setEditing({ ...editing, basePrice: Number(e.target.value || 0) })}
+                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm font-bold tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                {/* Baris 4: Foto Produk 1:1 (Google Drive) */}
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                  <p className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2.5">
+                    Foto Produk (Wajib Rasio 1:1 · Tersimpan di Google Drive)
+                  </p>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                    <div className="h-24 w-24 aspect-square rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shrink-0">
+                      <img
+                        src={modalPreviewSrc}
+                        alt="Pratinjau 1:1"
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
                       />
-                      <input
-                        type="number"
-                        min={0}
-                        value={v.price}
-                        onChange={(e) =>
-                          setVariants((prev) =>
-                            prev.map((row, i) => (i === idx ? { ...row, price: Number(e.target.value || 0) } : row))
-                          )
-                        }
-                        placeholder="Harga"
-                        className="w-32 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm tabular-nums"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setVariants((prev) => prev.filter((_, i) => i !== idx))}
-                        className="h-10 w-10 inline-flex items-center justify-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
                     </div>
-                  ))}
+                    <div className="space-y-2 flex-1">
+                      <input
+                        ref={photoInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handlePhotoFileSelected}
+                        className="hidden"
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => photoInputRef.current?.click()}
+                          className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] cursor-pointer"
+                        >
+                          <Camera className="h-4 w-4" />
+                          <span>{editing.imageDataUrl || editing.imageUrl ? 'Ganti & Potong 1:1' : 'Unggah Foto 1:1'}</span>
+                        </button>
+                        {(editing.imageDataUrl || (editing.imageUrl && !editing.clearImage)) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditing({
+                                ...editing,
+                                imageDataUrl: undefined,
+                                clearImage: true,
+                              })
+                            }
+                            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-rose-600 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Hapus Foto</span>
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Saat memilih gambar, bingkai crop otomatis diatur <strong>1:1</strong>. Foto diunggah ke Google Drive ketika Anda menekan Simpan.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Status Tampil di Katalog */}
+                <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editing.isActive !== false}
+                    onChange={(e) => setEditing({ ...editing, isActive: e.target.checked })}
+                    className="h-4 w-4 rounded accent-[#1E2D7D]"
+                  />
+                  <span>Tampilkan barang ini di katalog halaman utama</span>
+                </label>
+
+                {/* Pengaturan Lanjutan Opsional (Collapsible) */}
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvanced((v) => !v)}
+                    className="w-full flex items-center justify-between bg-slate-50/70 dark:bg-slate-950/60 px-4 py-3 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+                  >
+                    <span>Pengaturan Lanjutan (Opsional: Pilihan Bahan/Ukuran, Min. Pesan, Keterangan)</span>
+                    {showAdvanced ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                  </button>
+
+                  {showAdvanced && (
+                    <div className="p-4 space-y-4 border-t border-slate-200 dark:border-slate-800">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                            Min. Pesan
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={editing.minOrder ?? 1}
+                            onChange={(e) =>
+                              setEditing({ ...editing, minOrder: Math.max(1, Number(e.target.value || 1)) })
+                            }
+                            className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                            Perkiraan Kerja
+                          </label>
+                          <input
+                            type="text"
+                            value={editing.leadTime || ''}
+                            onChange={(e) => setEditing({ ...editing, leadTime: e.target.value })}
+                            placeholder="1-2 Hari Kerja"
+                            className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                            Gambar Cadangan
+                          </label>
+                          <select
+                            value={editing.imageKey || 'souvenir'}
+                            onChange={(e) => setEditing({ ...editing, imageKey: e.target.value })}
+                            className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
+                          >
+                            {IMAGE_KEYS.map((k) => (
+                              <option key={k.value} value={k.value}>
+                                {k.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Keterangan Produk
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={editing.description || ''}
+                          onChange={(e) => setEditing({ ...editing, description: e.target.value })}
+                          placeholder="Deskripsi singkat bahan, finishing, atau ukuran..."
+                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
+                        />
+                      </div>
+
+                      <div className="space-y-2.5 border-t border-slate-100 dark:border-slate-800 pt-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                            Pilihan Bahan / Ukuran Khusus ({variants.length})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setVariants((prev) => [...prev, { label: '', price: editing.basePrice || 0 }])
+                            }
+                            className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 cursor-pointer"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Tambah Pilihan
+                          </button>
+                        </div>
+
+                        {variants.map((v, idx) => (
+                          <div key={idx} className="flex gap-2">
+                            <input
+                              type="text"
+                              value={v.label}
+                              onChange={(e) =>
+                                setVariants((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, label: e.target.value } : row))
+                                )
+                              }
+                              placeholder="Mis. Flexi Korea 340gr / 60x160 cm"
+                              className="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              value={v.price}
+                              onChange={(e) =>
+                                setVariants((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, price: Number(e.target.value || 0) } : row
+                                  )
+                                )
+                              }
+                              placeholder="Harga"
+                              className="w-32 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setVariants((prev) => prev.filter((_, i) => i !== idx))}
+                              className="h-10 w-10 inline-flex items-center justify-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
@@ -463,12 +684,34 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
                     type="submit"
                     className="h-11 inline-flex items-center gap-2 rounded-xl bg-[#1E2D7D] px-6 text-sm font-bold text-white hover:bg-[#15205B] cursor-pointer"
                   >
-                    <span>Simpan Produk</span>
+                    <span>Simpan Barang</span>
                   </button>
                 </div>
               </form>
             </motion.div>
           </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Modal Cropper 1:1 */}
+      <AnimatePresence>
+        {cropFile && (
+          <SquareImageCropModal
+            file={cropFile}
+            onCancel={() => setCropFile(null)}
+            onConfirm={(croppedDataUrl) => {
+              setEditing((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      imageDataUrl: croppedDataUrl,
+                      clearImage: false,
+                    }
+                  : prev
+              );
+              setCropFile(null);
+            }}
+          />
         )}
       </AnimatePresence>
     </div>

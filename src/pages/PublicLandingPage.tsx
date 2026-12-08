@@ -23,7 +23,16 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { Gender, Order, OrderItem, Product, PublicOrderRecord, PublicProfile, ThemeMode } from '../types';
+import type {
+  CatalogCategoryItem,
+  Gender,
+  Order,
+  OrderItem,
+  Product,
+  PublicOrderRecord,
+  PublicProfile,
+  ThemeMode,
+} from '../types';
 import { api, getCachedPublicBootstrap, type WaDispatchStatus } from '../services/api';
 import {
   BRAND_IMAGES,
@@ -36,7 +45,6 @@ import {
   formatWaDisplay,
   getOrderProgressPercent,
   getOrderStatusMeta,
-  getPaymentStatusMeta,
   getProductImage,
   ORDER_STATUS_PIPELINE,
   sanitizeWaInput,
@@ -108,6 +116,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
   const cached = useMemo(() => getCachedPublicBootstrap(), []);
   const cachedBrand = useMemo(() => getCachedBrand(), []);
   const [products, setProducts] = useState<Product[]>(cached?.products || []);
+  const [taxonomyCategories, setTaxonomyCategories] = useState<CatalogCategoryItem[]>(cached?.categories || []);
   const [profile, setProfile] = useState<PublicProfile>(() => {
     const base = cached?.profile || DEFAULT_PROFILE;
     return {
@@ -164,6 +173,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       .then((res) => {
         if (!active) return;
         setProducts(res.products);
+        if (res.categories) setTaxonomyCategories(res.categories);
         setProfile(res.profile);
         applyBrandToDocument({
           businessName: res.profile.businessName,
@@ -205,11 +215,19 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
 
   const categories = useMemo(() => {
     const set = new Set<string>(['Semua']);
+    const productCatSet = new Set(products.map((p) => p.category).filter(Boolean));
+    [...taxonomyCategories]
+      .sort((a, b) => a.order - b.order)
+      .forEach((c) => {
+        if (productCatSet.has(c.name)) {
+          set.add(c.name);
+        }
+      });
     products.forEach((p) => {
       if (p.category) set.add(p.category);
     });
     return Array.from(set);
-  }, [products]);
+  }, [products, taxonomyCategories]);
 
   const filteredProducts = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
@@ -449,7 +467,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         `Perkiraan Total: *${formatRupiah(submittedOrder.grandTotal)}*`,
         submittedOrder.notes ? `Catatan: ${submittedOrder.notes}` : '',
         ``,
-        `Berikut saya kirimkan berkas desain langsung melalui chat ini. Mohon konfirmasi antrean cetak dan uang muka. Terima kasih.`,
+        `Berikut saya kirimkan berkas desain langsung melalui chat ini. Mohon konfirmasi pengerjaannya. Terima kasih.`,
       ]
         .filter(Boolean)
         .join('\n')
@@ -579,9 +597,9 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
               </div>
 
               <div className="mt-7 flex flex-wrap items-center gap-3.5 text-xs text-slate-500 dark:text-slate-400">
-                <span>Perkiraan harga otomatis</span>
+                <span>Estimasi harga otomatis</span>
                 <span aria-hidden="true">·</span>
-                <span>Nota resmi DP &amp; Lunas</span>
+                <span>Nota resmi terbit saat selesai</span>
                 <span aria-hidden="true">·</span>
                 <span>Pantau status pesanan kapan saja</span>
               </div>
@@ -612,7 +630,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
             {[
               { value: '1–5 Hari', label: 'Perkiraan Pengerjaan', detail: 'Menyesuaikan jenis & jumlah cetak' },
               { value: '100% Jelas', label: 'Patokan Harga Awal', detail: 'Terbuka per satuan dan bahan' },
-              { value: 'DP & Lunas', label: 'Nota Resmi Tercatat', detail: 'Riwayat pembayaran tersimpan rapi' },
+              { value: 'Nota Resmi', label: 'Otomatis Saat Selesai', detail: 'Rincian transaksi & diskon tercatat rapi' },
               { value: profile.city, label: 'Ambil atau Antar', detail: 'Ambil langsung di toko atau kurir' },
             ].map((stat) => (
               <div key={stat.label} className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 sm:p-5">
@@ -702,9 +720,9 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                   key={product.id}
                   className="flex flex-col overflow-hidden rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 transition-colors hover:border-[#1E2D7D]/40 dark:hover:border-blue-500/40"
                 >
-                  <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+                  <div className="aspect-square w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
                     <img
-                      src={getProductImage(product.imageKey)}
+                      src={getProductImage(product.imageKey, product.imageUrl)}
                       alt={product.name}
                       referrerPolicy="no-referrer"
                       className="h-full w-full object-cover"
@@ -903,7 +921,6 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                     </p>
                     {lookupResults.map((ord) => {
                       const stMeta = getOrderStatusMeta(ord.orderStatus);
-                      const payMeta = getPaymentStatusMeta(ord.paymentStatus);
                       const pct = getOrderProgressPercent(ord.orderStatus);
                       return (
                         <div
@@ -926,22 +943,19 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                               <span className={`rounded-xl px-3 py-1 text-xs font-bold ${stMeta.bgClass} ${stMeta.textClass}`}>
                                 {stMeta.label}
                               </span>
-                              <span className={`rounded-xl px-3 py-1 text-xs font-bold ${payMeta.bgClass} ${payMeta.textClass}`}>
-                                {payMeta.label}
-                              </span>
                             </div>
                           </div>
 
-                          {/* Tahap Pengerjaan 7 Tahap */}
+                          {/* Tahap Pengerjaan 2 Tahap */}
                           {ord.orderStatus !== 'DIBATALKAN' && (
                             <div className="space-y-2.5 rounded-2xl bg-white dark:bg-slate-900 p-3.5 border border-slate-200/70 dark:border-slate-800">
                               <PercentBar
                                 percent={pct}
-                                label={`Tahap Pengerjaan: ${stMeta.label}`}
+                                label={`Status Pesanan: ${stMeta.label}`}
                                 tone={ord.orderStatus === 'SELESAI' ? 'emerald' : 'brand'}
                                 compact
                               />
-                              <div className="grid grid-cols-7 gap-1 pt-1 text-center text-[9px] sm:text-[10px] font-semibold">
+                              <div className="grid grid-cols-2 gap-2 pt-1 text-center text-[11px] font-semibold">
                                 {ORDER_STATUS_PIPELINE.map((step) => {
                                   const reached = pct >= step.percent;
                                   return (
@@ -967,7 +981,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                               {ord.statusHistory && ord.statusHistory.length > 0 && (
                                 <details className="text-[11px] text-slate-500 dark:text-slate-400">
                                   <summary className="cursor-pointer font-semibold text-[#1E2D7D] dark:text-blue-300 hover:underline">
-                                    Lihat riwayat tahap ({ord.statusHistory.length})
+                                    Lihat riwayat status ({ord.statusHistory.length})
                                   </summary>
                                   <ol className="mt-2 space-y-1.5 border-l-2 border-slate-200 dark:border-slate-700 pl-3">
                                     {[...ord.statusHistory].reverse().map((entry, hIdx) => (
@@ -1002,24 +1016,20 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                             ))}
                           </div>
 
-                          {/* Ringkasan Pembayaran */}
-                          <div className="grid grid-cols-3 gap-2 rounded-2xl bg-white dark:bg-slate-900 p-3.5 border border-slate-200/70 dark:border-slate-800 text-xs">
+                          {/* Ringkasan Biaya */}
+                          <div className="grid grid-cols-2 gap-3 rounded-2xl bg-white dark:bg-slate-900 p-3.5 border border-slate-200/70 dark:border-slate-800 text-xs">
                             <div>
-                              <p className="text-slate-500 dark:text-slate-400">Total Tagihan</p>
+                              <p className="text-slate-500 dark:text-slate-400">Total Jumlah</p>
                               <p className="mt-0.5 font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                                {formatNumber(ord.totalQty)} item
+                              </p>
+                            </div>
+                            <div className="text-right">
+                              <p className="text-slate-500 dark:text-slate-400">
+                                {ord.orderStatus === 'SELESAI' ? 'Total Pembayaran (Selesai)' : 'Estimasi Total'}
+                              </p>
+                              <p className="mt-0.5 font-mono font-extrabold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
                                 {formatRupiah(ord.grandTotal)}
-                              </p>
-                            </div>
-                            <div>
-                              <p className="text-slate-500 dark:text-slate-400">Sudah Dibayar</p>
-                              <p className="mt-0.5 font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                                {formatRupiah(ord.paidAmount)}
-                              </p>
-                            </div>
-                            <div>
-                              <p className="text-slate-500 dark:text-slate-400">Sisa Bayar</p>
-                              <p className="mt-0.5 font-mono font-bold text-[#D91B24] dark:text-rose-400 tabular-nums">
-                                {formatRupiah(ord.remainingAmount)}
                               </p>
                             </div>
                           </div>
@@ -1029,7 +1039,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                             <div className="space-y-1.5">
                               <p className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400">
                                 <ReceiptText className="h-3.5 w-3.5" />
-                                Riwayat Nota Terbit ({ord.invoices.length})
+                                Nota Resmi ({ord.invoices.length})
                               </p>
                               <div className="flex flex-wrap gap-2">
                                 {ord.invoices.map((inv) => (
@@ -1041,8 +1051,8 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                                       {inv.invoiceNumber}
                                     </span>
                                     <span className="mx-1.5 text-slate-300 dark:text-slate-700">|</span>
-                                    <span className="font-semibold text-slate-700 dark:text-slate-300">
-                                      {getPaymentStatusMeta(inv.paymentStatus).label}
+                                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                      Nota Resmi · V{inv.version}
                                     </span>
                                   </div>
                                 ))}
@@ -1112,13 +1122,13 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
               },
               {
                 num: '03',
-                title: 'Konfirmasi & Nota DP',
-                desc: 'Tim kami memeriksa desain dan menerbitkan Nota DP resmi agar pesanan langsung masuk antrean cetak.',
+                title: 'Proses Pengerjaan',
+                desc: 'Pesanan Anda masuk status Progres dan langsung dikerjakan oleh tim sesuai spesifikasi serta tenggat waktu.',
               },
               {
                 num: '04',
-                title: 'Pelunasan & Pengambilan',
-                desc: 'Setelah cetak selesai, nota pelunasan diterbitkan dan pesanan siap diambil di toko atau diantar kurir.',
+                title: 'Selesai & Terbit Nota',
+                desc: 'Setelah pengerjaan selesai, nota resmi diterbitkan untuk diunduh dan pesanan siap diambil di toko atau diantar kurir.',
               },
             ].map((step) => (
               <div
@@ -1349,7 +1359,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
 
                                 <div>
                                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                                    Pilihan Bahan &amp; Patokan Harga
+                                    Ukuran / Varian (Jika Ada)
                                   </label>
                                   {selectedProd && selectedProd.variants.length > 0 ? (
                                     <select
@@ -1372,7 +1382,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                                           prev.map((r) => (r.rowId === row.rowId ? { ...r, sizeSpec: e.target.value } : r))
                                         )
                                       }
-                                      placeholder="Ukuran / bahan"
+                                      placeholder="Ukuran / spesifikasi (opsional)"
                                       className="w-full h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
                                     />
                                   )}
@@ -1382,7 +1392,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
                                 <div className="sm:col-span-6">
                                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                                    Ukuran / Keterangan Tambahan
+                                    Ukuran / Keterangan Tambahan (Jika Ada)
                                   </label>
                                   <input
                                     type="text"
@@ -1417,7 +1427,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                                 </div>
 
                                 <div className="sm:col-span-3 text-right">
-                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Subtotal</p>
+                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Estimasi Harga</p>
                                   <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums py-2">
                                     {formatRupiah(row.qty * row.unitPrice)}
                                   </p>

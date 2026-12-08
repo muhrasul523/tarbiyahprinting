@@ -7,6 +7,8 @@ import type {
   AuthSession,
   BackupStatusResponse,
   BroadcastLog,
+  CatalogCategoryItem,
+  CatalogUnitItem,
   Customer,
   DiscountType,
   Gender,
@@ -46,6 +48,23 @@ const STORAGE_KEYS = {
   LOCAL_SUPER_CODE: 'tp_local_super_code_v2',
 } as const;
 
+export const DEFAULT_CATEGORIES: CatalogCategoryItem[] = [
+  { id: 'cat-spanduk', name: 'Spanduk & Banner', order: 1 },
+  { id: 'cat-souvenir', name: 'Souvenir Custom', order: 2 },
+  { id: 'cat-buku', name: 'Buku & Percetakan', order: 3 },
+  { id: 'cat-stiker', name: 'Stiker & Kemasan', order: 4 },
+];
+
+export const DEFAULT_UNITS: CatalogUnitItem[] = [
+  { id: 'unit-pcs', name: 'pcs', order: 1 },
+  { id: 'unit-m2', name: 'm²', order: 2 },
+  { id: 'unit-set', name: 'set', order: 3 },
+  { id: 'unit-lembar', name: 'lembar', order: 4 },
+  { id: 'unit-a3', name: 'lembar A3+', order: 5 },
+  { id: 'unit-eks', name: 'eks', order: 6 },
+  { id: 'unit-paket', name: 'paket', order: 7 },
+];
+
 export const DEFAULT_GAS_WEBAPP_URL =
   'https://script.google.com/macros/s/AKfycbw0_TJTboQaRvEwR4hkYYZ0C9Azh95Ry5c3Yphmmz2H4ChFBQjJ-k4ubYaQAPPpKGiEkw/exec';
 
@@ -64,6 +83,8 @@ interface StoredPasswordCredential {
 
 interface LocalDatabase {
   products: Product[];
+  categories: CatalogCategoryItem[];
+  units: CatalogUnitItem[];
   orders: Order[];
   invoices: Invoice[];
   admins: AdminUser[];
@@ -424,6 +445,51 @@ function buildInitialLocalDb(): LocalDatabase {
     },
   ];
 
+  const order4Items: OrderItem[] = [
+    {
+      productId: 'PRD-008',
+      productName: 'Stiker Label & Box Kemasan Produk',
+      sizeSpec: 'Vinyl Anti Air A3+ Cut Bulat 5cm',
+      qty: 25,
+      unit: 'lembar A3+',
+      unitPrice: 18500,
+      subtotal: 462500,
+    },
+    {
+      productId: 'PRD-006',
+      productName: 'Brosur, Selebaran & Undangan',
+      sizeSpec: 'Brosur A5 Art Paper 120gr',
+      qty: 500,
+      unit: 'lembar',
+      unitPrice: 650,
+      subtotal: 325000,
+    },
+  ];
+
+  const order5Items: OrderItem[] = [
+    {
+      productId: 'PRD-003',
+      productName: 'Mug Keramik Custom Full Print',
+      sizeSpec: 'Mug Putih Standar SNI + Box',
+      qty: 60,
+      unit: 'pcs',
+      unitPrice: 22000,
+      subtotal: 1320000,
+    },
+  ];
+
+  const order6Items: OrderItem[] = [
+    {
+      productId: 'PRD-001',
+      productName: 'Spanduk & Baliho Flexi Outdoor',
+      sizeSpec: '5 x 1.5 Meter (Flexi Korea 340gr)',
+      qty: 15,
+      unit: 'm²',
+      unitPrice: 38000,
+      subtotal: 570000,
+    },
+  ];
+
   const orders: Order[] = [
     {
       id: 'ORD-TP001',
@@ -436,19 +502,19 @@ function buildInitialLocalDb(): LocalDatabase {
       items: order1Items,
       totalQty: 100,
       subtotal: 5050000,
+      discountType: 'AMOUNT',
+      discountValue: 150000,
       discount: 150000,
       grandTotal: 4900000,
-      dpAmount: 2500000,
+      dpAmount: 0,
       paidAmount: 4900000,
       remainingAmount: 0,
       paymentStatus: 'LUNAS',
       orderStatus: 'SELESAI',
-      statusNote: 'Pesanan sudah diambil langsung di toko oleh perwakilan sekolah.',
+      statusNote: 'Pesanan selesai & sudah diambil perwakilan sekolah.',
       statusHistory: [
-        { status: 'MENUNGGU_KONFIRMASI', note: 'Pesanan dicatat admin', by: 'Admin Operasional 1', at: h(30) },
-        { status: 'SEDANG_PRODUKSI', note: 'Grafir laser & DTF diproses', by: 'Admin Operasional 1', at: h(20) },
-        { status: 'SIAP_DIAMBIL', note: 'Semua paket selesai dicek mutu', by: 'Admin Operasional 1', at: h(8) },
-        { status: 'SELESAI', note: 'Sudah diterima pelanggan', by: 'Pemilik Usaha', at: h(4) },
+        { status: 'PROGRES', note: 'Pesanan dicatat admin', by: 'Admin Operasional 1', at: h(30) },
+        { status: 'SELESAI', note: 'Sudah diterima pelanggan & nota diterbitkan', by: 'Pemilik Usaha', at: h(4) },
       ],
       notes: 'Grafir logo sekolah di sisi depan, warna tumbler biru dongker & putih campur 25/25.',
       createdBy: 'Admin Operasional 1',
@@ -466,18 +532,18 @@ function buildInitialLocalDb(): LocalDatabase {
       items: order2Items,
       totalQty: 8,
       subtotal: 818000,
+      discountType: 'NONE',
+      discountValue: 0,
       discount: 0,
       grandTotal: 818000,
-      dpAmount: 400000,
-      paidAmount: 400000,
-      remainingAmount: 418000,
-      paymentStatus: 'DP',
-      orderStatus: 'SEDANG_PRODUKSI',
-      statusNote: 'Desain sudah disetujui lewat WhatsApp, sedang cetak Flexi Korea.',
+      dpAmount: 0,
+      paidAmount: 0,
+      remainingAmount: 818000,
+      paymentStatus: 'BELUM_BAYAR',
+      orderStatus: 'PROGRES',
+      statusNote: 'Desain disetujui via WhatsApp, sedang cetak Flexi Korea.',
       statusHistory: [
-        { status: 'MENUNGGU_KONFIRMASI', note: 'Pesanan mandiri masuk', by: 'Pelanggan Mandiri', at: h(14) },
-        { status: 'KONFIRMASI_DESAIN', note: 'Berkas desain diterima via WA', by: 'Admin Operasional 1', at: h(10) },
-        { status: 'SEDANG_PRODUKSI', note: 'Sedang dicetak', by: 'Admin Operasional 1', at: h(6) },
+        { status: 'PROGRES', note: 'Pesanan mandiri masuk & sedang diproses', by: 'Pelanggan Mandiri', at: h(14) },
       ],
       notes: 'Acara pembukaan cabang baru hari Sabtu pagi, mohon selesai Jumat sore.',
       createdBy: 'Pelanggan Mandiri',
@@ -495,21 +561,113 @@ function buildInitialLocalDb(): LocalDatabase {
       items: order3Items,
       totalQty: 120,
       subtotal: 1920000,
+      discountType: 'NONE',
+      discountValue: 0,
       discount: 0,
       grandTotal: 1920000,
       dpAmount: 0,
       paidAmount: 0,
       remainingAmount: 1920000,
       paymentStatus: 'BELUM_BAYAR',
-      orderStatus: 'MENUNGGU_KONFIRMASI',
+      orderStatus: 'PROGRES',
       statusNote: 'Menunggu berkas desain dikirim melalui WhatsApp admin.',
       statusHistory: [
-        { status: 'MENUNGGU_KONFIRMASI', note: 'Pesanan mandiri masuk', by: 'Pelanggan Mandiri', at: h(2) },
+        { status: 'PROGRES', note: 'Pesanan mandiri masuk', by: 'Pelanggan Mandiri', at: h(2) },
       ],
       notes: 'Sampul warna penuh laminasi doff, berkas desain dikirim lewat WhatsApp.',
       createdBy: 'Pelanggan Mandiri',
       createdAt: h(2),
       updatedAt: h(2),
+    },
+    {
+      id: 'ORD-TP004',
+      orderCode: 'TP-20261128-004',
+      source: 'ADMIN',
+      customerName: 'Ibu Nurul Hidayah',
+      customerGender: 'PEREMPUAN',
+      customerWa: '6285299881122',
+      customerAddress: 'Perumahan BTP Blok G, Tamalanrea, Makassar',
+      items: order4Items,
+      totalQty: 525,
+      subtotal: 787500,
+      discountType: 'AMOUNT',
+      discountValue: 37500,
+      discount: 37500,
+      grandTotal: 750000,
+      dpAmount: 0,
+      paidAmount: 750000,
+      remainingAmount: 0,
+      paymentStatus: 'LUNAS',
+      orderStatus: 'SELESAI',
+      statusNote: 'Selesai dan diterima pelanggan.',
+      statusHistory: [
+        { status: 'PROGRES', note: 'Pesanan dicatat admin', by: 'Admin Operasional 1', at: h(24 * 9) },
+        { status: 'SELESAI', note: 'Selesai & nota diterbitkan', by: 'Admin Operasional 1', at: h(24 * 8) },
+      ],
+      notes: 'Stiker label kemasan kue & brosur promosi.',
+      createdBy: 'Admin Operasional 1',
+      createdAt: h(24 * 9),
+      updatedAt: h(24 * 8),
+    },
+    {
+      id: 'ORD-TP005',
+      orderCode: 'TP-20261115-005',
+      source: 'ADMIN',
+      customerName: 'Ust. Ahmad Fauzan (SIT Al-Bina)',
+      customerGender: 'LAKI_LAKI',
+      customerWa: '6281342110099',
+      customerAddress: 'Jl. Toddopuli Raya Timur, Makassar',
+      items: order5Items,
+      totalQty: 60,
+      subtotal: 1320000,
+      discountType: 'PERCENT',
+      discountValue: 5,
+      discount: 66000,
+      grandTotal: 1254000,
+      dpAmount: 0,
+      paidAmount: 1254000,
+      remainingAmount: 0,
+      paymentStatus: 'LUNAS',
+      orderStatus: 'SELESAI',
+      statusNote: 'Selesai & diambil panitia kegiatan.',
+      statusHistory: [
+        { status: 'PROGRES', note: 'Pesanan masuk', by: 'Admin Operasional 2', at: h(24 * 23) },
+        { status: 'SELESAI', note: 'Selesai dengan diskon 5%', by: 'Admin Operasional 2', at: h(24 * 21) },
+      ],
+      notes: 'Mug untuk acara wisuda tahfidz.',
+      createdBy: 'Admin Operasional 2',
+      createdAt: h(24 * 23),
+      updatedAt: h(24 * 21),
+    },
+    {
+      id: 'ORD-TP006',
+      orderCode: 'TP-20261020-006',
+      source: 'WEB',
+      customerName: 'Ust. Ahmad Fauzan (SIT Al-Bina)',
+      customerGender: 'LAKI_LAKI',
+      customerWa: '6281342110099',
+      customerAddress: 'Jl. Toddopuli Raya Timur, Makassar',
+      items: order6Items,
+      totalQty: 15,
+      subtotal: 570000,
+      discountType: 'NONE',
+      discountValue: 0,
+      discount: 0,
+      grandTotal: 570000,
+      dpAmount: 0,
+      paidAmount: 570000,
+      remainingAmount: 0,
+      paymentStatus: 'LUNAS',
+      orderStatus: 'SELESAI',
+      statusNote: 'Spanduk selesai & terpasang.',
+      statusHistory: [
+        { status: 'PROGRES', note: 'Pesanan masuk', by: 'Pelanggan Mandiri', at: h(24 * 46) },
+        { status: 'SELESAI', note: 'Pesanan selesai', by: 'Admin Operasional 1', at: h(24 * 45) },
+      ],
+      notes: 'Spanduk lomba antar kelas.',
+      createdBy: 'Pelanggan Mandiri',
+      createdAt: h(24 * 46),
+      updatedAt: h(24 * 45),
     },
   ];
 
@@ -520,14 +678,14 @@ function buildInitialLocalDb(): LocalDatabase {
       gender: 'LAKI_LAKI',
       waNumber: '6281342110099',
       address: 'Jl. Toddopuli Raya Timur, Makassar',
-      completedOrderCount: 1,
-      totalOrderCount: 1,
-      totalSpent: 4900000,
+      completedOrderCount: 3,
+      totalOrderCount: 3,
+      totalSpent: 6724000,
       broadcastCount: 1,
       lastBroadcastAt: h(24),
       lastOrderAt: h(30),
       notes: 'Langganan cendera mata sekolah',
-      createdAt: h(30),
+      createdAt: h(24 * 46),
       updatedAt: h(4),
     },
     {
@@ -536,14 +694,14 @@ function buildInitialLocalDb(): LocalDatabase {
       gender: 'PEREMPUAN',
       waNumber: '6285299881122',
       address: 'Perumahan BTP Blok G, Tamalanrea, Makassar',
-      completedOrderCount: 0,
-      totalOrderCount: 1,
-      totalSpent: 818000,
+      completedOrderCount: 1,
+      totalOrderCount: 2,
+      totalSpent: 1568000,
       broadcastCount: 0,
       lastBroadcastAt: '',
       lastOrderAt: h(14),
       notes: '',
-      createdAt: h(14),
+      createdAt: h(24 * 9),
       updatedAt: h(6),
     },
     {
@@ -571,33 +729,15 @@ function buildInitialLocalDb(): LocalDatabase {
       orderId: 'ORD-TP001',
       orderCode: 'TP-20261203-001',
       version: 1,
-      paymentStatus: 'DP',
-      customerName: orders[0].customerName,
-      customerWa: orders[0].customerWa,
-      items: order1Items,
-      totalQty: 100,
-      grandTotal: 4900000,
-      paidAmount: 2500000,
-      remainingAmount: 2400000,
-      issuedAt: h(29),
-      issuedBy: 'Admin Operasional 1',
-      driveFileId: '',
-      driveFileUrl: '',
-      sentStatus: 'TERKIRIM_WA_MANUAL',
-      sentAt: h(28),
-      notes: 'Nota DP awal 50% untuk masuk antrean pengerjaan.',
-    },
-    {
-      id: 'INV-TP001-V2',
-      invoiceNumber: 'NOTA-20261203-001-V2',
-      orderId: 'ORD-TP001',
-      orderCode: 'TP-20261203-001',
-      version: 2,
       paymentStatus: 'LUNAS',
       customerName: orders[0].customerName,
       customerWa: orders[0].customerWa,
       items: order1Items,
       totalQty: 100,
+      subtotal: 5050000,
+      discountType: 'AMOUNT',
+      discountValue: 150000,
+      discount: 150000,
       grandTotal: 4900000,
       paidAmount: 4900000,
       remainingAmount: 0,
@@ -607,51 +747,85 @@ function buildInitialLocalDb(): LocalDatabase {
       driveFileUrl: '',
       sentStatus: 'TERKIRIM_WA_APP',
       sentAt: h(3),
-      notes: 'Nota Pelunasan (Lunas) diterbitkan setelah pelunasan transfer BSI.',
+      notes: 'Pesanan selesai & nota diterbitkan.',
     },
     {
-      id: 'INV-TP002-V1',
-      invoiceNumber: 'NOTA-20261204-002-V1',
-      orderId: 'ORD-TP002',
-      orderCode: 'TP-20261204-002',
+      id: 'INV-TP004-V1',
+      invoiceNumber: 'NOTA-20261128-004-V1',
+      orderId: 'ORD-TP004',
+      orderCode: 'TP-20261128-004',
       version: 1,
-      paymentStatus: 'DP',
-      customerName: orders[1].customerName,
-      customerWa: orders[1].customerWa,
-      items: order2Items,
-      totalQty: 8,
-      grandTotal: 818000,
-      paidAmount: 400000,
-      remainingAmount: 418000,
-      issuedAt: h(6),
+      paymentStatus: 'LUNAS',
+      customerName: orders[3].customerName,
+      customerWa: orders[3].customerWa,
+      items: order4Items,
+      totalQty: 525,
+      subtotal: 787500,
+      discountType: 'AMOUNT',
+      discountValue: 37500,
+      discount: 37500,
+      grandTotal: 750000,
+      paidAmount: 750000,
+      remainingAmount: 0,
+      issuedAt: h(24 * 8),
       issuedBy: 'Admin Operasional 1',
       driveFileId: '',
       driveFileUrl: '',
       sentStatus: 'TERKIRIM_WA_MANUAL',
-      sentAt: h(5),
-      notes: 'Nota DP masuk pengerjaan.',
+      sentAt: h(24 * 8),
+      notes: 'Pesanan selesai.',
     },
     {
-      id: 'INV-TP003-V1',
-      invoiceNumber: 'NOTA-20261204-003-V1',
-      orderId: 'ORD-TP003',
-      orderCode: 'TP-20261204-003',
+      id: 'INV-TP005-V1',
+      invoiceNumber: 'NOTA-20261115-005-V1',
+      orderId: 'ORD-TP005',
+      orderCode: 'TP-20261115-005',
       version: 1,
-      paymentStatus: 'BELUM_BAYAR',
-      customerName: orders[2].customerName,
-      customerWa: orders[2].customerWa,
-      items: order3Items,
-      totalQty: 120,
-      grandTotal: 1920000,
-      paidAmount: 0,
-      remainingAmount: 1920000,
-      issuedAt: h(2),
-      issuedBy: 'Pelanggan Mandiri',
+      paymentStatus: 'LUNAS',
+      customerName: orders[4].customerName,
+      customerWa: orders[4].customerWa,
+      items: order5Items,
+      totalQty: 60,
+      subtotal: 1320000,
+      discountType: 'PERCENT',
+      discountValue: 5,
+      discount: 66000,
+      grandTotal: 1254000,
+      paidAmount: 1254000,
+      remainingAmount: 0,
+      issuedAt: h(24 * 21),
+      issuedBy: 'Admin Operasional 2',
+      driveFileId: '',
+      driveFileUrl: '',
+      sentStatus: 'TERKIRIM_WA_APP',
+      sentAt: h(24 * 21),
+      notes: 'Diskon 5% pelanggan sekolah.',
+    },
+    {
+      id: 'INV-TP006-V1',
+      invoiceNumber: 'NOTA-20261020-006-V1',
+      orderId: 'ORD-TP006',
+      orderCode: 'TP-20261020-006',
+      version: 1,
+      paymentStatus: 'LUNAS',
+      customerName: orders[5].customerName,
+      customerWa: orders[5].customerWa,
+      items: order6Items,
+      totalQty: 15,
+      subtotal: 570000,
+      discountType: 'NONE',
+      discountValue: 0,
+      discount: 0,
+      grandTotal: 570000,
+      paidAmount: 570000,
+      remainingAmount: 0,
+      issuedAt: h(24 * 45),
+      issuedBy: 'Admin Operasional 1',
       driveFileId: '',
       driveFileUrl: '',
       sentStatus: 'BELUM_DIKIRIM',
       sentAt: '',
-      notes: 'Nota awal pesanan mandiri.',
+      notes: 'Spanduk acara sekolah.',
     },
   ];
 
@@ -1022,6 +1196,8 @@ function buildInitialLocalDb(): LocalDatabase {
 
   return {
     products,
+    categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
+    units: DEFAULT_UNITS.map((u) => ({ ...u })),
     orders,
     invoices,
     admins,
@@ -1046,6 +1222,14 @@ function readLocalDb(): LocalDatabase {
       return {
         ...fallback,
         ...parsed,
+        categories:
+          Array.isArray(parsed.categories) && parsed.categories.length > 0
+            ? parsed.categories
+            : fallback.categories,
+        units:
+          Array.isArray(parsed.units) && parsed.units.length > 0
+            ? parsed.units
+            : fallback.units,
         adminPasswords: parsed.adminPasswords || {},
         customers: Array.isArray(parsed.customers) ? parsed.customers : fallback.customers,
         activityHistory: Array.isArray(parsed.activityHistory) ? parsed.activityHistory : fallback.activityHistory,
@@ -1323,8 +1507,12 @@ async function callGas<T>(action: string, data?: Record<string, unknown>, token?
 
 function buildLocalPublicBootstrap(): PublicBootstrapData {
   const db = readLocalDb();
+  const categories = [...(db.categories || DEFAULT_CATEGORIES)].sort((a, b) => a.order - b.order);
+  const units = [...(db.units || DEFAULT_UNITS)].sort((a, b) => a.order - b.order);
   return {
     products: db.products.filter((p) => p.isActive).sort((a, b) => a.sortOrder - b.sortOrder),
+    categories,
+    units,
     profile: {
       businessName: db.settings.businessName,
       tagline: db.settings.tagline,
@@ -1447,9 +1635,21 @@ function normalizeAdminBootstrapPayload(raw: AdminBootstrapData): AdminBootstrap
     hasPassword: Boolean(a.hasPassword),
   }));
 
+  const categories =
+    Array.isArray(raw.categories) && raw.categories.length > 0
+      ? [...raw.categories].sort((a, b) => a.order - b.order)
+      : DEFAULT_CATEGORIES.map((c) => ({ ...c }));
+
+  const units =
+    Array.isArray(raw.units) && raw.units.length > 0
+      ? [...raw.units].sort((a, b) => a.order - b.order)
+      : DEFAULT_UNITS.map((u) => ({ ...u }));
+
   return {
     ...raw,
     orders,
+    categories,
+    units,
     customers,
     leads,
     admins,
@@ -1506,7 +1706,7 @@ export const api = {
     customerAddress: string;
     items: OrderItem[];
     notes: string;
-  }): Promise<{ order: Order; invoice: Invoice; waDispatch?: WaDispatchStatus }> {
+  }): Promise<{ order: Order; invoice?: Invoice | null; waDispatch?: WaDispatchStatus }> {
     const waCheck = validateIndonesianMobile(payload.customerWa);
     if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp tidak valid.');
     const cleanPayload = {
@@ -1517,7 +1717,7 @@ export const api = {
 
     if (isGasConnected()) {
       try {
-        return await callGas<{ order: Order; invoice: Invoice; waDispatch?: WaDispatchStatus }>(
+        return await callGas<{ order: Order; invoice?: Invoice | null; waDispatch?: WaDispatchStatus }>(
           'createPublicOrder',
           cleanPayload
         );
@@ -1850,6 +2050,8 @@ export const api = {
       user: session.user,
       orders: [...db.orders].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       products: [...db.products].sort((a, b) => a.sortOrder - b.sortOrder),
+      categories: [...(db.categories || DEFAULT_CATEGORIES)].sort((a, b) => a.order - b.order),
+      units: [...(db.units || DEFAULT_UNITS)].sort((a, b) => a.order - b.order),
       invoices: [...db.invoices].sort((a, b) => b.issuedAt.localeCompare(a.issuedAt)),
       customers: [...db.customers].sort((a, b) => (b.lastOrderAt || b.createdAt).localeCompare(a.lastOrderAt || a.createdAt)),
       leads: [...db.leads].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
@@ -1879,12 +2081,12 @@ export const api = {
       discountType?: DiscountType;
       discountValue?: number;
       discount?: number;
-      paymentStatus: PaymentStatus;
-      dpAmount: number;
-      orderStatus: OrderStatus;
+      paymentStatus?: PaymentStatus;
+      dpAmount?: number;
+      orderStatus?: OrderStatus;
       notes: string;
     }
-  ): Promise<{ order: Order; invoice: Invoice; waDispatch?: WaDispatchStatus }> {
+  ): Promise<{ order: Order; invoice?: Invoice | null; waDispatch?: WaDispatchStatus }> {
     const waCheck = validateIndonesianMobile(payload.customerWa);
     if (!waCheck.valid) throw new Error(waCheck.error || 'Nomor WhatsApp pelanggan tidak valid.');
     const calc = computeOrderPricing(payload.items, payload.discountType, payload.discountValue, payload.discount);
@@ -1899,13 +2101,146 @@ export const api = {
     };
 
     if (session.mode === 'GAS' && isGasConnected()) {
-      return callGas<{ order: Order; invoice: Invoice; waDispatch?: WaDispatchStatus }>(
+      return callGas<{ order: Order; invoice?: Invoice | null; waDispatch?: WaDispatchStatus }>(
         'createAdminOrder',
         cleanPayload,
         session.token
       );
     }
     return createLocalOrder(cleanPayload, 'ADMIN', session.user.name, session.user);
+  },
+
+  async completeOrder(
+    session: AuthSession,
+    payload: {
+      orderId: string;
+      items: OrderItem[];
+      discountType?: DiscountType;
+      discountValue?: number;
+      discount?: number;
+      notes?: string;
+      statusNote?: string;
+      invoiceNote?: string;
+      notifyWa?: boolean;
+    }
+  ): Promise<{ order: Order; invoice: Invoice; waNotified?: boolean }> {
+    const calc = computeOrderPricing(payload.items, payload.discountType, payload.discountValue, payload.discount);
+    const cleanPayload = {
+      ...payload,
+      items: calc.items,
+      discountType: calc.discountType,
+      discountValue: calc.discountValue,
+      discount: calc.discount,
+    };
+
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ order: Order; invoice: Invoice; waNotified?: boolean }>(
+        'completeOrder',
+        cleanPayload as Record<string, unknown>,
+        session.token
+      );
+    }
+
+    const db = readLocalDb();
+    const target = db.orders.find((o) => o.id === payload.orderId);
+    if (!target) throw new Error('Pesanan tidak ditemukan.');
+
+    const now = new Date().toISOString();
+    const statusNote = (payload.statusNote || 'Pesanan selesai dan nota telah diterbitkan.').trim();
+    const nextHistory = [
+      ...(target.statusHistory || []),
+      {
+        status: 'SELESAI' as OrderStatus,
+        note: statusNote,
+        by: session.user.name,
+        at: now,
+      },
+    ];
+
+    const updatedOrder: Order = {
+      ...target,
+      items: calc.items,
+      totalQty: calc.totalQty,
+      grossTotal: calc.grossTotal,
+      itemDiscountTotal: calc.itemDiscountTotal,
+      subtotal: calc.subtotal,
+      discountType: calc.discountType,
+      discountValue: calc.discountValue,
+      discount: calc.discount,
+      grandTotal: calc.grandTotal,
+      dpAmount: 0,
+      paidAmount: calc.grandTotal,
+      remainingAmount: 0,
+      paymentStatus: 'LUNAS',
+      orderStatus: 'SELESAI',
+      statusNote,
+      statusHistory: nextHistory,
+      notes: payload.notes !== undefined ? payload.notes.trim() : target.notes,
+      updatedAt: now,
+    };
+
+    db.orders = db.orders.map((o) => (o.id === target.id ? updatedOrder : o));
+
+    const prevVersions = db.invoices.filter((inv) => inv.orderId === target.id);
+    const nextVersion = prevVersions.reduce((m, i) => Math.max(m, i.version), 0) + 1;
+    const invNumber = `${target.orderCode.replace('TP-', 'NOTA-')}-V${nextVersion}`;
+    const newInvoice: Invoice = {
+      id: `INV-${Date.now().toString(36).toUpperCase()}`,
+      invoiceNumber: invNumber,
+      orderId: target.id,
+      orderCode: target.orderCode,
+      version: nextVersion,
+      paymentStatus: 'LUNAS',
+      customerName: updatedOrder.customerName,
+      customerWa: updatedOrder.customerWa,
+      items: updatedOrder.items,
+      totalQty: updatedOrder.totalQty,
+      grossTotal: updatedOrder.grossTotal,
+      itemDiscountTotal: updatedOrder.itemDiscountTotal,
+      subtotal: updatedOrder.subtotal,
+      discountType: updatedOrder.discountType,
+      discountValue: updatedOrder.discountValue,
+      discount: updatedOrder.discount,
+      grandTotal: updatedOrder.grandTotal,
+      paidAmount: updatedOrder.grandTotal,
+      remainingAmount: 0,
+      issuedAt: now,
+      issuedBy: session.user.name,
+      driveFileId: '',
+      driveFileUrl: '',
+      sentStatus: 'BELUM_DIKIRIM',
+      sentAt: '',
+      notes: payload.invoiceNote?.trim() || 'Pesanan selesai & terhitung sebagai pemasukan resmi.',
+    };
+
+    db.invoices.unshift(newInvoice);
+    recalculateLocalCustomerStats(db, updatedOrder.customerWa);
+
+    db.notifications.unshift({
+      id: `NTF-${Date.now().toString(36).toUpperCase()}`,
+      type: 'PAYMENT_LUNAS',
+      title: 'Pesanan Selesai & Nota Terbit',
+      message: `${updatedOrder.customerName} (${updatedOrder.orderCode}) — Rp ${updatedOrder.grandTotal.toLocaleString('id-ID')}`,
+      refId: updatedOrder.id,
+      isRead: false,
+      createdAt: now,
+    });
+
+    pushLocalHistory(
+      db,
+      session.user,
+      'STATUS_CHANGE',
+      'ORDER',
+      updatedOrder.id,
+      updatedOrder.orderCode,
+      `Pesanan ${updatedOrder.orderCode} diselesaikan (${invNumber}) sebesar Rp ${updatedOrder.grandTotal.toLocaleString('id-ID')}.`,
+      `Status: ${getOrderStatusMeta(target.orderStatus).label} → Selesai; Total Akhir: Rp ${updatedOrder.grandTotal.toLocaleString('id-ID')}`,
+      target,
+      updatedOrder
+    );
+
+    writeLocalDb(db);
+    return { order: updatedOrder, invoice: newInvoice, waNotified: false };
   },
 
   async updateOrder(
@@ -2202,9 +2537,12 @@ export const api = {
     writeLocalDb(db);
   },
 
-  /* ---------- PRODUK ---------- */
+  /* ---------- PRODUK, KATEGORI & SATUAN ---------- */
 
-  async saveProduct(session: AuthSession, product: Partial<Product>): Promise<{ product: Product }> {
+  async saveProduct(
+    session: AuthSession,
+    product: Partial<Product> & { imageDataUrl?: string; clearImage?: boolean }
+  ): Promise<{ product: Product }> {
     if (session.mode === 'GAS' && isGasConnected()) {
       return callGas<{ product: Product }>('saveProduct', product as Record<string, unknown>, session.token);
     }
@@ -2212,9 +2550,32 @@ export const api = {
     const now = new Date().toISOString();
     const id = product.id?.trim() || `PRD-${Date.now().toString(36).toUpperCase()}`;
     const existing = db.products.find((p) => p.id === id);
+
+    let nextCode = (product.code || existing?.code || '').trim().toUpperCase();
+    if (!nextCode) {
+      const maxNum = db.products.reduce((mx, p) => {
+        const m = String(p.code || '').match(/BRG-(\d+)/i);
+        return m && m[1] ? Math.max(mx, Number(m[1])) : mx;
+      }, 0);
+      nextCode = `BRG-${String(Math.max(maxNum + 1, db.products.length + 1)).padStart(3, '0')}`;
+    }
+
+    let nextImageUrl = existing?.imageUrl || '';
+    let nextImageFileId = existing?.imageFileId || '';
+    if (product.clearImage) {
+      nextImageUrl = '';
+      nextImageFileId = '';
+    } else if (product.imageDataUrl && product.imageDataUrl.startsWith('data:image/')) {
+      nextImageUrl = product.imageDataUrl;
+      nextImageFileId = nextImageFileId || `local-${id}`;
+    } else if (product.imageUrl !== undefined) {
+      nextImageUrl = product.imageUrl;
+      if (product.imageFileId !== undefined) nextImageFileId = product.imageFileId;
+    }
+
     const saved: Product = {
       id,
-      code: (product.code || id).trim().toUpperCase(),
+      code: nextCode,
       name: (product.name || '').trim(),
       category: (product.category || 'Souvenir Custom').trim(),
       unit: (product.unit || 'pcs').trim(),
@@ -2224,8 +2585,10 @@ export const api = {
       leadTime: (product.leadTime || '1-2 Hari Kerja').trim(),
       description: (product.description || '').trim(),
       imageKey: product.imageKey || 'souvenir',
+      imageUrl: nextImageUrl,
+      imageFileId: nextImageFileId,
       isActive: product.isActive !== false,
-      sortOrder: Number(product.sortOrder ?? db.products.length + 1),
+      sortOrder: Number(product.sortOrder ?? (existing ? existing.sortOrder : db.products.length + 1)),
       updatedAt: now,
     };
     db.products = existing ? db.products.map((p) => (p.id === id ? saved : p)) : [...db.products, saved];
@@ -2270,6 +2633,70 @@ export const api = {
       );
     }
     writeLocalDb(db);
+  },
+
+  async saveCatalogTaxonomy(
+    session: AuthSession,
+    payload: {
+      categories: CatalogCategoryItem[];
+      units: CatalogUnitItem[];
+      renameCategoryMap?: Record<string, string>;
+      renameUnitMap?: Record<string, string>;
+    }
+  ): Promise<{ ok: boolean; categories: CatalogCategoryItem[]; units: CatalogUnitItem[] }> {
+    const cleanCategories = payload.categories
+      .map((c, idx) => ({ id: c.id || `cat-${idx + 1}`, name: c.name.trim(), order: idx + 1 }))
+      .filter((c) => Boolean(c.name));
+    const cleanUnits = payload.units
+      .map((u, idx) => ({ id: u.id || `unit-${idx + 1}`, name: u.name.trim(), order: idx + 1 }))
+      .filter((u) => Boolean(u.name));
+
+    if (cleanCategories.length === 0) throw new Error('Minimal satu kategori barang wajib tersedia.');
+    if (cleanUnits.length === 0) throw new Error('Minimal satu satuan barang wajib tersedia.');
+
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ ok: boolean; categories: CatalogCategoryItem[]; units: CatalogUnitItem[] }>(
+        'saveCatalogTaxonomy',
+        {
+          categories: cleanCategories,
+          units: cleanUnits,
+          renameCategoryMap: payload.renameCategoryMap || {},
+          renameUnitMap: payload.renameUnitMap || {},
+        },
+        session.token
+      );
+    }
+
+    const db = readLocalDb();
+    db.categories = cleanCategories;
+    db.units = cleanUnits;
+
+    const rCat = payload.renameCategoryMap || {};
+    const rUnit = payload.renameUnitMap || {};
+    if (Object.keys(rCat).length > 0 || Object.keys(rUnit).length > 0) {
+      const now = new Date().toISOString();
+      db.products = db.products.map((p) => ({
+        ...p,
+        category: rCat[p.category] ? rCat[p.category].trim() : p.category,
+        unit: rUnit[p.unit] ? rUnit[p.unit].trim() : p.unit,
+        updatedAt: rCat[p.category] || rUnit[p.unit] ? now : p.updatedAt,
+      }));
+    }
+
+    pushLocalHistory(
+      db,
+      session.user,
+      'SETTINGS',
+      'PRODUCT',
+      'TAXONOMY',
+      'Kategori & Satuan Barang',
+      `Memperbarui daftar & urutan ${cleanCategories.length} kategori serta ${cleanUnits.length} satuan.`,
+      `Kategori: ${cleanCategories.map((c) => c.name).join(', ')}`,
+      null,
+      { categories: cleanCategories, units: cleanUnits }
+    );
+    writeLocalDb(db);
+    return { ok: true, categories: cleanCategories, units: cleanUnits };
   },
 
   /* ---------- PELANGGAN (CUSTOMERS) ---------- */
@@ -3392,7 +3819,7 @@ function createLocalOrder(
   source: 'WEB' | 'ADMIN',
   actorName: string,
   actorUser?: AuthSession['user']
-): { order: Order; invoice: Invoice; waDispatch: WaDispatchStatus } {
+): { order: Order; invoice?: Invoice | null; waDispatch: WaDispatchStatus } {
   const db = readLocalDb();
   const waCheck = validateIndonesianMobile(payload.customerWa);
   if (!payload.customerName.trim()) throw new Error('Nama pelanggan wajib diisi.');
@@ -3406,14 +3833,11 @@ function createLocalOrder(
   const subtotal = pricing.subtotal;
   const discount = pricing.discount;
   const grandTotal = pricing.grandTotal;
-  const paymentStatus: PaymentStatus = source === 'WEB' ? 'BELUM_BAYAR' : payload.paymentStatus || 'BELUM_BAYAR';
-  const paidAmount =
-    paymentStatus === 'LUNAS'
-      ? grandTotal
-      : paymentStatus === 'DP'
-        ? Math.min(grandTotal, Math.max(0, Number(payload.dpAmount || 0)))
-        : 0;
-  const remainingAmount = Math.max(0, grandTotal - paidAmount);
+  const orderStatus: OrderStatus = source === 'WEB' ? 'PROGRES' : normalizeOrderStatus(payload.orderStatus || 'PROGRES');
+  const isDone = orderStatus === 'SELESAI';
+  const paymentStatus: PaymentStatus = isDone ? 'LUNAS' : 'BELUM_BAYAR';
+  const paidAmount = isDone ? grandTotal : 0;
+  const remainingAmount = isDone ? 0 : grandTotal;
 
   const now = new Date();
   const iso = now.toISOString();
@@ -3421,7 +3845,6 @@ function createLocalOrder(
   const todayCount = db.orders.filter((o) => o.orderCode.startsWith(`TP-${ymd}`)).length + 1;
   const orderCode = `TP-${ymd}-${String(todayCount).padStart(3, '0')}`;
   const orderId = `ORD-${Date.now().toString(36).toUpperCase()}`;
-  const orderStatus = normalizeOrderStatus(payload.orderStatus || 'MENUNGGU_KONFIRMASI');
 
   const order: Order = {
     id: orderId,
@@ -3440,15 +3863,15 @@ function createLocalOrder(
     discountValue: pricing.discountValue,
     discount,
     grandTotal,
-    dpAmount: paymentStatus === 'DP' ? paidAmount : 0,
+    dpAmount: 0,
     paidAmount,
     remainingAmount,
     paymentStatus,
     orderStatus,
     statusNote:
       source === 'WEB'
-        ? 'Pesanan mandiri diterima. Berkas desain dikirim langsung melalui WhatsApp.'
-        : 'Pesanan dicatat oleh admin.',
+        ? 'Pesanan masuk, sedang dalam progres pengerjaan. Berkas desain dikirim langsung via WhatsApp.'
+        : 'Pesanan dicatat dan masuk progres pengerjaan.',
     statusHistory: [
       {
         status: orderStatus,
@@ -3463,37 +3886,40 @@ function createLocalOrder(
     updatedAt: iso,
   };
 
-  const invoice: Invoice = {
-    id: `INV-${Date.now().toString(36).toUpperCase()}`,
-    invoiceNumber: `${orderCode.replace('TP-', 'NOTA-')}-V1`,
-    orderId,
-    orderCode,
-    version: 1,
-    paymentStatus,
-    customerName: order.customerName,
-    customerWa: order.customerWa,
-    items: normalizedItems,
-    totalQty,
-    grossTotal: pricing.grossTotal,
-    itemDiscountTotal: pricing.itemDiscountTotal,
-    subtotal,
-    discountType: pricing.discountType,
-    discountValue: pricing.discountValue,
-    discount,
-    grandTotal,
-    paidAmount,
-    remainingAmount,
-    issuedAt: iso,
-    issuedBy: actorName,
-    driveFileId: '',
-    driveFileUrl: '',
-    sentStatus: 'BELUM_DIKIRIM',
-    sentAt: '',
-    notes: source === 'WEB' ? 'Nota awal pesanan mandiri.' : 'Nota awal pesanan dicatat admin.',
-  };
+  let invoice: Invoice | null = null;
+  if (isDone) {
+    invoice = {
+      id: `INV-${Date.now().toString(36).toUpperCase()}`,
+      invoiceNumber: `${orderCode.replace('TP-', 'NOTA-')}-V1`,
+      orderId,
+      orderCode,
+      version: 1,
+      paymentStatus: 'LUNAS',
+      customerName: order.customerName,
+      customerWa: order.customerWa,
+      items: normalizedItems,
+      totalQty,
+      grossTotal: pricing.grossTotal,
+      itemDiscountTotal: pricing.itemDiscountTotal,
+      subtotal,
+      discountType: pricing.discountType,
+      discountValue: pricing.discountValue,
+      discount,
+      grandTotal,
+      paidAmount: grandTotal,
+      remainingAmount: 0,
+      issuedAt: iso,
+      issuedBy: actorName,
+      driveFileId: '',
+      driveFileUrl: '',
+      sentStatus: 'BELUM_DIKIRIM',
+      sentAt: '',
+      notes: 'Pesanan selesai & nota diterbitkan.',
+    };
+    db.invoices.unshift(invoice);
+  }
 
   db.orders.unshift(order);
-  db.invoices.unshift(invoice);
 
   const actor = actorUser || { name: actorName, role: source === 'WEB' ? 'PUBLIK' : 'ADMIN', waNumber: wa };
   upsertLocalCustomerFromOrder(db, order, actor);
@@ -3502,7 +3928,7 @@ function createLocalOrder(
     id: `NTF-${Date.now().toString(36).toUpperCase()}`,
     type: 'ORDER_NEW',
     title: source === 'WEB' ? 'Pesanan Mandiri Baru' : 'Pesanan Baru Dicatat Admin',
-    message: `${order.customerName} (${orderCode}) — Rp ${grandTotal.toLocaleString('id-ID')}`,
+    message: `${order.customerName} (${orderCode}) — Estimasi Rp ${grandTotal.toLocaleString('id-ID')}`,
     refId: orderId,
     isRead: false,
     createdAt: iso,
@@ -3516,7 +3942,7 @@ function createLocalOrder(
     orderId,
     orderCode,
     `Pesanan baru ${orderCode} atas nama ${order.customerName} (${formatGenderLabel(order.customerGender)}).`,
-    `Total: Rp ${grandTotal.toLocaleString('id-ID')}; Pembayaran: ${paymentStatus}; Tahap: ${getOrderStatusMeta(orderStatus).label}`,
+    `Estimasi: Rp ${grandTotal.toLocaleString('id-ID')}; Status: ${getOrderStatusMeta(orderStatus).label}`,
     null,
     order
   );

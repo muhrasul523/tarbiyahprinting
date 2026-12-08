@@ -1,9 +1,8 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  ArrowRight,
   CheckCircle2,
-  ClipboardList,
+  Edit3,
   ExternalLink,
   FileText,
   MessageCircle,
@@ -11,7 +10,6 @@ import {
   Search,
   Tag,
   Trash2,
-  Wallet,
   X,
 } from 'lucide-react';
 import type {
@@ -22,11 +20,9 @@ import type {
   Order,
   OrderItem,
   OrderStatus,
-  PaymentStatus,
   Product,
 } from '../../types';
 import {
-  ALL_ORDER_STATUSES,
   buildWaMeUrl,
   computeOrderItemPricing,
   computeOrderPricing,
@@ -36,11 +32,9 @@ import {
   formatNumber,
   formatRupiah,
   formatWaDisplay,
-  getNextOrderStatus,
   getOrderProgressPercent,
   getOrderStatusMeta,
-  getPaymentStatusMeta,
-  ORDER_STATUS_PIPELINE,
+  normalizeOrderStatus,
   sanitizeWaInput,
   validateIndonesianMobile,
 } from '../../utils/formatters';
@@ -79,45 +73,34 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
-  const [paymentFilter, setPaymentFilter] = useState<'ALL' | PaymentStatus>('ALL');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | OrderStatus>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PROGRES' | 'SELESAI' | 'DIBATALKAN'>('ALL');
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'highest'>('newest');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(10);
 
-  // Modal Catat Pesanan Manual
+  // Modal Tambah Pesanan Manual (Pilih Barang -> Ukuran (jika ada) -> Jumlah -> Estimasi Harga -> Status PROGRES)
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [cName, setCName] = useState('');
   const [cGender, setCGender] = useState<Gender>('');
   const [cWa, setCWa] = useState('');
   const [cAddress, setCAddress] = useState('');
   const [cNotes, setCNotes] = useState('');
-  const [cDiscountType, setCDiscountType] = useState<DiscountType>('NONE');
-  const [cDiscountValue, setCDiscountValue] = useState(0);
-  const [cPaymentStatus, setCPaymentStatus] = useState<PaymentStatus>('DP');
-  const [cDpAmount, setCDpAmount] = useState(0);
-  const [cOrderStatus, setCOrderStatus] = useState<OrderStatus>('MENUNGGU_KONFIRMASI');
   const [cItems, setCItems] = useState<OrderItem[]>([]);
 
-  // Modal Perbarui Pembayaran (Belum Bayar -> DP -> Lunas -> terbit nota versi baru)
-  const [paymentModalOrder, setPaymentModalOrder] = useState<Order | null>(null);
-  const [pStatus, setPStatus] = useState<PaymentStatus>('LUNAS');
-  const [pAmount, setPAmount] = useState(0);
-  const [pNote, setPNote] = useState('');
+  // Modal Selesaikan Pesanan (Muncul saat klik "Selesai" -> Atur Diskon/Potongan Per Item atau Total -> Terbit Nota)
+  const [completeModalOrder, setCompleteModalOrder] = useState<Order | null>(null);
+  const [fItems, setFItems] = useState<OrderItem[]>([]);
+  const [fOrderType, setFOrderType] = useState<DiscountType>('NONE');
+  const [fOrderValue, setFOrderValue] = useState(0);
+  const [fNote, setFNote] = useState('');
+  const [fNotifyWa, setFNotifyWa] = useState(true);
 
-  // Modal Pembaruan Tahap Pengerjaan (Upgrade 8 Tahap + Catatan + WA + Riwayat)
-  const [statusModalOrder, setStatusModalOrder] = useState<Order | null>(null);
-  const [sNextStatus, setSNextStatus] = useState<OrderStatus>('KONFIRMASI_DESAIN');
-  const [sNote, setSNote] = useState('');
-  const [sNotifyWa, setSNotifyWa] = useState(true);
-
-  // Modal Atur Diskon (%) & Potongan Harga (Rp) Pesanan Eksisting (Per Item & Total)
-  const [discountModalOrder, setDiscountModalOrder] = useState<Order | null>(null);
-  const [dItems, setDItems] = useState<OrderItem[]>([]);
-  const [dOrderType, setDOrderType] = useState<DiscountType>('NONE');
-  const [dOrderValue, setDOrderValue] = useState(0);
-  const [dIssueInvoice, setDIssueInvoice] = useState(true);
-  const [dNote, setDNote] = useState('');
+  // Modal Ubah Rincian Pesanan Progres / Dibatalkan
+  const [editModalOrder, setEditModalOrder] = useState<Order | null>(null);
+  const [eItems, setEItems] = useState<OrderItem[]>([]);
+  const [eNotes, setENotes] = useState('');
+  const [eStatusNote, setEStatusNote] = useState('');
+  const [eOrderStatus, setEOrderStatus] = useState<OrderStatus>('PROGRES');
 
   const productMap = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
   const productOptions = useMemo(
@@ -142,11 +125,24 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     return map;
   }, [invoices]);
 
+  const counts = useMemo(() => {
+    let progres = 0;
+    let selesai = 0;
+    let cancelled = 0;
+    orders.forEach((o) => {
+      const st = normalizeOrderStatus(o.orderStatus);
+      if (st === 'SELESAI') selesai++;
+      else if (st === 'DIBATALKAN') cancelled++;
+      else progres++;
+    });
+    return { all: orders.length, progres, selesai, cancelled };
+  }, [orders]);
+
   const filteredOrders = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
     const list = orders.filter((o) => {
-      if (paymentFilter !== 'ALL' && o.paymentStatus !== paymentFilter) return false;
-      if (statusFilter !== 'ALL' && o.orderStatus !== statusFilter) return false;
+      const st = normalizeOrderStatus(o.orderStatus);
+      if (statusFilter !== 'ALL' && st !== statusFilter) return false;
       if (!q) return true;
       return (
         o.orderCode.toLowerCase().includes(q) ||
@@ -163,7 +159,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       return [...list].sort((a, b) => b.grandTotal - a.grandTotal);
     }
     return [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }, [orders, deferredSearch, paymentFilter, statusFilter, sortBy]);
+  }, [orders, deferredSearch, statusFilter, sortBy]);
 
   const paginatedOrders = useMemo(() => {
     if (pageSize === 'ALL') return filteredOrders;
@@ -179,18 +175,13 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     setCWa('');
     setCAddress('');
     setCNotes('');
-    setCDiscountType('NONE');
-    setCDiscountValue(0);
-    setCPaymentStatus('DP');
-    setCDpAmount(0);
-    setCOrderStatus('MENUNGGU_KONFIRMASI');
     setCItems(
       first
         ? [
             computeOrderItemPricing({
               productId: first.id,
               productName: first.name,
-              sizeSpec: firstVar?.label || 'Standar',
+              sizeSpec: firstVar?.label || '',
               qty: Math.max(1, first.minOrder || 1),
               unit: first.unit,
               unitPrice: firstVar?.price ?? first.basePrice,
@@ -214,50 +205,92 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     setShowCreateModal(true);
   };
 
-  const cPricing = useMemo(
-    () => computeOrderPricing(cItems, cDiscountType, cDiscountValue),
-    [cItems, cDiscountType, cDiscountValue]
-  );
-  const cGrandTotal = cPricing.grandTotal;
+  const cPricing = useMemo(() => computeOrderPricing(cItems, 'NONE', 0), [cItems]);
 
-  const dPricing = useMemo(
-    () => computeOrderPricing(dItems, dOrderType, dOrderValue),
-    [dItems, dOrderType, dOrderValue]
+  const fPricing = useMemo(
+    () => computeOrderPricing(fItems, fOrderType, fOrderValue),
+    [fItems, fOrderType, fOrderValue]
   );
 
-  const openDiscountModal = (order: Order) => {
-    const calc = computeOrderPricing(order.items, order.discountType, order.discountValue, order.discount);
-    setDiscountModalOrder(order);
-    setDItems(calc.items.map((it) => ({ ...it })));
-    setDOrderType(calc.discountType);
-    setDOrderValue(calc.discountValue);
-    setDIssueInvoice(true);
-    setDNote('Penyesuaian diskon / potongan harga pesanan.');
+  const handleCreateOrderSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cName.trim()) {
+      onNotify('Nama pelanggan wajib diisi.', 'error');
+      return;
+    }
+    if (!cGender) {
+      onNotify('Jenis kelamin pelanggan wajib dipilih.', 'error');
+      return;
+    }
+    const waCheck = validateIndonesianMobile(cWa);
+    if (!waCheck.valid) {
+      onNotify(waCheck.error || 'Nomor WhatsApp pelanggan belum valid.', 'error');
+      return;
+    }
+    if (cItems.length === 0 || cItems.some((it) => !it.productName.trim())) {
+      onNotify('Minimal satu produk harus dipilih.', 'error');
+      return;
+    }
+
+    const pricing = computeOrderPricing(cItems, 'NONE', 0);
+    const payload = {
+      customerName: cName.trim(),
+      customerGender: cGender,
+      customerWa: waCheck.normalized,
+      customerAddress: cAddress.trim(),
+      items: pricing.items,
+      discountType: 'NONE' as DiscountType,
+      discountValue: 0,
+      discount: 0,
+      orderStatus: 'PROGRES' as OrderStatus,
+      notes: cNotes.trim(),
+    };
+
+    setShowCreateModal(false);
+    void onRunBackground({
+      label: `Mencatat pesanan ${payload.customerName}...`,
+      doneLabel: `Pesanan ${payload.customerName} masuk daftar Progres`,
+      task: () => api.createAdminOrder(session, payload),
+      onSuccess: () => onRefresh(),
+      onError: (err) => onNotify(err.message, 'error'),
+    });
   };
 
-  const handleDiscountModalSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!discountModalOrder) return;
-    const target = discountModalOrder;
-    const calc = computeOrderPricing(dItems, dOrderType, dOrderValue);
-    const shouldIssue = dIssueInvoice;
-    const invNote = dNote.trim() || 'Penyesuaian diskon / potongan harga pesanan.';
+  const openCompleteModal = (order: Order) => {
+    const calc = computeOrderPricing(order.items, order.discountType, order.discountValue, order.discount);
+    setCompleteModalOrder(order);
+    setFItems(calc.items.map((it) => ({ ...it })));
+    setFOrderType(calc.discountType);
+    setFOrderValue(calc.discountValue);
+    setFNote(order.statusNote || 'Pesanan selesai dan nota telah diterbitkan.');
+    setFNotifyWa(true);
+  };
 
-    setDiscountModalOrder(null);
+  const handleCompleteSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!completeModalOrder) return;
+    const target = completeModalOrder;
+    const calc = computeOrderPricing(fItems, fOrderType, fOrderValue);
+    const noteText = fNote.trim() || 'Pesanan selesai dan nota telah diterbitkan.';
+    const shouldNotify = fNotifyWa;
+    const alreadyCompleted = normalizeOrderStatus(target.orderStatus) === 'SELESAI';
+
+    setCompleteModalOrder(null);
     void onRunBackground({
-      label: `Menyimpan diskon & potongan ${target.orderCode}...`,
-      doneLabel: shouldIssue
-        ? `Diskon ${target.orderCode} tersimpan & Nota versi baru diterbitkan`
-        : `Diskon & potongan ${target.orderCode} diperbarui`,
+      label: alreadyCompleted
+        ? `Memperbarui diskon & nota ${target.orderCode}...`
+        : `Menyelesaikan ${target.orderCode} & menerbitkan nota...`,
+      doneLabel: `${target.orderCode} selesai · Nota terbit & masuk pemasukan`,
       task: () =>
-        api.updateOrder(session, {
-          id: target.id,
+        api.completeOrder(session, {
+          orderId: target.id,
           items: calc.items,
           discountType: calc.discountType,
           discountValue: calc.discountValue,
           discount: calc.discount,
-          issueInvoice: shouldIssue,
-          invoiceNote: invNote,
+          statusNote: noteText,
+          invoiceNote: noteText,
+          notifyWa: shouldNotify,
         }),
       onSuccess: (res) => {
         onRefresh();
@@ -269,139 +302,34 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     });
   };
 
-  const handleCreateOrderSubmit = (e: React.FormEvent) => {
+  const openEditModal = (order: Order) => {
+    setEditModalOrder(order);
+    setEItems(order.items.map((it) => computeOrderItemPricing(it)));
+    setENotes(order.notes || '');
+    setEStatusNote(order.statusNote || '');
+    setEOrderStatus(normalizeOrderStatus(order.orderStatus));
+  };
+
+  const handleEditSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cName.trim()) {
-      onNotify('Nama pelanggan wajib diisi.', 'error');
-      return;
-    }
-    if (!cGender) {
-      onNotify('Jenis kelamin pelanggan wajib dipilih (Laki-laki / Perempuan).', 'error');
-      return;
-    }
-    const waCheck = validateIndonesianMobile(cWa);
-    if (!waCheck.valid) {
-      onNotify(waCheck.error || 'Nomor WhatsApp pelanggan belum valid.', 'error');
-      return;
-    }
-    if (cItems.length === 0 || cItems.some((it) => !it.productName.trim())) {
-      onNotify('Minimal satu jenis produk harus terisi lengkap.', 'error');
-      return;
-    }
+    if (!editModalOrder) return;
+    const target = editModalOrder;
+    const calc = computeOrderPricing(eItems, target.discountType, target.discountValue, target.discount);
+    const nextNotes = eNotes.trim();
+    const nextStatusNote = eStatusNote.trim();
+    const nextStatus = eOrderStatus;
 
-    const pricing = computeOrderPricing(cItems, cDiscountType, cDiscountValue);
-    const payload = {
-      customerName: cName.trim(),
-      customerGender: cGender,
-      customerWa: waCheck.normalized,
-      customerAddress: cAddress.trim(),
-      items: pricing.items,
-      discountType: pricing.discountType,
-      discountValue: pricing.discountValue,
-      discount: pricing.discount,
-      paymentStatus: cPaymentStatus,
-      dpAmount: cPaymentStatus === 'DP' ? Math.min(pricing.grandTotal, Math.max(0, Number(cDpAmount || 0))) : 0,
-      orderStatus: cOrderStatus,
-      notes: cNotes.trim(),
-    };
-
-    setShowCreateModal(false);
+    setEditModalOrder(null);
     void onRunBackground({
-      label: `Menyimpan pesanan ${payload.customerName}...`,
-      doneLabel: `Pesanan ${payload.customerName} berhasil dicatat & Nota V1 diterbitkan`,
-      task: () => api.createAdminOrder(session, payload),
-      onSuccess: () => onRefresh(),
-      onError: (err) => onNotify(err.message, 'error'),
-    });
-  };
-
-  const openPaymentModal = (order: Order) => {
-    setPaymentModalOrder(order);
-    if (order.paymentStatus === 'BELUM_BAYAR') {
-      setPStatus('DP');
-      setPAmount(Math.round(order.grandTotal * 0.5));
-      setPNote('Pembayaran uang muka (DP) 50% diterima.');
-    } else if (order.paymentStatus === 'DP') {
-      setPStatus('LUNAS');
-      setPAmount(order.grandTotal);
-      setPNote('Pelunasan sisa tagihan diterima. Nota Lunas diterbitkan.');
-    } else {
-      setPStatus('LUNAS');
-      setPAmount(order.grandTotal);
-      setPNote('Penerbitan ulang nota lunas.');
-    }
-  };
-
-  const handleUpdatePaymentSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!paymentModalOrder) return;
-    const targetOrder = paymentModalOrder;
-    const nextStatus = pStatus;
-    const nextPaid = nextStatus === 'LUNAS' ? targetOrder.grandTotal : nextStatus === 'DP' ? pAmount : 0;
-    const nextNote = pNote;
-
-    setPaymentModalOrder(null);
-    void onRunBackground({
-      label: `Memperbarui pembayaran ${targetOrder.orderCode}...`,
-      doneLabel: `Pembayaran ${targetOrder.orderCode} diperbarui (${getPaymentStatusMeta(nextStatus).shortLabel})`,
-      task: () =>
-        api.updateOrderPayment(session, {
-          orderId: targetOrder.id,
-          paymentStatus: nextStatus,
-          paidAmount: nextPaid,
-          note: nextNote,
-        }),
-      onSuccess: (res) => {
-        onRefresh();
-        onOpenInvoice(res.invoice);
-      },
-      onError: (err) => onNotify(err.message, 'error'),
-    });
-  };
-
-  const openStatusModal = (order: Order, preselectedStatus?: OrderStatus) => {
-    setStatusModalOrder(order);
-    setSNextStatus(preselectedStatus || getNextOrderStatus(order.orderStatus) || order.orderStatus);
-    setSNote(order.statusNote || '');
-    setSNotifyWa(true);
-  };
-
-  const handleStatusModalSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!statusModalOrder) return;
-    const target = statusModalOrder;
-    const nextSt = sNextStatus;
-    const nextNote = sNote.trim();
-    const shouldNotify = sNotifyWa;
-
-    setStatusModalOrder(null);
-    void onRunBackground({
-      label: `Memperbarui tahap ${target.orderCode}...`,
-      doneLabel: `Tahap ${target.orderCode} diperbarui ke ${getOrderStatusMeta(nextSt).label}`,
+      label: `Menyimpan perubahan ${target.orderCode}...`,
+      doneLabel: `Pesanan ${target.orderCode} berhasil diperbarui`,
       task: () =>
         api.updateOrder(session, {
           id: target.id,
-          orderStatus: nextSt,
-          statusNote: nextNote,
-          notifyWa: shouldNotify,
-        }),
-      onSuccess: () => onRefresh(),
-      onError: (err) => onNotify(err.message, 'error'),
-    });
-  };
-
-  const handleQuickNextStage = (order: Order) => {
-    const nextSt = getNextOrderStatus(order.orderStatus);
-    if (!nextSt) return;
-    void onRunBackground({
-      label: `Melanjutkan ${order.orderCode} ke ${getOrderStatusMeta(nextSt).shortLabel}...`,
-      doneLabel: `${order.orderCode} masuk tahap ${getOrderStatusMeta(nextSt).label}`,
-      task: () =>
-        api.updateOrder(session, {
-          id: order.id,
-          orderStatus: nextSt,
-          statusNote: `Dilanjutkan ke tahap ${getOrderStatusMeta(nextSt).label}`,
-          notifyWa: true,
+          items: calc.items,
+          notes: nextNotes,
+          statusNote: nextStatusNote,
+          orderStatus: nextStatus,
         }),
       onSuccess: () => onRefresh(),
       onError: (err) => onNotify(err.message, 'error'),
@@ -411,26 +339,11 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   const handleDeleteOrder = (order: Order) => {
     void onRunBackground({
       label: `Menghapus pesanan ${order.orderCode}...`,
-      doneLabel: `Pesanan ${order.orderCode} dihapus (rekaman tetap tersimpan di Riwayat Aktivitas)`,
+      doneLabel: `Pesanan ${order.orderCode} dihapus (tercatat di Riwayat Aktivitas)`,
       task: () => api.deleteOrder(session, order.id),
       onSuccess: () => onRefresh(),
       onError: (err) => onNotify(err.message, 'error'),
     });
-  };
-
-  const buildStatusWaText = (order: Order, nextStatus: OrderStatus, note: string) => {
-    const sapaan = getSapaan(order.customerGender);
-    const meta = getOrderStatusMeta(nextStatus);
-    return [
-      `Assalamu'alaikum ${sapaan} ${order.customerName},`,
-      `Pembaruan pesanan *${order.orderCode}* di Tarbiyah Printing:`,
-      `Tahap terkini: *${meta.label}*`,
-      note ? `Catatan: ${note}` : '',
-      order.remainingAmount > 0 ? `Sisa pembayaran: ${formatRupiah(order.remainingAmount)}` : 'Status pembayaran: LUNAS',
-      `Terima kasih telah mempercayakan pesanan Anda kepada kami.`,
-    ]
-      .filter(Boolean)
-      .join('\n');
   };
 
   return (
@@ -438,9 +351,9 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       {/* Kepala Halaman */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Daftar &amp; Kontrol Pesanan</h2>
+          <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Daftar Pesanan</h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Pantau pesanan mandiri dan pesanan WhatsApp, perbarui 8 tahap pengerjaan, dan terbitkan nota DP hingga Lunas.
+            Pesanan masuk otomatis berstatus <strong>Progres</strong>. Klik <strong>Selesai</strong> untuk memberi diskon/potongan opsional dan menerbitkan Nota pemasukan.
           </p>
         </div>
         <button
@@ -449,14 +362,14 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
           className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-[#D91B24] px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#B5151D] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="h-4 w-4" />
-          <span>Catat Pesanan Manual</span>
+          <span>Tambah Pesanan</span>
         </button>
       </div>
 
-      {/* Bilah Pencarian & Saringan */}
+      {/* Bilah Pencarian & Filter 2 Status */}
       <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-5 relative">
+          <div className="md:col-span-8 relative">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
             <input
               type="text"
@@ -465,30 +378,12 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Cari kode pesanan, nama, nomor WA, produk..."
+              placeholder="Cari kode pesanan, nama, nomor WA, atau nama barang..."
               className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 pl-10 pr-3.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
             />
           </div>
 
           <div className="md:col-span-4">
-            <select
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value as 'ALL' | OrderStatus);
-                setPage(1);
-              }}
-              className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100"
-            >
-              <option value="ALL">Semua Tahap Pengerjaan</option>
-              {ALL_ORDER_STATUSES.map((st) => (
-                <option key={st} value={st}>
-                  {getOrderStatusMeta(st).label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-3">
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as 'newest' | 'oldest' | 'highest')}
@@ -501,23 +396,22 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
           </div>
         </div>
 
-        {/* Saringan Pembayaran */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
           {(
             [
-              { id: 'ALL', label: 'Semua Pembayaran' },
-              { id: 'BELUM_BAYAR', label: 'Belum Bayar' },
-              { id: 'DP', label: 'DP (Uang Muka)' },
-              { id: 'LUNAS', label: 'Lunas' },
+              { id: 'ALL', label: `Semua (${counts.all})` },
+              { id: 'PROGRES', label: `Dalam Progres (${counts.progres})` },
+              { id: 'SELESAI', label: `Selesai (${counts.selesai})` },
+              ...(counts.cancelled > 0 ? [{ id: 'DIBATALKAN' as const, label: `Dibatalkan (${counts.cancelled})` }] : []),
             ] as const
           ).map((tab) => {
-            const active = paymentFilter === tab.id;
+            const active = statusFilter === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => {
-                  setPaymentFilter(tab.id);
+                  setStatusFilter(tab.id);
                   setPage(1);
                 }}
                 className={`min-h-[38px] rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -541,21 +435,33 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
               Belum ada pesanan yang sesuai pencarian.
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Pesanan mandiri pelanggan maupun catatan manual akan tampil di sini.
+              Pesanan dari halaman utama maupun tambah pesanan manual akan tampil di sini.
             </p>
           </div>
         ) : (
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             {paginatedOrders.map((order) => {
-              const payMeta = getPaymentStatusMeta(order.paymentStatus);
-              const stMeta = getOrderStatusMeta(order.orderStatus);
-              const pct = getOrderProgressPercent(order.orderStatus);
-              const nextStage = getNextOrderStatus(order.orderStatus);
+              const normStatus = normalizeOrderStatus(order.orderStatus);
+              const stMeta = getOrderStatusMeta(normStatus);
+              const pct = getOrderProgressPercent(normStatus);
               const orderInvs = invoicesByOrderMap.get(order.id) || [];
               const latestInv = orderInvs[0];
+              const isCompleted = normStatus === 'SELESAI';
+
+              const orderCalc = computeOrderPricing(
+                order.items,
+                order.discountType,
+                order.discountValue,
+                order.discount
+              );
+              const orderDiscLabel = formatDiscountLabel(
+                orderCalc.discountType,
+                orderCalc.discountValue,
+                orderCalc.discount
+              );
 
               return (
-                <div key={order.id} className="py-5 first:pt-1 last:pb-2 space-y-3.5">
+                <div key={order.id} className="py-5 first:pt-1 last:pb-2 space-y-3">
                   <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
                     <div className="space-y-1.5 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -563,7 +469,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                           {order.orderCode}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{order.source === 'WEB' ? 'Pesanan Mandiri' : 'Dicatat Admin'}</span>
+                        <span>{order.source === 'WEB' ? 'Pesanan Mandiri' : 'Manual Admin'}</span>
                         <span aria-hidden="true">·</span>
                         <span>{formatDateTimeId(order.createdAt)}</span>
                       </div>
@@ -584,7 +490,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                         <a
                           href={buildWaMeUrl(
                             order.customerWa,
-                            `Assalamu'alaikum ${getSapaan(order.customerGender)} ${order.customerName}, terkait pesanan ${order.orderCode} di Tarbiyah Printing:`
+                            `Assalamu'alaikum ${getSapaan(order.customerGender)} ${order.customerName}, terkait pesanan ${order.orderCode}:`
                           )}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -603,11 +509,20 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
                       <div className="pt-1 space-y-1">
                         {order.items.map((it, idx) => {
-                          const itemDiscText = formatDiscountLabel(it.discountType, it.discountValue, it.discountAmount);
+                          const itemDiscText = formatDiscountLabel(
+                            it.discountType,
+                            it.discountValue,
+                            it.discountAmount
+                          );
                           return (
-                            <div key={idx} className="text-xs text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-x-2">
+                            <div
+                              key={idx}
+                              className="text-xs text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-x-2"
+                            >
                               <span className="font-semibold">{it.productName}</span>
-                              <span className="text-slate-500 dark:text-slate-400">({it.sizeSpec})</span>
+                              {it.sizeSpec && it.sizeSpec !== '-' && (
+                                <span className="text-slate-500 dark:text-slate-400">({it.sizeSpec})</span>
+                              )}
                               <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
                                 {formatNumber(it.qty)} {it.unit} × {formatRupiah(it.unitPrice)}
                               </span>
@@ -622,103 +537,84 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       </div>
 
                       {order.notes && (
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          Catatan Pesanan: {order.notes}
-                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Catatan: {order.notes}</p>
                       )}
                       {order.statusNote && (
                         <p className="text-xs text-[#1E2D7D] dark:text-blue-300 font-medium">
-                          Progres Terkini: {order.statusNote}
+                          Keterangan: {order.statusNote}
                         </p>
                       )}
                     </div>
 
                     <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end justify-between gap-3 shrink-0">
-                      <div className="lg:text-right space-y-0.5">
-                        {(() => {
-                          const orderCalc = computeOrderPricing(order.items, order.discountType, order.discountValue, order.discount);
-                          const orderDiscLabel = formatDiscountLabel(orderCalc.discountType, orderCalc.discountValue, orderCalc.discount);
-                          return (
-                            <>
-                              {orderCalc.totalSavings > 0 && (
-                                <p className="font-mono text-[11px] text-slate-400 line-through tabular-nums">
-                                  {formatRupiah(orderCalc.grossTotal)}
-                                </p>
-                              )}
-                              <p className="font-mono text-lg font-extrabold text-slate-900 dark:text-white tabular-nums">
-                                {formatRupiah(order.grandTotal)}
-                              </p>
-                              {orderCalc.totalSavings > 0 && (
-                                <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                                  {orderDiscLabel
-                                    ? orderCalc.itemDiscountTotal > 0
-                                      ? `Total Hemat ${formatRupiah(orderCalc.totalSavings)} (Item + ${orderDiscLabel})`
-                                      : orderDiscLabel
-                                    : `Diskon Item -${formatRupiah(orderCalc.itemDiscountTotal)}`}
-                                </p>
-                              )}
-                            </>
-                          );
-                        })()}
-                        <div className="flex flex-wrap lg:justify-end items-center gap-2 text-xs tabular-nums">
-                          <span className={`font-bold ${payMeta.textClass}`}>{payMeta.label}</span>
-                          {order.paymentStatus === 'DP' && (
-                            <span className="text-slate-500 dark:text-slate-400">
-                              · Masuk {formatRupiah(order.paidAmount)} · Sisa {formatRupiah(order.remainingAmount)}
-                            </span>
-                          )}
-                        </div>
+                      <div className="lg:text-right space-y-0.5 tabular-nums">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {isCompleted ? 'Total Pembayaran (Masuk Pemasukan)' : 'Estimasi Harga'}
+                        </p>
+                        {orderCalc.totalSavings > 0 && (
+                          <p className="font-mono text-[11px] text-slate-400 line-through">
+                            {formatRupiah(orderCalc.grossTotal)}
+                          </p>
+                        )}
+                        <p
+                          className={`font-mono text-lg font-extrabold ${
+                            isCompleted
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {formatRupiah(order.grandTotal)}
+                        </p>
+                        {orderCalc.totalSavings > 0 && (
+                          <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                            {orderDiscLabel || `Hemat ${formatRupiah(orderCalc.totalSavings)}`}
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        {nextStage && (
+                        {normStatus === 'PROGRES' && (
                           <button
                             type="button"
-                            onClick={() => handleQuickNextStage(order)}
-                            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 transition-colors whitespace-nowrap cursor-pointer"
-                            title={`Lanjutkan cepat ke tahap ${getOrderStatusMeta(nextStage).label}`}
+                            onClick={() => openCompleteModal(order)}
+                            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-700 transition-colors whitespace-nowrap cursor-pointer"
                           >
-                            <span>Lanjut: {getOrderStatusMeta(nextStage).shortLabel}</span>
-                            <ArrowRight className="h-3.5 w-3.5" />
+                            <CheckCircle2 className="h-4 w-4" />
+                            <span>Selesai</span>
                           </button>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => openStatusModal(order)}
-                          className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-bold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap cursor-pointer"
-                        >
-                          <ClipboardList className="h-3.5 w-3.5 text-[#1E2D7D] dark:text-blue-300" />
-                          <span>Atur Tahap</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => openDiscountModal(order)}
-                          className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/70 dark:bg-rose-950/40 px-3 text-xs font-bold text-[#D91B24] dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/70 transition-colors whitespace-nowrap cursor-pointer"
-                          title="Atur Diskon (%) atau Potongan Harga (Rp) per item maupun total"
-                        >
-                          <Tag className="h-3.5 w-3.5" />
-                          <span>Diskon</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => openPaymentModal(order)}
-                          className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#1E2D7D] px-3 text-xs font-bold text-white hover:bg-[#15205B] transition-colors whitespace-nowrap cursor-pointer"
-                        >
-                          <Wallet className="h-3.5 w-3.5" />
-                          <span>{order.paymentStatus === 'LUNAS' ? 'Bayar' : 'Ubah DP / Lunas'}</span>
-                        </button>
-
-                        {latestInv && (
+                        {isCompleted && latestInv && (
                           <button
                             type="button"
                             onClick={() => onOpenInvoice(latestInv)}
-                            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+                            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#1E2D7D] px-3.5 text-xs font-bold text-white hover:bg-[#15205B] transition-colors whitespace-nowrap cursor-pointer"
                           >
-                            <FileText className="h-3.5 w-3.5 text-[#D91B24]" />
-                            <span>Nota ({orderInvs.length})</span>
+                            <FileText className="h-4 w-4" />
+                            <span>Lihat Nota</span>
+                          </button>
+                        )}
+
+                        {isCompleted && (
+                          <button
+                            type="button"
+                            onClick={() => openCompleteModal(order)}
+                            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+                            title="Sesuaikan diskon atau potongan harga"
+                          >
+                            <Tag className="h-3.5 w-3.5 text-[#D91B24]" />
+                            <span>Atur Diskon</span>
+                          </button>
+                        )}
+
+                        {normStatus !== 'SELESAI' && (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(order)}
+                            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            <span>Ubah</span>
                           </button>
                         )}
 
@@ -734,12 +630,12 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                     </div>
                   </div>
 
-                  {/* Bilah Kemajuan 7 Tahap Mini */}
-                  {order.orderStatus !== 'DIBATALKAN' && (
+                  {/* Bilah Status 2 Tahap Sederhana */}
+                  {normStatus !== 'DIBATALKAN' && (
                     <div className="pt-1">
                       <PercentBar
                         percent={pct}
-                        tone={order.orderStatus === 'SELESAI' ? 'emerald' : 'brand'}
+                        tone={isCompleted ? 'emerald' : 'brand'}
                         compact
                       />
                     </div>
@@ -759,7 +655,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         />
       </div>
 
-      {/* MODAL CATAT PESANAN MANUAL */}
+      {/* MODAL TAMBAH PESANAN MANUAL SEDERHANA */}
       <AnimatePresence>
         {showCreateModal && (
           <motion.div
@@ -770,19 +666,19 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
             className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/60 backdrop-blur-xs p-3 sm:p-6"
           >
             <motion.div
-              initial={{ opacity: 0, y: 26, scale: 0.98 }}
+              initial={{ opacity: 0, y: 24, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 20, scale: 0.98 }}
+              exit={{ opacity: 0, y: 18, scale: 0.98 }}
               transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-              className="w-full max-w-3xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl my-4 overflow-hidden"
+              className="w-full max-w-2xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl my-4 overflow-hidden"
             >
               <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-5 sm:px-6 py-4">
                 <div>
                   <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
-                    Catat Pesanan Manual (WhatsApp / Datang Langsung)
+                    Tambah Pesanan Baru
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Pesanan otomatis masuk antrean, memperbarui daftar Pelanggan, mengirim pemberitahuan WA, dan menerbitkan Nota V1.
+                    Pilih produk, masukkan ukuran (jika ada) dan jumlah. Pesanan langsung masuk status <strong>Progres</strong>.
                   </p>
                 </div>
                 <button
@@ -795,7 +691,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
               </div>
 
               <form onSubmit={handleCreateOrderSubmit} className="p-5 sm:p-6 space-y-5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* Identitas Pelanggan */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                       Nama Pelanggan / Instansi *
@@ -835,12 +732,9 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       ))}
                     </div>
                   </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Nomor WhatsApp Pelanggan (628...) *
+                      Nomor WhatsApp *
                     </label>
                     <input
                       type="tel"
@@ -848,34 +742,30 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       required
                       value={cWa}
                       onChange={(e) => setCWa(sanitizeWaInput(e.target.value, false))}
-                      placeholder="081234567890 atau 6281234567890"
+                      placeholder="081234567890"
                       className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 font-mono text-sm tabular-nums"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Alamat / Pengiriman
+                      Alamat (Opsional)
                     </label>
                     <input
                       type="text"
                       value={cAddress}
                       onChange={(e) => setCAddress(e.target.value)}
-                      placeholder="Makassar / alamat lengkap"
+                      placeholder="Alamat / pengantaran"
                       className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm"
                     />
                   </div>
                 </div>
 
-                <div className="flex items-start gap-2.5 rounded-2xl border border-emerald-200/80 dark:border-emerald-800/50 bg-emerald-50/50 dark:bg-emerald-950/20 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
-                  <MessageCircle className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
-                  <span>
-                    Berkas desain diterima dan dikonfirmasi langsung melalui chat WhatsApp pelanggan (tidak perlu diunggah ke aplikasi).
-                  </span>
-                </div>
-
-                <div className="space-y-3">
+                {/* Daftar Barang Pesanan */}
+                <div className="space-y-3 border-t border-slate-100 dark:border-slate-800 pt-4">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Rincian Barang Pesanan</span>
+                    <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                      Pilih Pesanan, Ukuran &amp; Jumlah
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
@@ -883,74 +773,136 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                         const v = fallback?.variants[0];
                         setCItems((prev) => [
                           ...prev,
-                          {
+                          computeOrderItemPricing({
                             productId: fallback?.id || '',
-                            productName: fallback?.name || 'Produk Custom',
-                            sizeSpec: v?.label || 'Standar',
+                            productName: fallback?.name || 'Produk Cetak',
+                            sizeSpec: v?.label || '',
                             qty: 1,
                             unit: fallback?.unit || 'pcs',
                             unitPrice: v?.price ?? fallback?.basePrice ?? 0,
-                            subtotal: v?.price ?? fallback?.basePrice ?? 0,
-                          },
+                          }),
                         ]);
                       }}
                       className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 cursor-pointer"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      Tambah Baris
+                      Tambah Item
                     </button>
                   </div>
 
                   {cItems.map((it, idx) => {
+                    const selectedProd = productMap.get(it.productId);
                     const rowCalc = computeOrderItemPricing(it);
-                    const rowDiscLabel = formatDiscountLabel(
-                      rowCalc.discountType,
-                      rowCalc.discountValue,
-                      rowCalc.discountAmount
-                    );
-                    const gross = rowCalc.grossSubtotal ?? rowCalc.qty * rowCalc.unitPrice;
                     return (
-                      <div key={idx} className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-3 border border-slate-200/70 dark:border-slate-700/60">
+                      <div
+                        key={idx}
+                        className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-3 border border-slate-200/70 dark:border-slate-700/60"
+                      >
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <SearchableSelect
-                            options={productOptions}
-                            value={it.productId}
-                            onChange={(prodId) => {
-                              const prod = productMap.get(prodId);
-                              if (!prod) return;
-                              const v = prod.variants[0];
-                              setCItems((prev) =>
-                                prev.map((row, i) =>
-                                  i === idx
-                                    ? computeOrderItemPricing({
-                                        ...row,
-                                        productId: prod.id,
-                                        productName: prod.name,
-                                        sizeSpec: v?.label || 'Standar',
-                                        unit: prod.unit,
-                                        unitPrice: v?.price ?? prod.basePrice,
-                                      })
-                                    : row
-                                )
-                              );
-                            }}
-                            placeholder="Pilih dari katalog produk..."
-                          />
-                          <input
-                            type="text"
-                            value={it.sizeSpec}
-                            onChange={(e) =>
-                              setCItems((prev) =>
-                                prev.map((row, i) => (i === idx ? { ...row, sizeSpec: e.target.value } : row))
-                              )
-                            }
-                            placeholder="Ukuran / Bahan"
-                            className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
-                          />
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                              Pilih Produk
+                            </label>
+                            <SearchableSelect
+                              options={productOptions}
+                              value={it.productId}
+                              onChange={(prodId) => {
+                                const prod = productMap.get(prodId);
+                                if (!prod) return;
+                                const v = prod.variants[0];
+                                setCItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx
+                                      ? computeOrderItemPricing({
+                                          ...row,
+                                          productId: prod.id,
+                                          productName: prod.name,
+                                          sizeSpec: v?.label || '',
+                                          unit: prod.unit,
+                                          unitPrice: v?.price ?? prod.basePrice,
+                                        })
+                                      : row
+                                  )
+                                );
+                              }}
+                              placeholder="Cari nama barang..."
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                              Ukuran / Varian (Jika Ada)
+                            </label>
+                            {selectedProd && selectedProd.variants.length > 0 ? (
+                              <div className="space-y-1.5">
+                                <select
+                                  value={
+                                    selectedProd.variants.some((v) => v.label === it.sizeSpec)
+                                      ? it.sizeSpec
+                                      : '__custom__'
+                                  }
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    if (val === '__custom__') return;
+                                    const foundVar = selectedProd.variants.find((v) => v.label === val);
+                                    setCItems((prev) =>
+                                      prev.map((row, i) =>
+                                        i === idx
+                                          ? computeOrderItemPricing({
+                                              ...row,
+                                              sizeSpec: val,
+                                              unitPrice: foundVar ? foundVar.price : row.unitPrice,
+                                            })
+                                          : row
+                                      )
+                                    );
+                                  }}
+                                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+                                >
+                                  {selectedProd.variants.map((v) => (
+                                    <option key={v.label} value={v.label}>
+                                      {v.label} — {formatRupiah(v.price)}
+                                    </option>
+                                  ))}
+                                  <option value="__custom__">Isi Ukuran Manual...</option>
+                                </select>
+                                {!selectedProd.variants.some((v) => v.label === it.sizeSpec) && (
+                                  <input
+                                    type="text"
+                                    value={it.sizeSpec}
+                                    onChange={(e) =>
+                                      setCItems((prev) =>
+                                        prev.map((row, i) =>
+                                          i === idx ? { ...row, sizeSpec: e.target.value } : row
+                                        )
+                                      )
+                                    }
+                                    placeholder="Tulis ukuran khusus (mis. 3x1 m)"
+                                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+                                  />
+                                )}
+                              </div>
+                            ) : (
+                              <input
+                                type="text"
+                                value={it.sizeSpec}
+                                onChange={(e) =>
+                                  setCItems((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx ? { ...row, sizeSpec: e.target.value } : row
+                                    )
+                                  )
+                                }
+                                placeholder="Kosongkan jika tidak ada ukuran"
+                                className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+                              />
+                            )}
+                          </div>
                         </div>
+
                         <div className="grid grid-cols-3 sm:grid-cols-12 gap-2.5 items-center">
                           <div className="col-span-1 sm:col-span-3">
-                            <label className="text-[11px] text-slate-500">Jumlah</label>
+                            <label className="text-[11px] text-slate-500">Jumlah ({it.unit})</label>
                             <input
                               type="number"
                               min={1}
@@ -982,21 +934,10 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                             />
                           </div>
                           <div className="col-span-1 sm:col-span-4 text-right">
-                            <p className="text-[11px] text-slate-500">Subtotal Item</p>
-                            {rowCalc.discountAmount && rowCalc.discountAmount > 0 ? (
-                              <div className="leading-tight">
-                                <p className="font-mono text-[11px] text-slate-400 line-through tabular-nums">
-                                  {formatRupiah(gross)}
-                                </p>
-                                <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
-                                  {formatRupiah(rowCalc.subtotal)}
-                                </p>
-                              </div>
-                            ) : (
-                              <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
-                                {formatRupiah(rowCalc.subtotal)}
-                              </p>
-                            )}
+                            <p className="text-[11px] text-slate-500">Estimasi Harga</p>
+                            <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                              {formatRupiah(rowCalc.subtotal)}
+                            </p>
                           </div>
                           {cItems.length > 1 && (
                             <div className="sm:col-span-1 text-right">
@@ -1010,210 +951,29 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                             </div>
                           )}
                         </div>
-
-                        {/* Diskon (%) / Potongan Harga (Rp) Per Item */}
-                        <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/60 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-                          <div className="sm:col-span-5">
-                            <select
-                              value={it.discountType || 'NONE'}
-                              onChange={(e) => {
-                                const nextType = e.target.value as DiscountType;
-                                setCItems((prev) =>
-                                  prev.map((row, i) =>
-                                    i === idx
-                                      ? {
-                                          ...row,
-                                          discountType: nextType,
-                                          discountValue: nextType === 'NONE' ? 0 : nextType === 'PERCENT' ? Math.min(100, row.discountValue || 10) : Math.min(gross, row.discountValue || 0),
-                                        }
-                                      : row
-                                  )
-                                );
-                              }}
-                              className="w-full h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
-                            >
-                              <option value="NONE">Tanpa Diskon Item</option>
-                              <option value="PERCENT">Diskon Item (1–100%)</option>
-                              <option value="AMOUNT">Potongan Harga Item (Rp)</option>
-                            </select>
-                          </div>
-                          {it.discountType && it.discountType !== 'NONE' && (
-                            <div className="sm:col-span-4 relative">
-                              <input
-                                type="number"
-                                min={it.discountType === 'PERCENT' ? 1 : 0}
-                                max={it.discountType === 'PERCENT' ? 100 : gross}
-                                step={it.discountType === 'PERCENT' ? 1 : 500}
-                                value={it.discountValue ?? 0}
-                                onChange={(e) => {
-                                  const raw = Number(e.target.value || 0);
-                                  const clamped =
-                                    it.discountType === 'PERCENT'
-                                      ? Math.min(100, Math.max(0, raw))
-                                      : Math.min(gross, Math.max(0, Math.round(raw)));
-                                  setCItems((prev) =>
-                                    prev.map((row, i) => (i === idx ? { ...row, discountValue: clamped } : row))
-                                  );
-                                }}
-                                placeholder={it.discountType === 'PERCENT' ? '1 - 100' : `Maks. ${gross}`}
-                                className="w-full h-9 rounded-lg border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-900 pl-2.5 pr-9 font-mono text-xs font-bold tabular-nums"
-                              />
-                              <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">
-                                {it.discountType === 'PERCENT' ? '%' : 'Rp'}
-                              </span>
-                            </div>
-                          )}
-                          <div className="sm:col-span-3 sm:text-right text-[11px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                            {rowDiscLabel
-                              ? rowDiscLabel
-                              : it.discountType === 'AMOUNT'
-                                ? `Maks. ${formatRupiah(gross)}`
-                                : ''}
-                          </div>
-                        </div>
                       </div>
                     );
                   })}
                 </div>
 
-                {/* Diskon (%) / Potongan Harga (Rp) Total Keseluruhan */}
-                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5">
-                      <Tag className="h-3.5 w-3.5 text-[#D91B24]" />
-                      <span>Diskon / Potongan Total Keseluruhan (Opsional)</span>
-                    </span>
-                    {cPricing.discount > 0 && (
-                      <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                        {formatDiscountLabel(cPricing.discountType, cPricing.discountValue, cPricing.discount)}
-                      </span>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
-                    <div className="sm:col-span-5">
-                      <select
-                        value={cDiscountType}
-                        onChange={(e) => {
-                          const next = e.target.value as DiscountType;
-                          setCDiscountType(next);
-                          if (next === 'NONE') setCDiscountValue(0);
-                          else if (next === 'PERCENT') setCDiscountValue((prev) => Math.min(100, Math.max(1, prev || 10)));
-                          else setCDiscountValue((prev) => Math.min(cPricing.subtotal, Math.max(0, prev)));
-                        }}
-                        className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold"
-                      >
-                        <option value="NONE">Tanpa Diskon / Potongan Total</option>
-                        <option value="PERCENT">Diskon Total (1–100%)</option>
-                        <option value="AMOUNT">Potongan Harga Total (Rp)</option>
-                      </select>
-                    </div>
-                    {cDiscountType !== 'NONE' && (
-                      <div className="sm:col-span-4 relative">
-                        <input
-                          type="number"
-                          min={cDiscountType === 'PERCENT' ? 1 : 0}
-                          max={cDiscountType === 'PERCENT' ? 100 : cPricing.subtotal}
-                          step={cDiscountType === 'PERCENT' ? 1 : 1000}
-                          value={cDiscountValue}
-                          onChange={(e) => {
-                            const raw = Number(e.target.value || 0);
-                            setCDiscountValue(
-                              cDiscountType === 'PERCENT'
-                                ? Math.min(100, Math.max(0, raw))
-                                : Math.min(cPricing.subtotal, Math.max(0, Math.round(raw)))
-                            );
-                          }}
-                          className="w-full h-10 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-900 pl-3 pr-10 font-mono text-sm font-bold tabular-nums"
-                        />
-                        <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
-                          {cDiscountType === 'PERCENT' ? '%' : 'Rp'}
-                        </span>
-                      </div>
-                    )}
-                    <div className="sm:col-span-3 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                      {cDiscountType === 'PERCENT'
-                        ? 'Isi angka 1% s/d 100%.'
-                        : cDiscountType === 'AMOUNT'
-                          ? `Maks. ${formatRupiah(cPricing.subtotal)}`
-                          : 'Bisa digabung dengan diskon per item.'}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Status Bayar
-                    </label>
-                    <select
-                      value={cPaymentStatus}
-                      onChange={(e) => setCPaymentStatus(e.target.value as PaymentStatus)}
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm font-semibold"
-                    >
-                      <option value="BELUM_BAYAR">Belum Bayar</option>
-                      <option value="DP">DP (Uang Muka)</option>
-                      <option value="LUNAS">Lunas</option>
-                    </select>
-                  </div>
-                  {cPaymentStatus === 'DP' && (
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Nominal DP (Rp)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={cGrandTotal}
-                        value={cDpAmount}
-                        onChange={(e) => setCDpAmount(Math.min(cGrandTotal, Math.max(0, Number(e.target.value || 0))))}
-                        className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm tabular-nums"
-                      />
-                    </div>
-                  )}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Tahap Pengerjaan
-                    </label>
-                    <select
-                      value={cOrderStatus}
-                      onChange={(e) => setCOrderStatus(e.target.value as OrderStatus)}
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm font-semibold"
-                    >
-                      {ALL_ORDER_STATUSES.map((st) => (
-                        <option key={st} value={st}>
-                          {getOrderStatusMeta(st).label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Catatan Pesanan
+                    Catatan Pesanan (Opsional)
                   </label>
                   <textarea
                     rows={2}
                     value={cNotes}
                     onChange={(e) => setCNotes(e.target.value)}
-                    placeholder="Keterangan tambahan, tenggat waktu, penyelesaian akhir..."
+                    placeholder="Keterangan warna, finishing, atau tenggat selesai..."
                     className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 py-2 text-sm"
                   />
                 </div>
 
                 <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-                  <div className="space-y-0.5 tabular-nums">
-                    {cPricing.totalSavings > 0 && (
-                      <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>Harga Awal: <span className="line-through font-mono">{formatRupiah(cPricing.grossTotal)}</span></span>
-                        <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                          Hemat {formatRupiah(cPricing.totalSavings)}
-                        </span>
-                      </div>
-                    )}
-                    <p className="text-xs text-slate-500">Total Tagihan Akhir</p>
+                  <div className="tabular-nums">
+                    <p className="text-xs text-slate-500">Estimasi Total ({formatNumber(cPricing.totalQty)} item)</p>
                     <p className="font-mono text-xl font-extrabold text-[#D91B24] tabular-nums">
-                      {formatRupiah(cGrandTotal)}
+                      {formatRupiah(cPricing.grandTotal)}
                     </p>
                   </div>
                   <div className="flex gap-2 w-full sm:w-auto">
@@ -1229,7 +989,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E2D7D] px-6 py-2.5 text-sm font-bold text-white hover:bg-[#15205B] cursor-pointer"
                     >
                       <CheckCircle2 className="h-4 w-4" />
-                      <span>Simpan &amp; Terbitkan Nota</span>
+                      <span>Simpan Pesanan (Progres)</span>
                     </button>
                   </div>
                 </div>
@@ -1239,291 +999,9 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         )}
       </AnimatePresence>
 
-      {/* MODAL PEMBARUAN TAHAP PENGERJAAN (8 TAHAP + RIWAYAT + WA) */}
+      {/* MODAL SELESAIKAN PESANAN + DISKON / POTONGAN HARGA -> TERBIT NOTA */}
       <AnimatePresence>
-        {statusModalOrder && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/60 backdrop-blur-xs p-3 sm:p-6"
-          >
-            <motion.div
-              initial={{ opacity: 0, y: 24, scale: 0.97 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 18, scale: 0.97 }}
-              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-              className="w-full max-w-xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-2xl my-4 space-y-5"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                    Perbarui Tahap Pengerjaan Pesanan
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {statusModalOrder.orderCode} · {statusModalOrder.customerName}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setStatusModalOrder(null)}
-                  className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <form onSubmit={handleStatusModalSubmit} className="space-y-4">
-                <div className="grid grid-cols-2 gap-2">
-                  {ORDER_STATUS_PIPELINE.map((stage, idx) => {
-                    const active = sNextStatus === stage.status;
-                    return (
-                      <button
-                        key={stage.status}
-                        type="button"
-                        onClick={() => setSNextStatus(stage.status)}
-                        className={`rounded-2xl border p-3 text-left transition-colors cursor-pointer ${
-                          active
-                            ? 'border-[#1E2D7D] bg-[#1E2D7D] text-white'
-                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-slate-700 dark:text-slate-200 hover:border-[#1E2D7D]/40'
-                        }`}
-                      >
-                        <p className={`text-[10px] font-mono font-bold ${active ? 'text-blue-200' : 'text-slate-400'}`}>
-                          Tahap {idx + 1} · {stage.percent}%
-                        </p>
-                        <p className="text-xs font-extrabold mt-0.5">{stage.label}</p>
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => setSNextStatus('DIBATALKAN')}
-                    className={`rounded-2xl border p-3 text-left transition-colors cursor-pointer ${
-                      sNextStatus === 'DIBATALKAN'
-                        ? 'border-[#D91B24] bg-[#D91B24] text-white'
-                        : 'border-slate-200 dark:border-slate-800 bg-rose-50/40 dark:bg-rose-950/20 text-[#D91B24] dark:text-rose-300'
-                    }`}
-                  >
-                    <p className="text-[10px] font-mono font-bold opacity-80">Khusus</p>
-                    <p className="text-xs font-extrabold mt-0.5">Dibatalkan</p>
-                  </button>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Catatan Tahap (Tampil ke Pelanggan di Cek Pesanan)
-                  </label>
-                  <input
-                    type="text"
-                    value={sNote}
-                    onChange={(e) => setSNote(e.target.value)}
-                    placeholder="Mis. Desain sudah final, perkiraan selesai besok sore jam 16.00..."
-                    className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm"
-                  />
-                </div>
-
-                <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={sNotifyWa}
-                    onChange={(e) => setSNotifyWa(e.target.checked)}
-                    className="h-4 w-4 rounded accent-[#1E2D7D]"
-                  />
-                  <span>Kirim kabar pembaruan tahap otomatis ke WhatsApp pelanggan (jika layanan WA aktif)</span>
-                </label>
-
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <a
-                    href={buildWaMeUrl(
-                      statusModalOrder.customerWa,
-                      buildStatusWaText(statusModalOrder, sNextStatus, sNote)
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-4 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100"
-                  >
-                    <MessageCircle className="h-4 w-4" />
-                    <span>Kabari WA Manual</span>
-                  </a>
-                  <button
-                    type="submit"
-                    className="flex-1 h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E2D7D] px-5 text-sm font-bold text-white hover:bg-[#15205B] cursor-pointer"
-                  >
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>Simpan Tahap Pengerjaan</span>
-                  </button>
-                </div>
-              </form>
-
-              {statusModalOrder.statusHistory && statusModalOrder.statusHistory.length > 0 && (
-                <div className="border-t border-slate-100 dark:border-slate-800 pt-4 space-y-2">
-                  <p className="text-xs font-extrabold text-slate-700 dark:text-slate-300">
-                    Riwayat Pergerakan Tahap ({statusModalOrder.statusHistory.length})
-                  </p>
-                  <ol className="max-h-40 overflow-y-auto space-y-2 border-l-2 border-slate-200 dark:border-slate-700 pl-3 text-xs">
-                    {[...statusModalOrder.statusHistory].reverse().map((h, i) => (
-                      <li key={i}>
-                        <span className="font-bold text-slate-900 dark:text-white">
-                          {getOrderStatusMeta(h.status).label}
-                        </span>
-                        <span className="text-slate-400"> · {h.by} · {formatDateTimeId(h.at)}</span>
-                        {h.note && <p className="text-slate-500 dark:text-slate-400">{h.note}</p>}
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              )}
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* MODAL PERBARUI PEMBAYARAN (DP -> LUNAS TERBIT NOTA BARU) */}
-      <AnimatePresence>
-        {paymentModalOrder && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
-          >
-            <motion.div
-              initial={{ opacity: 0, y: 24, scale: 0.97 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 20, scale: 0.97 }}
-              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-              className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-5"
-            >
-              <div className="flex items-start justify-between">
-                <div>
-                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                    Perbarui Status Pembayaran
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {paymentModalOrder.orderCode} · {paymentModalOrder.customerName}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPaymentModalOrder(null)}
-                  className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 text-xs space-y-1.5">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Total Tagihan</span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
-                    {formatRupiah(paymentModalOrder.grandTotal)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Sudah Dibayar Saat Ini</span>
-                  <span className="font-mono font-semibold text-emerald-600 tabular-nums">
-                    {formatRupiah(paymentModalOrder.paidAmount)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Sisa Tagihan</span>
-                  <span className="font-mono font-bold text-[#D91B24] tabular-nums">
-                    {formatRupiah(paymentModalOrder.remainingAmount)}
-                  </span>
-                </div>
-              </div>
-
-              <form onSubmit={handleUpdatePaymentSubmit} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                    Status Pembayaran Baru
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(
-                      [
-                        { id: 'BELUM_BAYAR', label: 'Belum Bayar' },
-                        { id: 'DP', label: 'DP' },
-                        { id: 'LUNAS', label: 'Lunas' },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setPStatus(opt.id);
-                          if (opt.id === 'LUNAS') setPAmount(paymentModalOrder.grandTotal);
-                          if (opt.id === 'BELUM_BAYAR') setPAmount(0);
-                        }}
-                        className={`h-11 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                          pStatus === opt.id
-                            ? 'bg-[#1E2D7D] border-[#1E2D7D] text-white'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {pStatus === 'DP' && (
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Total Nominal DP yang Sudah Masuk (Rp)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={paymentModalOrder.grandTotal}
-                      value={pAmount}
-                      onChange={(e) => setPAmount(Math.max(0, Number(e.target.value || 0)))}
-                      className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 font-mono text-sm font-bold tabular-nums"
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Catatan Penerbitan Nota Baru
-                  </label>
-                  <input
-                    type="text"
-                    value={pNote}
-                    onChange={(e) => setPNote(e.target.value)}
-                    placeholder="Contoh: Pelunasan transfer BSI..."
-                    className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3.5 text-sm"
-                  />
-                  <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                    Nota versi baru akan diterbitkan otomatis dan tetap terhubung dengan pesanan ini agar riwayat DP hingga Lunas tercatat rapi.
-                  </p>
-                </div>
-
-                <div className="flex gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentModalOrder(null)}
-                    className="flex-1 h-11 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                  >
-                    Batal
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[#D91B24] text-sm font-bold text-white hover:bg-[#B5151D] cursor-pointer"
-                  >
-                    <span>Simpan &amp; Terbitkan Nota</span>
-                  </button>
-                </div>
-              </form>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* MODAL ATUR DISKON (%) & POTONGAN HARGA (RP) — PER ITEM & TOTAL PESANAN */}
-      <AnimatePresence>
-        {discountModalOrder && (
+        {completeModalOrder && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -1540,33 +1018,37 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-2">
-                    <Tag className="h-4 w-4 text-[#D91B24]" />
-                    <span>Atur Diskon (%) &amp; Potongan Harga (Rp)</span>
+                  <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-2">
+                    <CheckCircle2 className="h-5 w-5 text-emerald-600" />
+                    <span>Selesaikan Pesanan &amp; Atur Diskon / Potongan</span>
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {discountModalOrder.orderCode} · {discountModalOrder.customerName} — dapat diterapkan per item maupun secara total.
+                    {completeModalOrder.orderCode} · {completeModalOrder.customerName} — atur diskon/potongan jika ada, lalu terbitkan Nota pemasukan.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setDiscountModalOrder(null)}
+                  onClick={() => setCompleteModalOrder(null)}
                   className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <form onSubmit={handleDiscountModalSubmit} className="space-y-4">
-                {/* Daftar Item + Diskon/Potongan Per Item */}
-                <div className="space-y-2.5 max-h-[42vh] overflow-y-auto pr-1">
+              <form onSubmit={handleCompleteSubmit} className="space-y-4">
+                {/* 1. Daftar Item & Diskon/Potongan Per Item */}
+                <div className="space-y-2.5 max-h-[40vh] overflow-y-auto pr-1">
                   <p className="text-xs font-extrabold text-slate-700 dark:text-slate-300">
-                    1. Diskon / Potongan Per Item ({dItems.length} item)
+                    1. Rincian Barang &amp; Diskon / Potongan Per Item (Opsional)
                   </p>
-                  {dItems.map((it, idx) => {
+                  {fItems.map((it, idx) => {
                     const rowCalc = computeOrderItemPricing(it);
                     const gross = rowCalc.grossSubtotal ?? rowCalc.qty * rowCalc.unitPrice;
-                    const rowDisc = formatDiscountLabel(rowCalc.discountType, rowCalc.discountValue, rowCalc.discountAmount);
+                    const rowDisc = formatDiscountLabel(
+                      rowCalc.discountType,
+                      rowCalc.discountValue,
+                      rowCalc.discountAmount
+                    );
                     return (
                       <div
                         key={`${it.productId}-${idx}`}
@@ -1578,13 +1060,15 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                               {it.productName}
                             </p>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              {it.sizeSpec || '-'} · {formatNumber(it.qty)} {it.unit} × {formatRupiah(it.unitPrice)} = {formatRupiah(gross)}
+                              {it.sizeSpec || '-'} · {formatNumber(it.qty)} {it.unit} × {formatRupiah(it.unitPrice)}
                             </p>
                           </div>
                           <div className="text-right shrink-0 tabular-nums">
                             {rowCalc.discountAmount && rowCalc.discountAmount > 0 ? (
                               <>
-                                <p className="font-mono text-[11px] text-slate-400 line-through">{formatRupiah(gross)}</p>
+                                <p className="font-mono text-[11px] text-slate-400 line-through">
+                                  {formatRupiah(gross)}
+                                </p>
                                 <p className="font-mono text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300">
                                   {formatRupiah(rowCalc.subtotal)}
                                 </p>
@@ -1603,7 +1087,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                               value={it.discountType || 'NONE'}
                               onChange={(e) => {
                                 const nextType = e.target.value as DiscountType;
-                                setDItems((prev) =>
+                                setFItems((prev) =>
                                   prev.map((row, i) =>
                                     i === idx
                                       ? {
@@ -1641,7 +1125,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                                     it.discountType === 'PERCENT'
                                       ? Math.min(100, Math.max(0, raw))
                                       : Math.min(gross, Math.max(0, Math.round(raw)));
-                                  setDItems((prev) =>
+                                  setFItems((prev) =>
                                     prev.map((row, i) => (i === idx ? { ...row, discountValue: clamped } : row))
                                   );
                                 }}
@@ -1661,28 +1145,30 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   })}
                 </div>
 
-                {/* Diskon / Potongan Total Keseluruhan */}
+                {/* 2. Diskon / Potongan Total Keseluruhan */}
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-extrabold text-slate-700 dark:text-slate-300">
-                      2. Diskon / Potongan Total Keseluruhan
+                    <p className="text-xs font-extrabold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+                      <Tag className="h-3.5 w-3.5 text-[#D91B24]" />
+                      <span>2. Diskon / Potongan Total Keseluruhan (Opsional)</span>
                     </p>
-                    {dPricing.discount > 0 && (
+                    {fPricing.discount > 0 && (
                       <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
-                        {formatDiscountLabel(dPricing.discountType, dPricing.discountValue, dPricing.discount)}
+                        {formatDiscountLabel(fPricing.discountType, fPricing.discountValue, fPricing.discount)}
                       </span>
                     )}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
                     <div className="sm:col-span-5">
                       <select
-                        value={dOrderType}
+                        value={fOrderType}
                         onChange={(e) => {
                           const next = e.target.value as DiscountType;
-                          setDOrderType(next);
-                          if (next === 'NONE') setDOrderValue(0);
-                          else if (next === 'PERCENT') setDOrderValue((prev) => Math.min(100, Math.max(1, prev || 10)));
-                          else setDOrderValue((prev) => Math.min(dPricing.subtotal, Math.max(0, prev)));
+                          setFOrderType(next);
+                          if (next === 'NONE') setFOrderValue(0);
+                          else if (next === 'PERCENT')
+                            setFOrderValue((prev) => Math.min(100, Math.max(1, prev || 10)));
+                          else setFOrderValue((prev) => Math.min(fPricing.subtotal, Math.max(0, prev)));
                         }}
                         className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold"
                       >
@@ -1691,102 +1177,262 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                         <option value="AMOUNT">Potongan Harga Total (Rp)</option>
                       </select>
                     </div>
-                    {dOrderType !== 'NONE' && (
+                    {fOrderType !== 'NONE' && (
                       <div className="sm:col-span-4 relative">
                         <input
                           type="number"
-                          min={dOrderType === 'PERCENT' ? 1 : 0}
-                          max={dOrderType === 'PERCENT' ? 100 : dPricing.subtotal}
-                          step={dOrderType === 'PERCENT' ? 1 : 1000}
-                          value={dOrderValue}
+                          min={fOrderType === 'PERCENT' ? 1 : 0}
+                          max={fOrderType === 'PERCENT' ? 100 : fPricing.subtotal}
+                          step={fOrderType === 'PERCENT' ? 1 : 1000}
+                          value={fOrderValue}
                           onChange={(e) => {
                             const raw = Number(e.target.value || 0);
-                            setDOrderValue(
-                              dOrderType === 'PERCENT'
+                            setFOrderValue(
+                              fOrderType === 'PERCENT'
                                 ? Math.min(100, Math.max(0, raw))
-                                : Math.min(dPricing.subtotal, Math.max(0, Math.round(raw)))
+                                : Math.min(fPricing.subtotal, Math.max(0, Math.round(raw)))
                             );
                           }}
                           className="w-full h-10 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-white dark:bg-slate-900 pl-3 pr-10 font-mono text-sm font-bold tabular-nums"
                         />
                         <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
-                          {dOrderType === 'PERCENT' ? '%' : 'Rp'}
+                          {fOrderType === 'PERCENT' ? '%' : 'Rp'}
                         </span>
                       </div>
                     )}
                     <div className="sm:col-span-3 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                      {dOrderType === 'PERCENT'
+                      {fOrderType === 'PERCENT'
                         ? 'Rentang 1% – 100%'
-                        : dOrderType === 'AMOUNT'
-                          ? `Maks. ${formatRupiah(dPricing.subtotal)}`
-                          : 'Subtotal: ' + formatRupiah(dPricing.subtotal)}
+                        : fOrderType === 'AMOUNT'
+                          ? `Maks. ${formatRupiah(fPricing.subtotal)}`
+                          : `Subtotal: ${formatRupiah(fPricing.subtotal)}`}
                     </div>
                   </div>
                 </div>
 
-                {/* Ringkasan Kalkulasi */}
+                {/* Ringkasan Total Akhir */}
                 <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 text-xs space-y-1.5 tabular-nums">
                   <div className="flex justify-between text-slate-600 dark:text-slate-300">
-                    <span>Harga Awal ({formatNumber(dPricing.totalQty)} item)</span>
-                    <span className="font-mono font-semibold">{formatRupiah(dPricing.grossTotal)}</span>
+                    <span>Harga Awal ({formatNumber(fPricing.totalQty)} item)</span>
+                    <span className="font-mono font-semibold">{formatRupiah(fPricing.grossTotal)}</span>
                   </div>
-                  {dPricing.itemDiscountTotal > 0 && (
-                    <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
-                      <span>Total Diskon / Potongan Item</span>
-                      <span className="font-mono font-bold">-{formatRupiah(dPricing.itemDiscountTotal)}</span>
+                  {fPricing.itemDiscountTotal > 0 && (
+                    <div className="flex justify-between text-[#D91B24] dark:text-rose-400">
+                      <span>Diskon / Potongan Item</span>
+                      <span className="font-mono font-bold">-{formatRupiah(fPricing.itemDiscountTotal)}</span>
                     </div>
                   )}
-                  {dPricing.discount > 0 && (
-                    <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                  {fPricing.discount > 0 && (
+                    <div className="flex justify-between text-[#D91B24] dark:text-rose-400">
                       <span>
-                        {dPricing.discountType === 'PERCENT'
-                          ? `Diskon Total (${dPricing.discountValue}%)`
+                        {fPricing.discountType === 'PERCENT'
+                          ? `Diskon Total (${fPricing.discountValue}%)`
                           : 'Potongan Harga Total'}
                       </span>
-                      <span className="font-mono font-bold">-{formatRupiah(dPricing.discount)}</span>
+                      <span className="font-mono font-bold">-{formatRupiah(fPricing.discount)}</span>
                     </div>
                   )}
                   <div className="flex justify-between pt-2 border-t border-slate-200 dark:border-slate-700 text-sm">
-                    <span className="font-extrabold text-[#1E2D7D] dark:text-blue-300">Total Tagihan Baru</span>
-                    <span className="font-mono font-extrabold text-[#D91B24]">{formatRupiah(dPricing.grandTotal)}</span>
+                    <span className="font-extrabold text-[#1E2D7D] dark:text-blue-300">
+                      Total Akhir (Pemasukan)
+                    </span>
+                    <span className="font-mono text-base font-extrabold text-emerald-700 dark:text-emerald-400">
+                      {formatRupiah(fPricing.grandTotal)}
+                    </span>
                   </div>
                 </div>
 
-                <div className="space-y-2.5">
-                  <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={fNote}
+                    onChange={(e) => setFNote(e.target.value)}
+                    placeholder="Catatan singkat pada Nota (opsional)..."
+                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs"
+                  />
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={dIssueInvoice}
-                      onChange={(e) => setDIssueInvoice(e.target.checked)}
+                      checked={fNotifyWa}
+                      onChange={(e) => setFNotifyWa(e.target.checked)}
                       className="h-4 w-4 rounded accent-[#1E2D7D]"
                     />
-                    <span>Terbitkan Nota versi baru otomatis dengan rincian diskon terbaru</span>
+                    <span>Kirim pemberitahuan pesanan selesai ke WhatsApp pelanggan (jika layanan WA aktif)</span>
                   </label>
-                  {dIssueInvoice && (
-                    <input
-                      type="text"
-                      value={dNote}
-                      onChange={(e) => setDNote(e.target.value)}
-                      placeholder="Catatan pada Nota versi baru..."
-                      className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs"
-                    />
-                  )}
                 </div>
 
-                <div className="flex gap-2 pt-1">
+                <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setDiscountModalOrder(null)}
-                    className="flex-1 h-11 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    onClick={() => setCompleteModalOrder(null)}
+                    className="h-11 rounded-xl border border-slate-200 dark:border-slate-700 px-5 text-sm font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                   >
                     Batal
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E2D7D] text-sm font-bold text-white hover:bg-[#15205B] cursor-pointer"
+                    className="flex-1 h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 text-sm font-bold text-white hover:bg-emerald-700 cursor-pointer"
                   >
                     <CheckCircle2 className="h-4 w-4" />
-                    <span>Simpan Diskon &amp; Harga</span>
+                    <span>Selesai &amp; Terbitkan Nota</span>
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL UBAH PESANAN (PROGRES / BATALKAN) */}
+      <AnimatePresence>
+        {editModalOrder && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/60 backdrop-blur-xs p-3 sm:p-6"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 24, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 18, scale: 0.97 }}
+              transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+              className="w-full max-w-xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-6 shadow-2xl my-4 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                    Ubah Rincian Pesanan
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {editModalOrder.orderCode} · {editModalOrder.customerName}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditModalOrder(null)}
+                  className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleEditSubmit} className="space-y-4">
+                <div className="space-y-2.5 max-h-[38vh] overflow-y-auto pr-1">
+                  {eItems.map((it, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2"
+                    >
+                      <p className="text-xs font-bold text-slate-900 dark:text-white">{it.productName}</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <input
+                          type="text"
+                          value={it.sizeSpec}
+                          onChange={(e) =>
+                            setEItems((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, sizeSpec: e.target.value } : row))
+                            )
+                          }
+                          placeholder="Ukuran / Bahan"
+                          className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          value={it.qty}
+                          onChange={(e) => {
+                            const qty = Math.max(1, Number(e.target.value || 1));
+                            setEItems((prev) =>
+                              prev.map((row, i) => (i === idx ? computeOrderItemPricing({ ...row, qty }) : row))
+                            );
+                          }}
+                          className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-mono text-xs tabular-nums"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          value={it.unitPrice}
+                          onChange={(e) => {
+                            const unitPrice = Math.max(0, Number(e.target.value || 0));
+                            setEItems((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? computeOrderItemPricing({ ...row, unitPrice }) : row
+                              )
+                            );
+                          }}
+                          className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-mono text-xs tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Status Pesanan
+                  </label>
+                  <select
+                    value={eOrderStatus}
+                    onChange={(e) => setEOrderStatus(e.target.value as OrderStatus)}
+                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs font-bold"
+                  >
+                    <option value="PROGRES">Dalam Progres</option>
+                    <option value="DIBATALKAN">Dibatalkan</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Catatan Progres (Tampil di Cek Pesanan)
+                  </label>
+                  <input
+                    type="text"
+                    value={eStatusNote}
+                    onChange={(e) => setEStatusNote(e.target.value)}
+                    placeholder="Mis. Sedang proses cetak..."
+                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Catatan Pesanan
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={eNotes}
+                    onChange={(e) => setENotes(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <a
+                    href={buildWaMeUrl(
+                      editModalOrder.customerWa,
+                      `Assalamu'alaikum ${getSapaan(editModalOrder.customerGender)} ${editModalOrder.customerName}, terkait pesanan ${editModalOrder.orderCode}: ${eStatusNote || 'sedang dalam proses pengerjaan.'}`
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3.5 text-xs font-bold text-emerald-700 dark:text-emerald-300"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                    <span>Chat WA</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setEditModalOrder(null)}
+                    className="h-11 rounded-xl border border-slate-200 dark:border-slate-700 px-4 text-xs font-semibold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 h-11 rounded-xl bg-[#1E2D7D] text-sm font-bold text-white hover:bg-[#15205B] cursor-pointer"
+                  >
+                    Simpan Perubahan
                   </button>
                 </div>
               </form>

@@ -6,19 +6,23 @@ export type DiscountType = 'NONE' | 'PERCENT' | 'AMOUNT';
 
 export type Gender = 'LAKI_LAKI' | 'PEREMPUAN' | '';
 
-export type OrderStatus =
-  | 'MENUNGGU_KONFIRMASI'
-  | 'KONFIRMASI_DESAIN'
-  | 'ANTRIAN_CETAK'
-  | 'SEDANG_PRODUKSI'
-  | 'FINISHING_QC'
-  | 'SIAP_DIAMBIL'
-  | 'SELESAI'
-  | 'DIBATALKAN';
+export type OrderStatus = 'PROGRES' | 'SELESAI' | 'DIBATALKAN';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type ContainerWidth = 'full95' | 'standard' | 'full';
+
+export interface CatalogCategoryItem {
+  id: string;
+  name: string;
+  order: number;
+}
+
+export interface CatalogUnitItem {
+  id: string;
+  name: string;
+  order: number;
+}
 
 export interface OrderStatusHistoryEntry {
   status: OrderStatus;
@@ -68,6 +72,8 @@ export interface Product {
   leadTime: string;
   description: string;
   imageKey: 'spanduk' | 'souvenir' | 'buku' | 'stiker' | string;
+  imageUrl?: string;
+  imageFileId?: string;
   isActive: boolean;
   sortOrder: number;
   updatedAt: string;
@@ -411,6 +417,8 @@ export interface AppNotification {
 
 export interface PublicBootstrapData {
   products: Product[];
+  categories?: CatalogCategoryItem[];
+  units?: CatalogUnitItem[];
   profile: PublicProfile;
   fetchedAt: string;
 }
@@ -419,6 +427,8 @@ export interface AdminBootstrapData {
   user: SessionUser;
   orders: Order[];
   products: Product[];
+  categories?: CatalogCategoryItem[];
+  units?: CatalogUnitItem[];
   invoices: Invoice[];
   customers: Customer[];
   leads: Lead[];

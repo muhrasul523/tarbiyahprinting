@@ -51,7 +51,7 @@ var TP_HEADERS = {
   Products: [
     'id', 'code', 'name', 'category', 'unit', 'base_price',
     'variants_json', 'min_order', 'lead_time', 'description',
-    'image_key', 'is_active', 'sort_order', 'updated_at'
+    'image_key', 'image_url', 'image_file_id', 'is_active', 'sort_order', 'updated_at'
   ],
   Invoices: [
     'id', 'invoice_number', 'order_id', 'order_code', 'version',
@@ -207,9 +207,24 @@ function seedInitialData_(ss) {
       wa_device_key: '',
       wa_webhook_auto_reply: 'false',
       live_chat_enabled_for_admin: 'false',
+      product_categories_json: JSON.stringify([
+        { id: 'cat-spanduk', name: 'Spanduk & Banner', order: 1 },
+        { id: 'cat-souvenir', name: 'Souvenir Custom', order: 2 },
+        { id: 'cat-buku', name: 'Buku & Percetakan', order: 3 },
+        { id: 'cat-stiker', name: 'Stiker & Kemasan', order: 4 }
+      ]),
+      product_units_json: JSON.stringify([
+        { id: 'unit-pcs', name: 'pcs', order: 1 },
+        { id: 'unit-m2', name: 'm²', order: 2 },
+        { id: 'unit-set', name: 'set', order: 3 },
+        { id: 'unit-lembar', name: 'lembar', order: 4 },
+        { id: 'unit-a3', name: 'lembar A3+', order: 5 },
+        { id: 'unit-eks', name: 'eks', order: 6 },
+        { id: 'unit-paket', name: 'paket', order: 7 }
+      ]),
       preview_title: 'Tarbiyah Printing — Percetakan & Souvenir Custom',
       preview_description: 'Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan · Spanduk, Buku, Brosur, Stiker, Mug & Tumbler Custom',
-      invoice_footer_note: 'Terima kasih telah mempercayakan kebutuhan cetak & souvenir Anda kepada Tarbiyah Printing. Mohon simpan nota ini sebagai bukti transaksi resmi.'
+      invoice_footer_note: 'Terima kasih telah mempercayakan kebutuhan cetak & souvenir Anda kepada Tarbiyah Printing. Simpan nota ini sebagai bukti pembayaran resmi.'
     };
     var keys = Object.keys(defaultSettings);
     for (var i = 0; i < keys.length; i++) {
@@ -486,6 +501,8 @@ function doPost(e) {
         return jsonResponse_(handleGetAdminBootstrap_(session));
       case 'createAdminOrder':
         return jsonResponse_(handleCreateOrder_(data, 'ADMIN', session.name, session));
+      case 'completeOrder':
+        return jsonResponse_(handleCompleteOrder_(data, session));
       case 'updateOrder':
         return jsonResponse_(handleUpdateOrder_(data, session));
       case 'updateOrderPayment':
@@ -496,6 +513,10 @@ function doPost(e) {
         return jsonResponse_(handleSaveProduct_(data, session));
       case 'deleteProduct':
         return jsonResponse_(handleDeleteProduct_(data, session));
+      case 'saveCatalogTaxonomy':
+        return jsonResponse_(handleSaveCatalogTaxonomy_(data, session));
+      case 'uploadDriveAsset':
+        return jsonResponse_(handleUploadDriveAsset_(data));
       case 'createInvoiceVersion':
         return jsonResponse_(handleCreateInvoiceVersion_(data, session));
       case 'markInvoiceSent':
@@ -556,9 +577,6 @@ function doPost(e) {
       case 'wapiSendTest':
         requireAuth_(token, 'SUPER_ADMIN');
         return jsonResponse_(handleWapiSendTest_(data, session));
-      case 'uploadDriveAsset':
-        requireAuth_(token, 'SUPER_ADMIN');
-        return jsonResponse_(handleUploadDriveAsset_(data));
       case 'runSetupDatabase':
         requireAuth_(token, 'SUPER_ADMIN');
         return jsonResponse_(setupDatabase());
@@ -991,6 +1009,7 @@ function handleGetPublicBootstrap_() {
   activeProducts.sort(function (a, b) { return a.sortOrder - b.sortOrder; });
 
   var settingsMap = readSettingsMap_(settingsSheet);
+  var taxonomy = readCatalogTaxonomy_(settingsMap, activeProducts);
   // HANYA data publik yang dikirim ke landing page — tanpa token/gateway/folder internal!
   var publicProfile = {
     businessName: settingsMap.business_name || 'Tarbiyah Printing',
@@ -1008,6 +1027,8 @@ function handleGetPublicBootstrap_() {
   var response = {
     ok: true,
     products: activeProducts,
+    categories: taxonomy.categories,
+    units: taxonomy.units,
     profile: publicProfile,
     fetchedAt: nowIso_()
   };
@@ -1103,11 +1124,14 @@ function handleGetAdminBootstrap_(session) {
       });
   }
 
+  var taxonomyAdmin = readCatalogTaxonomy_(settingsMap, products);
   return {
     ok: true,
     user: session,
     orders: orders,
     products: products,
+    categories: taxonomyAdmin.categories,
+    units: taxonomyAdmin.units,
     invoices: invoices,
     customers: customers,
     leads: leads,
@@ -1149,22 +1173,20 @@ function handleCreateOrder_(data, source, actorName, session) {
     var discountValue = pricing.discountValue;
     var discount = pricing.discount;
     var grandTotal = pricing.grandTotal;
-    var paymentStatus = String(data.paymentStatus || 'BELUM_BAYAR').toUpperCase();
-    if (source === 'WEB') paymentStatus = 'BELUM_BAYAR';
+    var initStatus = normalizeOrderStatus_(data.orderStatus || 'PROGRES');
+    if (source === 'WEB') initStatus = 'PROGRES';
 
-    var paidAmount = 0;
-    if (paymentStatus === 'LUNAS') {
-      paidAmount = grandTotal;
-    } else if (paymentStatus === 'DP') {
-      paidAmount = Math.min(grandTotal, Math.max(0, Number(data.dpAmount || data.paidAmount || 0)));
-    }
-    var remainingAmount = Math.max(0, grandTotal - paidAmount);
+    var isDone = initStatus === 'SELESAI';
+    var paymentStatus = isDone ? 'LUNAS' : 'BELUM_BAYAR';
+    var paidAmount = isDone ? grandTotal : 0;
+    var remainingAmount = isDone ? 0 : grandTotal;
 
     var now = nowIso_();
     var id = 'ORD-' + Utilities.getUuid().slice(0, 8).toUpperCase();
     var orderCode = generateOrderCode_(ordersSheet);
-    var initStatus = normalizeOrderStatus_(data.orderStatus || 'MENUNGGU_KONFIRMASI');
-    var statusNote = String(data.statusNote || (source === 'WEB' ? 'Pesanan mandiri diterima.' : 'Pesanan dicatat oleh admin.')).trim();
+    var statusNote = String(
+      data.statusNote || (source === 'WEB' ? 'Pesanan masuk, sedang dalam progres pengerjaan.' : 'Pesanan dicatat dan masuk progres pengerjaan.')
+    ).trim();
     var statusHistory = [{ status: initStatus, note: statusNote, by: actorName, at: now }];
 
     var orderRow = {
@@ -1182,7 +1204,7 @@ function handleCreateOrder_(data, source, actorName, session) {
       discount_value: discountValue,
       discount: discount,
       grand_total: grandTotal,
-      dp_amount: paymentStatus === 'DP' ? paidAmount : 0,
+      dp_amount: 0,
       paid_amount: paidAmount,
       remaining_amount: remainingAmount,
       payment_status: paymentStatus,
@@ -1197,8 +1219,12 @@ function handleCreateOrder_(data, source, actorName, session) {
 
     appendRowByHeaderMap_(ordersSheet, orderRow);
 
-    // Otomatis terbitkan Nota Versi 1 sesuai status pembayaran awal
-    var invoiceRow = createInvoiceRecord_(invoicesSheet, orderRow, 1, actorName, 'Nota awal diterbitkan otomatis.');
+    // Nota resmi diterbitkan saat pesanan SELESAI
+    var invoiceOut = null;
+    if (isDone) {
+      var invoiceRow = createInvoiceRecord_(invoicesSheet, orderRow, 1, actorName, 'Pesanan selesai & nota diterbitkan.');
+      invoiceOut = formatInvoiceOut_(invoiceRow);
+    }
 
     // Otomatis simpan/promosikan ke Database Pelanggan (hapus dari Calon Pelanggan jika sebelumnya prospek)
     var actor = session || { name: actorName, role: source === 'WEB' ? 'PUBLIK' : 'ADMIN', waNumber: customerWa };
@@ -1209,7 +1235,7 @@ function handleCreateOrder_(data, source, actorName, session) {
       ss,
       source === 'WEB' ? 'ORDER_NEW' : 'ORDER_ADMIN',
       source === 'WEB' ? 'Pesanan Mandiri Baru' : 'Pesanan Manual Admin',
-      customerName + ' (' + orderCode + ') — Rp ' + formatNumberId_(grandTotal),
+      customerName + ' (' + orderCode + ') — Estimasi Rp ' + formatNumberId_(grandTotal),
       id
     );
 
@@ -1222,7 +1248,7 @@ function handleCreateOrder_(data, source, actorName, session) {
       id,
       orderCode + ' · ' + customerName,
       'Pesanan baru ' + orderCode + ' dari ' + customerName + ' (Rp ' + formatNumberId_(grandTotal) + ').',
-      'Status: ' + orderStatusLabel_(initStatus) + '; Pembayaran: ' + statusLabel_(paymentStatus),
+      'Status: ' + orderStatusLabel_(initStatus),
       null,
       formatOrderOut_(orderRow)
     );
@@ -1233,8 +1259,134 @@ function handleCreateOrder_(data, source, actorName, session) {
     return {
       ok: true,
       order: formatOrderOut_(orderRow),
-      invoice: formatInvoiceOut_(invoiceRow),
+      invoice: invoiceOut,
       waDispatch: waDispatch
+    };
+  });
+}
+
+function handleCompleteOrder_(data, session) {
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var ordersSheet = ss.getSheetByName(TP_CONFIG.SHEETS.ORDERS);
+    var invoicesSheet = ss.getSheetByName(TP_CONFIG.SHEETS.INVOICES);
+    var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+
+    var orderId = String(data.orderId || data.id || '').trim();
+    if (!orderId) throw new Error('ID pesanan wajib diisi.');
+
+    var orders = readSheetAsObjects_(ordersSheet);
+    var existing = null;
+    for (var i = 0; i < orders.length; i++) {
+      if (String(orders[i].id) === orderId) {
+        existing = orders[i];
+        break;
+      }
+    }
+    if (!existing) throw new Error('Pesanan tidak ditemukan.');
+
+    var beforeOut = formatOrderOut_(existing);
+    var now = nowIso_();
+    var sourceItems = Array.isArray(data.items) && data.items.length > 0
+      ? data.items
+      : safeJsonParse_(existing.items_json, []);
+    var calc = computeOrderPricing_(
+      sourceItems,
+      data.discountType !== undefined ? data.discountType : existing.discount_type,
+      data.discountValue !== undefined ? data.discountValue : existing.discount_value,
+      data.discount !== undefined ? data.discount : existing.discount
+    );
+
+    var statusNote = String(data.statusNote || 'Pesanan selesai dan nota telah diterbitkan.').trim();
+    var hist = safeJsonParse_(existing.status_history_json, []);
+    if (!Array.isArray(hist)) hist = [];
+    hist.push({
+      status: 'SELESAI',
+      note: statusNote,
+      by: session.name,
+      at: now
+    });
+
+    var patch = {
+      items_json: JSON.stringify(calc.items),
+      total_qty: calc.totalQty,
+      subtotal: calc.subtotal,
+      discount_type: calc.discountType,
+      discount_value: calc.discountValue,
+      discount: calc.discount,
+      grand_total: calc.grandTotal,
+      dp_amount: 0,
+      paid_amount: calc.grandTotal,
+      remaining_amount: 0,
+      payment_status: 'LUNAS',
+      order_status: 'SELESAI',
+      status_note: statusNote,
+      status_history_json: JSON.stringify(hist),
+      notes: data.notes !== undefined ? String(data.notes).trim() : String(existing.notes || ''),
+      updated_at: now
+    };
+
+    updateRowByHeaderMap_(ordersSheet, 'id', orderId, patch);
+    var updatedOrder = Object.assign({}, existing, patch);
+    var afterOut = formatOrderOut_(updatedOrder);
+
+    var allInvoices = readSheetAsObjects_(invoicesSheet);
+    var maxVersion = 0;
+    for (var k = 0; k < allInvoices.length; k++) {
+      if (String(allInvoices[k].order_id) === orderId) {
+        maxVersion = Math.max(maxVersion, Number(allInvoices[k].version || 1));
+      }
+    }
+    var nextVersion = maxVersion + 1;
+    var invNote = String(data.invoiceNote || 'Pesanan selesai & terhitung sebagai pemasukan resmi.').trim();
+    var newInvoice = createInvoiceRecord_(invoicesSheet, updatedOrder, nextVersion, session.name, invNote);
+    var invoiceOut = formatInvoiceOut_(newInvoice);
+
+    recalculateCustomerStats_(ss, normalizeWa_(updatedOrder.customer_wa));
+
+    addNotification_(
+      ss,
+      'PAYMENT_LUNAS',
+      'Pesanan Selesai & Nota Terbit',
+      afterOut.customerName + ' (' + afterOut.orderCode + ') — Rp ' + formatNumberId_(afterOut.grandTotal),
+      orderId
+    );
+
+    logActivity_(
+      ss,
+      session,
+      'STATUS_CHANGE',
+      'ORDER',
+      orderId,
+      afterOut.orderCode + ' · ' + afterOut.customerName,
+      'Pesanan ' + afterOut.orderCode + ' diselesaikan (' + newInvoice.invoice_number + ') sebesar Rp ' + formatNumberId_(afterOut.grandTotal) + '.',
+      'Status: ' + orderStatusLabel_(beforeOut.orderStatus) + ' → Selesai; Total Akhir: Rp ' + formatNumberId_(afterOut.grandTotal),
+      beforeOut,
+      afterOut
+    );
+
+    var waNotified = false;
+    if (data.notifyWa) {
+      var brand = settingsMap.business_name || 'Tarbiyah Printing';
+      var discLine = formatDiscountText_(afterOut.discountType, afterOut.discountValue, afterOut.discount);
+      var waMsg = [
+        "Assalamu'alaikum Bapak/Ibu *" + afterOut.customerName + '*,',
+        'Alhamdulillah, pesanan Anda *' + afterOut.orderCode + '* di *' + brand + '* telah *SELESAI*.',
+        discLine ? ('Diskon/Potongan: ' + discLine) : '',
+        'Total Pembayaran: *Rp ' + formatNumberId_(afterOut.grandTotal) + '*',
+        'No. Nota: *' + invoiceOut.invoiceNumber + '*',
+        '',
+        'Terima kasih atas kepercayaannya.'
+      ].filter(Boolean).join('\n');
+      var waRes = dispatchWhatsAppViaGateway_(settingsMap, afterOut.customerWa, waMsg, '');
+      waNotified = Boolean(waRes && waRes.ok);
+    }
+
+    return {
+      ok: true,
+      order: afterOut,
+      invoice: invoiceOut,
+      waNotified: waNotified
     };
   });
 }
@@ -1658,15 +1810,188 @@ function createInvoiceRecord_(invoicesSheet, orderRow, version, actorName, notes
  * 6. MANAJEMEN PRODUK / BARANG JUALAN
  * ========================================================================== */
 
+function readCatalogTaxonomy_(settingsMap, productsList) {
+  var defaultCats = [
+    { id: 'cat-spanduk', name: 'Spanduk & Banner', order: 1 },
+    { id: 'cat-souvenir', name: 'Souvenir Custom', order: 2 },
+    { id: 'cat-buku', name: 'Buku & Percetakan', order: 3 },
+    { id: 'cat-stiker', name: 'Stiker & Kemasan', order: 4 }
+  ];
+  var defaultUnits = [
+    { id: 'unit-pcs', name: 'pcs', order: 1 },
+    { id: 'unit-m2', name: 'm²', order: 2 },
+    { id: 'unit-set', name: 'set', order: 3 },
+    { id: 'unit-lembar', name: 'lembar', order: 4 },
+    { id: 'unit-a3', name: 'lembar A3+', order: 5 },
+    { id: 'unit-eks', name: 'eks', order: 6 },
+    { id: 'unit-paket', name: 'paket', order: 7 }
+  ];
+
+  var parsedCats = safeJsonParse_(settingsMap.product_categories_json, null);
+  var parsedUnits = safeJsonParse_(settingsMap.product_units_json, null);
+  var cats = Array.isArray(parsedCats) && parsedCats.length > 0 ? parsedCats : defaultCats;
+  var units = Array.isArray(parsedUnits) && parsedUnits.length > 0 ? parsedUnits : defaultUnits;
+
+  var normalizeList = function (arr, prefix) {
+    var seen = {};
+    var out = [];
+    for (var i = 0; i < arr.length; i++) {
+      var nm = String((arr[i] && arr[i].name) || arr[i] || '').trim();
+      if (!nm) continue;
+      var key = nm.toLowerCase();
+      if (seen[key]) continue;
+      seen[key] = true;
+      out.push({
+        id: String((arr[i] && arr[i].id) || (prefix + '-' + (i + 1))),
+        name: nm,
+        order: Number((arr[i] && arr[i].order) || (i + 1))
+      });
+    }
+    out.sort(function (a, b) { return a.order - b.order; });
+    return out;
+  };
+
+  var normCats = normalizeList(cats, 'cat');
+  var normUnits = normalizeList(units, 'unit');
+
+  if (Array.isArray(productsList)) {
+    var catSet = {};
+    for (var ci = 0; ci < normCats.length; ci++) catSet[normCats[ci].name.toLowerCase()] = true;
+    var unitSet = {};
+    for (var ui = 0; ui < normUnits.length; ui++) unitSet[normUnits[ui].name.toLowerCase()] = true;
+    for (var pi = 0; pi < productsList.length; pi++) {
+      var pCat = String(productsList[pi].category || '').trim();
+      if (pCat && !catSet[pCat.toLowerCase()]) {
+        catSet[pCat.toLowerCase()] = true;
+        normCats.push({ id: 'cat-ext-' + (normCats.length + 1), name: pCat, order: normCats.length + 1 });
+      }
+      var pUnit = String(productsList[pi].unit || '').trim();
+      if (pUnit && !unitSet[pUnit.toLowerCase()]) {
+        unitSet[pUnit.toLowerCase()] = true;
+        normUnits.push({ id: 'unit-ext-' + (normUnits.length + 1), name: pUnit, order: normUnits.length + 1 });
+      }
+    }
+  }
+
+  return { categories: normCats, units: normUnits };
+}
+
+function handleSaveCatalogTaxonomy_(data, session) {
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var settingsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS);
+    var productsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.PRODUCTS);
+    var categoriesRaw = Array.isArray(data.categories) ? data.categories : [];
+    var unitsRaw = Array.isArray(data.units) ? data.units : [];
+
+    var categories = categoriesRaw.map(function (c, idx) {
+      return {
+        id: String((c && c.id) || ('cat-' + (idx + 1))),
+        name: String((c && c.name) || '').trim(),
+        order: idx + 1
+      };
+    }).filter(function (c) { return Boolean(c.name); });
+
+    var units = unitsRaw.map(function (u, idx) {
+      return {
+        id: String((u && u.id) || ('unit-' + (idx + 1))),
+        name: String((u && u.name) || '').trim(),
+        order: idx + 1
+      };
+    }).filter(function (u) { return Boolean(u.name); });
+
+    if (categories.length === 0) throw new Error('Minimal satu kategori barang harus tersedia.');
+    if (units.length === 0) throw new Error('Minimal satu satuan barang harus tersedia.');
+
+    upsertSetting_(settingsSheet, 'product_categories_json', JSON.stringify(categories));
+    upsertSetting_(settingsSheet, 'product_units_json', JSON.stringify(units));
+
+    var renameCatMap = (data.renameCategoryMap && typeof data.renameCategoryMap === 'object') ? data.renameCategoryMap : {};
+    var renameUnitMap = (data.renameUnitMap && typeof data.renameUnitMap === 'object') ? data.renameUnitMap : {};
+    if (productsSheet && (Object.keys(renameCatMap).length > 0 || Object.keys(renameUnitMap).length > 0)) {
+      var prodRows = readSheetAsObjects_(productsSheet);
+      for (var i = 0; i < prodRows.length; i++) {
+        var patch = {};
+        var oldCat = String(prodRows[i].category || '').trim();
+        var oldUnit = String(prodRows[i].unit || '').trim();
+        if (oldCat && renameCatMap[oldCat]) patch.category = String(renameCatMap[oldCat]).trim();
+        if (oldUnit && renameUnitMap[oldUnit]) patch.unit = String(renameUnitMap[oldUnit]).trim();
+        if (Object.keys(patch).length > 0) {
+          patch.updated_at = nowIso_();
+          updateRowByHeaderMap_(productsSheet, 'id', prodRows[i].id, patch);
+        }
+      }
+    }
+
+    logActivity_(
+      ss,
+      session,
+      'SETTINGS',
+      'PRODUCT',
+      'TAXONOMY',
+      'Kategori & Satuan Barang',
+      'Memperbarui daftar & urutan kategori (' + categories.length + ') serta satuan (' + units.length + ').',
+      'Kategori: ' + categories.map(function (c) { return c.name; }).join(', '),
+      null,
+      { categories: categories, units: units }
+    );
+
+    clearPublicCache_();
+    return { ok: true, categories: categories, units: units };
+  });
+}
+
+function generateNextProductCode_(existingRows) {
+  var maxNum = 0;
+  for (var i = 0; i < existingRows.length; i++) {
+    var code = String(existingRows[i].code || '');
+    var m = code.match(/BRG-(\d+)/i);
+    if (m && m[1]) {
+      maxNum = Math.max(maxNum, Number(m[1]));
+    }
+  }
+  var nextNum = Math.max(maxNum + 1, existingRows.length + 1);
+  return 'BRG-' + ('000' + nextNum).slice(-3);
+}
+
+function saveProductImageToDrive_(settingsMap, base64Input, fileName) {
+  if (!base64Input) return { fileId: '', fileUrl: '' };
+  var rawB64 = String(base64Input).trim();
+  var cleanB64 = rawB64.indexOf(',') !== -1 ? rawB64.split(',')[1] : rawB64;
+  if (!cleanB64) return { fileId: '', fileUrl: '' };
+
+  var mimeType = 'image/jpeg';
+  if (rawB64.indexOf('data:') === 0) {
+    var mm = rawB64.match(/^data:([^;]+);base64,/);
+    if (mm && mm[1]) mimeType = mm[1];
+  }
+  var safeName = String(fileName || ('produk_' + new Date().getTime() + '.jpg')).replace(/[\\/:*?"<>|]/g, '_');
+  var folderId = extractDriveFolderId_(
+    settingsMap.drive_folder_id || PropertiesService.getScriptProperties().getProperty('DRIVE_FOLDER_ID') || ''
+  );
+  var folder = folderId ? DriveApp.getFolderById(folderId) : DriveApp.getRootFolder();
+  var blob = Utilities.newBlob(Utilities.base64Decode(cleanB64), mimeType, safeName);
+  var file = folder.createFile(blob);
+  try {
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (e) {}
+  var fileId = file.getId();
+  return {
+    fileId: fileId,
+    fileUrl: 'https://lh3.googleusercontent.com/d/' + fileId + '=s800'
+  };
+}
+
 function handleSaveProduct_(data, session) {
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var sheet = ss.getSheetByName(TP_CONFIG.SHEETS.PRODUCTS);
+    var sheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.PRODUCTS, TP_HEADERS.Products);
+    var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+    var all = readSheetAsObjects_(sheet);
     var id = String(data.id || '').trim();
     var isNew = !id;
     var existingRow = null;
     if (!isNew) {
-      var all = readSheetAsObjects_(sheet);
       for (var i = 0; i < all.length; i++) {
         if (String(all[i].id) === id) {
           existingRow = all[i];
@@ -1677,9 +2002,37 @@ function handleSaveProduct_(data, session) {
       id = 'PRD-' + Utilities.getUuid().slice(0, 6).toUpperCase();
     }
 
+    var resolvedCode = String(data.code || (existingRow ? existingRow.code : '') || '').trim().toUpperCase();
+    if (!resolvedCode) {
+      resolvedCode = generateNextProductCode_(all);
+    }
+
+    var resolvedImageUrl = existingRow ? String(existingRow.image_url || '') : '';
+    var resolvedImageFileId = existingRow ? String(existingRow.image_file_id || '') : '';
+
+    if (data.clearImage === true) {
+      resolvedImageUrl = '';
+      resolvedImageFileId = '';
+    } else if (data.imageDataUrl && String(data.imageDataUrl).indexOf('data:image/') === 0) {
+      var uploaded = saveProductImageToDrive_(
+        settingsMap,
+        data.imageDataUrl,
+        'produk_' + resolvedCode.toLowerCase() + '_' + new Date().getTime() + '.jpg'
+      );
+      if (uploaded.fileUrl) {
+        resolvedImageUrl = uploaded.fileUrl;
+        resolvedImageFileId = uploaded.fileId;
+      }
+    } else if (data.imageUrl !== undefined) {
+      resolvedImageUrl = String(data.imageUrl || '').trim();
+      if (data.imageFileId !== undefined) {
+        resolvedImageFileId = String(data.imageFileId || '').trim();
+      }
+    }
+
     var rowObj = {
       id: id,
-      code: String(data.code || id).trim().toUpperCase(),
+      code: resolvedCode,
       name: String(data.name || '').trim(),
       category: String(data.category || 'Lainnya').trim(),
       unit: String(data.unit || 'pcs').trim(),
@@ -1689,8 +2042,10 @@ function handleSaveProduct_(data, session) {
       lead_time: String(data.leadTime || '1-2 Hari Kerja').trim(),
       description: String(data.description || '').trim(),
       image_key: String(data.imageKey || 'souvenir').trim(),
+      image_url: resolvedImageUrl,
+      image_file_id: resolvedImageFileId,
       is_active: data.isActive === false ? 'FALSE' : 'TRUE',
-      sort_order: Number(data.sortOrder || 99),
+      sort_order: Number(data.sortOrder || (existingRow ? existingRow.sort_order : all.length + 1) || 99),
       updated_at: nowIso_()
     };
 
@@ -2505,19 +2860,19 @@ function sendNewOrderWhatsAppNotifications_(settingsMap, orderRow, items) {
   var brand = settingsMap.business_name || 'Tarbiyah Printing';
   var itemLines = items.map(function (it, idx) {
     var discNote = formatDiscountText_(it.discountType, it.discountValue, it.discountAmount);
-    return (idx + 1) + '. ' + it.productName + ' (' + it.sizeSpec + ') — ' + it.qty + ' ' + it.unit + ' × Rp ' + formatNumberId_(it.unitPrice) + (discNote ? ' [' + discNote + ']' : '') + ' = Rp ' + formatNumberId_(it.subtotal);
+    var szText = it.sizeSpec && it.sizeSpec !== '-' ? (' (' + it.sizeSpec + ')') : '';
+    return (idx + 1) + '. ' + it.productName + szText + ' — ' + it.qty + ' ' + it.unit + ' × Rp ' + formatNumberId_(it.unitPrice) + (discNote ? ' [' + discNote + ']' : '') + ' = Rp ' + formatNumberId_(it.subtotal);
   }).join('\n');
   var orderDiscNote = formatDiscountText_(orderRow.discount_type, orderRow.discount_value, orderRow.discount);
 
   var customerMsg = [
     "Assalamu'alaikum Bapak/Ibu *" + orderRow.customer_name + '*,',
-    'Terima kasih, pesanan Anda di *' + brand + '* telah kami terima.',
+    'Terima kasih, pesanan Anda di *' + brand + '* telah kami terima dan masuk tahap *Progres*.',
     '',
     'Kode Pesanan: *' + orderRow.order_code + '*',
     itemLines,
     orderDiscNote ? ('Diskon/Potongan Total: ' + orderDiscNote) : '',
-    'Perkiraan Total: *Rp ' + formatNumberId_(orderRow.grand_total) + '*',
-    'Status Pembayaran: *' + statusLabel_(orderRow.payment_status) + '*',
+    'Estimasi Total: *Rp ' + formatNumberId_(orderRow.grand_total) + '*',
     '',
     'Untuk berkas desain, silakan kirim langsung melalui chat WhatsApp ini agar tim kami segera memprosesnya. Terima kasih.'
   ].filter(Boolean).join('\n');
@@ -2528,7 +2883,7 @@ function sendNewOrderWhatsAppNotifications_(settingsMap, orderRow, items) {
     'Pelanggan: ' + orderRow.customer_name + ' (' + orderRow.customer_wa + ')',
     itemLines,
     orderDiscNote ? ('Diskon/Potongan Total: ' + orderDiscNote) : '',
-    'Total: *Rp ' + formatNumberId_(orderRow.grand_total) + '* (' + statusLabel_(orderRow.payment_status) + ')',
+    'Estimasi Total: *Rp ' + formatNumberId_(orderRow.grand_total) + '* (Progres)',
     orderRow.notes ? ('Catatan: ' + orderRow.notes) : ''
   ].filter(Boolean).join('\n');
 
@@ -3006,7 +3361,7 @@ function handleWapiSenderWebhook_(payload) {
       if (orders.length > 0) {
         var topOrders = orders.slice(0, 3);
         var lines = topOrders.map(function (o) {
-          return '• *' + o.orderCode + '*\n  Tahap: *' + orderStatusLabel_(o.orderStatus) + '*\n  Pembayaran: *' + statusLabel_(o.paymentStatus) + '* (Sisa Rp ' + formatNumberId_(o.remainingAmount) + ')';
+          return '• *' + o.orderCode + '*\n  Status: *' + orderStatusLabel_(o.orderStatus) + '*\n  Total: *Rp ' + formatNumberId_(o.grandTotal) + '*';
         });
         replyMsg = [
           "Assalamu'alaikum *" + (pushName || 'Pelanggan') + '*,',
@@ -3709,33 +4064,41 @@ function handleSeedDummyData_(session) {
         id: 'ORD-DM01', order_code: 'TP-2026-DM01', source: 'WEB',
         customer_name: 'Ustadz Ahmad Hidayat (SDIT Al-Hidayah)', customer_gender: 'LAKI_LAKI', customer_wa: '6281244010001',
         customer_address: 'Jl. Perintis Kemerdekaan KM 10, Makassar',
-        items: [{ productId: 'PRD-001', productName: 'Spanduk & Baliho Flexy Outdoor', sizeSpec: 'Flexy 340gr · 4x1.5m (6m2)', qty: 6, unit: 'm²', unitPrice: 35000, subtotal: 210000 }, { productId: 'PRD-003', productName: 'Buku Agenda & Modul Cetak', sizeSpec: 'A5 100 hal + Softcover', qty: 50, unit: 'eks', unitPrice: 22000, subtotal: 1100000 }],
-        grand_total: 1310000, paid_amount: 650000, payment_status: 'DP', order_status: 'SEDANG_PRODUKSI',
-        status_note: 'Spanduk sudah naik cetak, buku masuk tahap laminasi cover.', notes: 'Mohon finishing mata ayam 6 titik di spanduk.'
+        items: [{ productId: 'PRD-001', productName: 'Spanduk & Baliho Flexi Outdoor', sizeSpec: '4x1.5m (Flexi 340gr)', qty: 6, unit: 'm²', unitPrice: 38000, subtotal: 228000 }, { productId: 'PRD-007', productName: 'Buku Agenda, Modul & Yasin Custom', sizeSpec: 'A5 100 hal + Softcover', qty: 50, unit: 'eks', unitPrice: 24000, subtotal: 1200000 }],
+        grand_total: 1428000, paid_amount: 0, payment_status: 'BELUM_BAYAR', order_status: 'PROGRES',
+        status_note: 'Spanduk sedang dicetak, modul masuk proses jilid.', notes: 'Mohon finishing mata ayam 6 titik di spanduk.', minsAgo: 90
       },
       {
         id: 'ORD-DM02', order_code: 'TP-2026-DM02', source: 'ADMIN',
         customer_name: 'Ibu Rahmawati (Dapur Kue Berkah)', customer_gender: 'PEREMPUAN', customer_wa: '6285244010002',
         customer_address: 'Jl. Hertasning Baru No. 21, Makassar',
-        items: [{ productId: 'PRD-004', productName: 'Stiker Label Kemasan Cutting', sizeSpec: 'Vinyl Anti Air A3+ Kiss-Cut', qty: 20, unit: 'lbr', unitPrice: 18000, subtotal: 360000 }],
-        grand_total: 360000, paid_amount: 360000, payment_status: 'LUNAS', order_status: 'SELESAI',
-        status_note: 'Pesanan telah diambil pelanggan di toko.', notes: 'Potong bulat diameter 5cm.'
+        items: [{ productId: 'PRD-008', productName: 'Stiker Label & Box Kemasan Produk', sizeSpec: 'Vinyl Anti Air A3+ Kiss-Cut', qty: 20, unit: 'lembar A3+', unitPrice: 18500, subtotal: 370000 }],
+        grand_total: 350000, paid_amount: 350000, payment_status: 'LUNAS', order_status: 'SELESAI',
+        status_note: 'Pesanan selesai & sudah diambil pelanggan.', notes: 'Potong bulat diameter 5cm.', minsAgo: 2880, discount: 20000
       },
       {
         id: 'ORD-DM03', order_code: 'TP-2026-DM03', source: 'WEB',
         customer_name: 'Panitia Muktamar Pemuda Islam', customer_gender: 'LAKI_LAKI', customer_wa: '6282144010003',
         customer_address: 'Jl. Antang Raya No. 45, Makassar',
-        items: [{ productId: 'PRD-005', productName: 'Tumbler Grafir Laser Custom', sizeSpec: 'Stainless LED 500ml Hitam', qty: 50, unit: 'pcs', unitPrice: 55000, subtotal: 2750000 }],
-        grand_total: 2750000, paid_amount: 0, payment_status: 'BELUM_BAYAR', order_status: 'KONFIRMASI_DESAIN',
-        status_note: 'Menunggu persetujuan posisi logo grafir dari panitia.', notes: 'Dipakai tanggal 20 bulan ini.'
+        items: [{ productId: 'PRD-004', productName: 'Tumbler Stainless Grafir & UV Print', sizeSpec: 'Stainless LED 500ml Hitam', qty: 50, unit: 'pcs', unitPrice: 65000, subtotal: 3250000 }],
+        grand_total: 3250000, paid_amount: 0, payment_status: 'BELUM_BAYAR', order_status: 'PROGRES',
+        status_note: 'Proses grafir laser 50 tumbler.', notes: 'Dipakai tanggal 20 bulan ini.', minsAgo: 240
       },
       {
         id: 'ORD-DM04', order_code: 'TP-2026-DM04', source: 'ADMIN',
         customer_name: 'Ibu Siti Aisyah (Klinik Pratama Sehat)', customer_gender: 'PEREMPUAN', customer_wa: '6281344010004',
         customer_address: 'Jl. Boulevard Panakkukang, Makassar',
-        items: [{ productId: 'PRD-002', productName: 'Mug Keramik Custom Box', sizeSpec: 'Mug Coating SNI + Box Putih', qty: 45, unit: 'pcs', unitPrice: 25000, subtotal: 1125000 }],
-        grand_total: 1125000, paid_amount: 1125000, payment_status: 'LUNAS', order_status: 'SIAP_DIAMBIL',
-        status_note: '45 pcs mug sudah dicek kualitas & dikemas rapi siap ambil.', notes: 'Akan dijemput kurir klinik.'
+        items: [{ productId: 'PRD-003', productName: 'Mug Keramik Custom Full Print', sizeSpec: 'Mug Coating SNI + Box Putih', qty: 45, unit: 'pcs', unitPrice: 22000, subtotal: 990000 }],
+        grand_total: 990000, paid_amount: 990000, payment_status: 'LUNAS', order_status: 'SELESAI',
+        status_note: '45 pcs mug selesai & sudah diantar.', notes: 'Dijemput kurir klinik.', minsAgo: 10080
+      },
+      {
+        id: 'ORD-DM05', order_code: 'TP-2026-DM05', source: 'ADMIN',
+        customer_name: 'Ustadz Ahmad Hidayat (SDIT Al-Hidayah)', customer_gender: 'LAKI_LAKI', customer_wa: '6281244010001',
+        customer_address: 'Jl. Perintis Kemerdekaan KM 10, Makassar',
+        items: [{ productId: 'PRD-005', productName: 'Goodie Bag & Tote Bag Custom', sizeSpec: 'Kanvas 35x40 cm', qty: 60, unit: 'pcs', unitPrice: 36000, subtotal: 2160000 }],
+        grand_total: 2052000, paid_amount: 2052000, payment_status: 'LUNAS', order_status: 'SELESAI',
+        status_note: 'Selesai diserahkan ke pihak sekolah.', notes: 'Diskon 5% pelanggan sekolah.', minsAgo: 46080, discountType: 'PERCENT', discountValue: 5, discount: 108000
       }
     ];
 
@@ -3743,32 +4106,43 @@ function handleSeedDummyData_(session) {
       var o = dummyOrders[doi];
       if (!orderCodeMap[o.order_code]) {
         var totalQty = 0;
-        for (var q = 0; q < o.items.length; q++) totalQty += o.items[q].qty;
+        var itemSub = 0;
+        for (var q = 0; q < o.items.length; q++) {
+          totalQty += o.items[q].qty;
+          itemSub += o.items[q].subtotal;
+        }
         var rem = Math.max(0, o.grand_total - o.paid_amount);
-        var created = isoOffset(90 + doi * 420);
+        var created = isoOffset(o.minsAgo || (90 + doi * 420));
         appendRowByHeaderMap_(orderSheet, {
           id: o.id, order_code: o.order_code, source: o.source,
           customer_name: o.customer_name, customer_gender: o.customer_gender, customer_wa: o.customer_wa,
           customer_address: o.customer_address, items_json: JSON.stringify(o.items), total_qty: totalQty,
-          subtotal: o.grand_total, discount: 0, grand_total: o.grand_total,
-          dp_amount: o.payment_status === 'DP' ? o.paid_amount : 0, paid_amount: o.paid_amount,
+          subtotal: itemSub, discount_type: o.discountType || (o.discount ? 'AMOUNT' : 'NONE'),
+          discount_value: o.discountValue || o.discount || 0, discount: o.discount || 0,
+          grand_total: o.grand_total,
+          dp_amount: 0, paid_amount: o.paid_amount,
           remaining_amount: rem, payment_status: o.payment_status, order_status: o.order_status,
           status_note: o.status_note,
           status_history_json: JSON.stringify([{ status: o.order_status, note: o.status_note, by: session.name, at: created }]),
           notes: o.notes, created_by: session.name, created_at: created, updated_at: created
         });
-        appendRowByHeaderMap_(invSheet, {
-          id: 'INV-' + o.id.replace('ORD-', ''),
-          invoice_number: 'NOTA-' + o.order_code + '-V1',
-          order_id: o.id, order_code: o.order_code, version: 1,
-          payment_status: o.payment_status, customer_name: o.customer_name, customer_wa: o.customer_wa,
-          items_json: JSON.stringify(o.items), total_qty: totalQty, grand_total: o.grand_total,
-          paid_amount: o.paid_amount, remaining_amount: rem, issued_at: created, issued_by: session.name,
-          drive_file_id: '', drive_file_url: '', sent_status: o.payment_status === 'LUNAS' ? 'TERKIRIM_WA_APP' : 'BELUM_DIKIRIM',
-          sent_at: o.payment_status === 'LUNAS' ? created : '', notes: o.notes
-        });
+        if (o.order_status === 'SELESAI') {
+          appendRowByHeaderMap_(invSheet, {
+            id: 'INV-' + o.id.replace('ORD-', ''),
+            invoice_number: 'NOTA-' + o.order_code.replace('TP-', '') + '-V1',
+            order_id: o.id, order_code: o.order_code, version: 1,
+            payment_status: 'LUNAS', customer_name: o.customer_name, customer_wa: o.customer_wa,
+            items_json: JSON.stringify(o.items), total_qty: totalQty,
+            subtotal: itemSub, discount_type: o.discountType || (o.discount ? 'AMOUNT' : 'NONE'),
+            discount_value: o.discountValue || o.discount || 0, discount: o.discount || 0,
+            grand_total: o.grand_total,
+            paid_amount: o.grand_total, remaining_amount: 0, issued_at: created, issued_by: session.name,
+            drive_file_id: '', drive_file_url: '', sent_status: 'TERKIRIM_WA_APP',
+            sent_at: created, notes: o.notes
+          });
+          addedCounts.invoices++;
+        }
         addedCounts.orders++;
-        addedCounts.invoices++;
       }
     }
 
@@ -4213,36 +4587,16 @@ function normalizeGender_(raw) {
 
 function normalizeOrderStatus_(raw) {
   var s = String(raw || '').trim().toUpperCase();
-  switch (s) {
-    case 'BARU':
-    case 'MENUNGGU_KONFIRMASI': return 'MENUNGGU_KONFIRMASI';
-    case 'DESAIN':
-    case 'KONFIRMASI_DESAIN': return 'KONFIRMASI_DESAIN';
-    case 'ANTRIAN_CETAK': return 'ANTRIAN_CETAK';
-    case 'PRODUKSI':
-    case 'SEDANG_PRODUKSI': return 'SEDANG_PRODUKSI';
-    case 'FINISHING_QC': return 'FINISHING_QC';
-    case 'SIAP_AMBIL':
-    case 'SIAP_DIAMBIL': return 'SIAP_DIAMBIL';
-    case 'SELESAI': return 'SELESAI';
-    case 'DIBATALKAN': return 'DIBATALKAN';
-    default: return 'MENUNGGU_KONFIRMASI';
-  }
+  if (s === 'SELESAI') return 'SELESAI';
+  if (s === 'DIBATALKAN') return 'DIBATALKAN';
+  return 'PROGRES';
 }
 
 function orderStatusLabel_(st) {
   var norm = normalizeOrderStatus_(st);
-  var map = {
-    MENUNGGU_KONFIRMASI: 'Menunggu Konfirmasi',
-    KONFIRMASI_DESAIN: 'Konfirmasi Desain (WA)',
-    ANTRIAN_CETAK: 'Antrean Cetak',
-    SEDANG_PRODUKSI: 'Sedang Produksi',
-    FINISHING_QC: 'Finishing & Cek Mutu',
-    SIAP_DIAMBIL: 'Siap Diambil / Dikirim',
-    SELESAI: 'Selesai',
-    DIBATALKAN: 'Dibatalkan'
-  };
-  return map[norm] || norm;
+  if (norm === 'SELESAI') return 'Selesai';
+  if (norm === 'DIBATALKAN') return 'Dibatalkan';
+  return 'Dalam Progres';
 }
 
 function hashPassword_(password, salt) {
@@ -4392,9 +4746,8 @@ function safeJsonParse_(str, fallback) {
 }
 
 function statusLabel_(st) {
-  if (st === 'LUNAS') return 'Lunas';
-  if (st === 'DP') return 'DP';
-  return 'Belum Bayar';
+  if (st === 'LUNAS') return 'Sudah Dibayar';
+  return 'Dalam Progres';
 }
 
 function formatNumberId_(num) {
@@ -4414,6 +4767,8 @@ function formatProductOut_(r) {
     leadTime: String(r.lead_time || ''),
     description: String(r.description || ''),
     imageKey: String(r.image_key || 'souvenir'),
+    imageUrl: String(r.image_url || ''),
+    imageFileId: String(r.image_file_id || ''),
     isActive: isTruthy_(r.is_active),
     sortOrder: Number(r.sort_order || 99),
     updatedAt: String(r.updated_at || '')

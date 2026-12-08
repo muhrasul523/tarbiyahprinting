@@ -9,7 +9,15 @@ export const BRAND_IMAGES = {
   og: '/src/assets/images/og_tarbiyah_preview_1796376759258.jpg',
 } as const;
 
-export function getProductImage(imageKey?: string): string {
+export function getProductImage(imageKey?: string, imageUrl?: string): string {
+  const custom = String(imageUrl || '').trim();
+  if (
+    custom.startsWith('https://') ||
+    custom.startsWith('http://') ||
+    custom.startsWith('data:image/')
+  ) {
+    return custom;
+  }
   switch (imageKey) {
     case 'spanduk':
       return BRAND_IMAGES.spanduk;
@@ -208,7 +216,7 @@ export function getPaymentStatusMeta(status: PaymentStatus) {
   switch (status) {
     case 'LUNAS':
       return {
-        label: 'Lunas',
+        label: 'Sudah Dibayar',
         shortLabel: 'LUNAS',
         textClass: 'text-emerald-700 dark:text-emerald-400',
         bgClass: 'bg-emerald-50 dark:bg-emerald-950/50',
@@ -217,8 +225,8 @@ export function getPaymentStatusMeta(status: PaymentStatus) {
       };
     case 'DP':
       return {
-        label: 'DP (Uang Muka)',
-        shortLabel: 'DP',
+        label: 'Dalam Progres',
+        shortLabel: 'PROGRES',
         textClass: 'text-amber-700 dark:text-amber-400',
         bgClass: 'bg-amber-50 dark:bg-amber-950/50',
         borderClass: 'border-amber-200 dark:border-amber-800/60',
@@ -226,47 +234,26 @@ export function getPaymentStatusMeta(status: PaymentStatus) {
       };
     default:
       return {
-        label: 'Belum Bayar',
-        shortLabel: 'BELUM BAYAR',
-        textClass: 'text-[#D91B24] dark:text-rose-400',
-        bgClass: 'bg-rose-50 dark:bg-rose-950/50',
-        borderClass: 'border-rose-200 dark:border-rose-800/60',
-        stampColor: '#D91B24',
+        label: 'Menunggu Selesai',
+        shortLabel: 'PROGRES',
+        textClass: 'text-[#1E2D7D] dark:text-blue-300',
+        bgClass: 'bg-blue-50 dark:bg-blue-950/50',
+        borderClass: 'border-blue-200 dark:border-blue-800/60',
+        stampColor: '#1E2D7D',
       };
   }
 }
 
 /**
- * Normalizes legacy & new order status values cleanly
+ * Normalizes legacy 7-stage & new 2-stage order status values cleanly
  */
 export function normalizeOrderStatus(raw?: string): OrderStatus {
   const s = String(raw || '')
     .trim()
     .toUpperCase();
-  switch (s) {
-    case 'BARU':
-    case 'MENUNGGU_KONFIRMASI':
-      return 'MENUNGGU_KONFIRMASI';
-    case 'DESAIN':
-    case 'KONFIRMASI_DESAIN':
-      return 'KONFIRMASI_DESAIN';
-    case 'ANTRIAN_CETAK':
-      return 'ANTRIAN_CETAK';
-    case 'PRODUKSI':
-    case 'SEDANG_PRODUKSI':
-      return 'SEDANG_PRODUKSI';
-    case 'FINISHING_QC':
-      return 'FINISHING_QC';
-    case 'SIAP_AMBIL':
-    case 'SIAP_DIAMBIL':
-      return 'SIAP_DIAMBIL';
-    case 'SELESAI':
-      return 'SELESAI';
-    case 'DIBATALKAN':
-      return 'DIBATALKAN';
-    default:
-      return 'MENUNGGU_KONFIRMASI';
-  }
+  if (s === 'SELESAI') return 'SELESAI';
+  if (s === 'DIBATALKAN') return 'DIBATALKAN';
+  return 'PROGRES';
 }
 
 export const ORDER_STATUS_PIPELINE: Array<{
@@ -277,119 +264,45 @@ export const ORDER_STATUS_PIPELINE: Array<{
   description: string;
 }> = [
   {
-    status: 'MENUNGGU_KONFIRMASI',
-    label: 'Menunggu Konfirmasi',
-    shortLabel: 'Konfirmasi',
-    percent: 14,
-    description: 'Pesanan masuk dan menunggu pemeriksaan admin.',
-  },
-  {
-    status: 'KONFIRMASI_DESAIN',
-    label: 'Konfirmasi Desain (WA)',
-    shortLabel: 'Desain WA',
-    percent: 28,
-    description: 'Pengecekan berkas desain melalui WhatsApp sebelum cetak.',
-  },
-  {
-    status: 'ANTRIAN_CETAK',
-    label: 'Antrean Cetak',
-    shortLabel: 'Antrean',
-    percent: 44,
-    description: 'Desain disetujui dan masuk jadwal antrean mesin cetak.',
-  },
-  {
-    status: 'SEDANG_PRODUKSI',
-    label: 'Sedang Produksi',
-    shortLabel: 'Produksi',
-    percent: 64,
-    description: 'Pesanan sedang dicetak atau diproses pengerjaannya.',
-  },
-  {
-    status: 'FINISHING_QC',
-    label: 'Finishing & Cek Mutu',
-    shortLabel: 'Finishing',
-    percent: 80,
-    description: 'Tahap pemotongan, penjilidan, pengemasan, dan pemeriksaan mutu.',
-  },
-  {
-    status: 'SIAP_DIAMBIL',
-    label: 'Siap Diambil / Dikirim',
-    shortLabel: 'Siap Ambil',
-    percent: 92,
-    description: 'Pesanan sudah rapi dan siap diambil di toko atau diantar kurir.',
+    status: 'PROGRES',
+    label: 'Progres',
+    shortLabel: 'Progres',
+    percent: 50,
+    description: 'Pesanan telah masuk dan sedang dikerjakan oleh tim.',
   },
   {
     status: 'SELESAI',
     label: 'Selesai',
     shortLabel: 'Selesai',
     percent: 100,
-    description: 'Pesanan telah diterima pelanggan (dihitung pada total pesanan selesai).',
+    description: 'Pesanan selesai dikerjakan, nota diterbitkan, dan terhitung sebagai pemasukan.',
   },
 ];
 
-export const ALL_ORDER_STATUSES: OrderStatus[] = [
-  ...ORDER_STATUS_PIPELINE.map((s) => s.status),
-  'DIBATALKAN',
-];
+export const ALL_ORDER_STATUSES: OrderStatus[] = ['PROGRES', 'SELESAI', 'DIBATALKAN'];
 
 export function getNextOrderStatus(current: OrderStatus): OrderStatus | null {
   const norm = normalizeOrderStatus(current);
-  const idx = ORDER_STATUS_PIPELINE.findIndex((s) => s.status === norm);
-  if (idx === -1 || idx >= ORDER_STATUS_PIPELINE.length - 1) return null;
-  return ORDER_STATUS_PIPELINE[idx + 1].status;
+  if (norm === 'PROGRES') return 'SELESAI';
+  return null;
 }
 
 export function getOrderProgressPercent(status: OrderStatus): number {
   const norm = normalizeOrderStatus(status);
   if (norm === 'DIBATALKAN') return 0;
-  const found = ORDER_STATUS_PIPELINE.find((s) => s.status === norm);
-  return found ? found.percent : 14;
+  if (norm === 'SELESAI') return 100;
+  return 50;
 }
 
 export function getOrderStatusMeta(status: OrderStatus | string) {
   const norm = normalizeOrderStatus(status);
   switch (norm) {
-    case 'MENUNGGU_KONFIRMASI':
+    case 'PROGRES':
       return {
-        label: 'Menunggu Konfirmasi',
-        shortLabel: 'Menunggu',
+        label: 'Dalam Progres',
+        shortLabel: 'Progres',
         textClass: 'text-[#1E2D7D] dark:text-blue-300',
         bgClass: 'bg-blue-50 dark:bg-blue-950/50',
-      };
-    case 'KONFIRMASI_DESAIN':
-      return {
-        label: 'Konfirmasi Desain (WA)',
-        shortLabel: 'Desain WA',
-        textClass: 'text-indigo-700 dark:text-indigo-300',
-        bgClass: 'bg-indigo-50 dark:bg-indigo-950/50',
-      };
-    case 'ANTRIAN_CETAK':
-      return {
-        label: 'Antrean Cetak',
-        shortLabel: 'Antrean',
-        textClass: 'text-sky-700 dark:text-sky-300',
-        bgClass: 'bg-sky-50 dark:bg-sky-950/50',
-      };
-    case 'SEDANG_PRODUKSI':
-      return {
-        label: 'Sedang Produksi',
-        shortLabel: 'Produksi',
-        textClass: 'text-amber-700 dark:text-amber-300',
-        bgClass: 'bg-amber-50 dark:bg-amber-950/50',
-      };
-    case 'FINISHING_QC':
-      return {
-        label: 'Finishing & Cek Mutu',
-        shortLabel: 'Finishing',
-        textClass: 'text-purple-700 dark:text-purple-300',
-        bgClass: 'bg-purple-50 dark:bg-purple-950/50',
-      };
-    case 'SIAP_DIAMBIL':
-      return {
-        label: 'Siap Diambil / Dikirim',
-        shortLabel: 'Siap Ambil',
-        textClass: 'text-teal-700 dark:text-teal-300',
-        bgClass: 'bg-teal-50 dark:bg-teal-950/50',
       };
     case 'SELESAI':
       return {
