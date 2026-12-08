@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   CheckCircle2,
@@ -18,10 +18,11 @@ import {
   formatDateId,
   formatDiscountLabel,
   formatNumber,
+  formatRecipientDisplay,
   formatRupiah,
   formatWaDisplay,
 } from '../../utils/formatters';
-import { renderInvoiceToDataUrl } from '../../utils/invoiceRenderer';
+import { renderInvoiceToBlob, renderInvoiceToDataUrl } from '../../utils/invoiceRenderer';
 import { api, isGasConnected } from '../../services/api';
 import type { RunInBackgroundFn } from '../../hooks/useBackgroundTasks';
 import { BrandLogo } from './BrandLogo';
@@ -73,12 +74,37 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     [current]
   );
   const orderDiscountLabel = formatDiscountLabel(pricing.discountType, pricing.discountValue, pricing.discount);
+  const recipientDisplay = formatRecipientDisplay(current.customerName, current.customerGender);
+
+  const preRenderedRef = useRef<{ key: string; blob: Blob } | null>(null);
+  const renderKey = `${current.id}:${current.version}:${current.issuedAt}:${settings.businessName || ''}:${settings.address || ''}:${settings.invoiceFooterNote || ''}:${settings.logoDataUrl || ''}:${settings.stampDataUrl || ''}:${JSON.stringify(settings.bankAccounts || [])}`;
+
+  useEffect(() => {
+    let active = true;
+    preRenderedRef.current = null;
+    void renderInvoiceToBlob(current, settings)
+      .then((blob) => {
+        if (active) {
+          preRenderedRef.current = { key: renderKey, blob };
+        }
+      })
+      .catch(() => {
+        // Tetap siap fallback render langsung saat tombol diklik
+      });
+    return () => {
+      active = false;
+    };
+  }, [renderKey, current, settings]);
 
   const buildInvoiceMessage = () => {
     const itemLines = pricing.items
       .map((it, idx) => {
         const itemDisc = formatDiscountLabel(it.discountType, it.discountValue, it.discountAmount);
-        return `${idx + 1}. ${it.productName} (${it.sizeSpec || '-'}) — ${formatNumber(it.qty)} ${it.unit} x ${formatRupiah(it.unitPrice)}${itemDisc ? ` [${itemDisc}]` : ''} = ${formatRupiah(it.subtotal)}`;
+        const addonText =
+          it.addons && it.addons.length > 0
+            ? ` [${it.addons.map((a) => `+ ${a.name} ${formatNumber(a.qty)} ${a.unit} = ${formatRupiah(a.subtotal)}`).join(', ')}]`
+            : '';
+        return `${idx + 1}. ${it.productName} (${it.sizeSpec || '-'}) — ${formatNumber(it.qty)} ${it.unit} x ${formatRupiah(it.unitPrice)}${addonText}${itemDisc ? ` [${itemDisc}]` : ''} = ${formatRupiah(it.subtotal)}`;
       })
       .join('\n');
 
@@ -93,7 +119,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       `Tanggal: ${settings.city || 'Makassar'}, ${formatDateId(current.issuedAt)}`,
       `Status: *SELESAI · SUDAH DIBAYAR*`,
       ``,
-      `Kepada Yth. Bapak/Ibu *${current.customerName}*`,
+      `Kepada Yth. *${recipientDisplay}*`,
       `Rincian Pesanan:`,
       itemLines,
       ``,
@@ -111,28 +137,29 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
   const handleDownloadPng = async () => {
     setDownloadingPng(true);
-    setDownloadPercent(30);
+    setDownloadPercent(45);
     try {
-      const dataUrl = await renderInvoiceToDataUrl(current, settings);
-      setDownloadPercent(85);
+      const blob =
+        preRenderedRef.current?.key === renderKey
+          ? preRenderedRef.current.blob
+          : await renderInvoiceToBlob(current, settings);
+      preRenderedRef.current = { key: renderKey, blob };
+      setDownloadPercent(95);
+      const objectUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = dataUrl;
+      a.href = objectUrl;
       a.download = `${current.invoiceNumber}.png`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
       setDownloadPercent(100);
       onNotify('Gambar nota berhasil diunduh. Siap dikirim ke WhatsApp pelanggan.');
-      void onRunBackground({
-        label: `Mencatat status unduh ${current.invoiceNumber}...`,
-        doneLabel: `Nota ${current.invoiceNumber} selesai diunduh`,
-        task: () => api.markInvoiceSent(session, current.id, 'DIUNDUH_MANUAL'),
-        onSuccess: () => onRefresh(),
-      });
+      void api.markInvoiceSent(session, current.id, 'DIUNDUH_MANUAL').catch(() => {});
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal membuat gambar nota.', 'error');
     } finally {
-      window.setTimeout(() => setDownloadingPng(false), 180);
+      setDownloadingPng(false);
     }
   };
 
@@ -294,12 +321,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
         {/* Tombol Aksi Unduh & Kirim */}
         <div className="no-print space-y-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 px-4 sm:px-6 py-3.5">
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
             <button
               type="button"
               disabled={downloadingPng}
               onClick={handleDownloadPng}
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] disabled:opacity-65 transition-colors cursor-pointer"
+              className="col-span-2 sm:col-span-1 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] disabled:opacity-65 transition-colors cursor-pointer"
             >
               {downloadingPng ? (
                 <>
@@ -317,7 +344,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             <button
               type="button"
               onClick={handlePrintPdf}
-              className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <Printer className="h-3.5 w-3.5" />
               <span>Cetak / PDF</span>
@@ -327,7 +354,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               type="button"
               disabled={sendingWa}
               onClick={handleSendViaApp}
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#D91B24] px-3.5 text-xs font-bold text-white hover:bg-[#B5151D] disabled:opacity-65 transition-colors cursor-pointer"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-[#D91B24] px-3.5 text-xs font-bold text-white hover:bg-[#B5151D] disabled:opacity-65 transition-colors cursor-pointer"
             >
               {sendingWa ? (
                 <>
@@ -345,7 +372,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             <button
               type="button"
               onClick={handleOpenWaMe}
-              className="inline-flex h-10 items-center gap-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors cursor-pointer"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               <span>Buka WhatsApp</span>
@@ -354,7 +381,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             <button
               type="button"
               onClick={handleCopyText}
-              className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <Copy className="h-3.5 w-3.5" />
               <span>Salin Teks</span>
@@ -365,7 +392,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 type="button"
                 disabled={uploadingDrive}
                 onClick={handleUploadDrive}
-                className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-65 transition-colors cursor-pointer"
+                className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-65 transition-colors cursor-pointer"
               >
                 {uploadingDrive ? (
                   <>
@@ -436,8 +463,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl bg-slate-50 border border-slate-200 px-4 py-3">
                 <div>
                   <p className="text-[11px] font-bold tracking-wider text-[#D91B24]">KEPADA YTH.</p>
-                  <p className="mt-0.5 text-base sm:text-lg font-bold text-slate-900">
-                    Bapak / Ibu {current.customerName}
+                  <p className="mt-0.5 text-base sm:text-lg font-bold text-slate-900 break-words leading-snug">
+                    {recipientDisplay}
                   </p>
                   <p className="text-xs sm:text-sm text-slate-600 tabular-nums">
                     WA: {formatWaDisplay(current.customerWa)}
@@ -471,20 +498,31 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       const gross = item.grossSubtotal ?? item.qty * item.unitPrice;
                       return (
                         <tr key={`${item.productId}-${idx}`} className={idx % 2 === 1 ? 'bg-slate-50/80' : 'bg-white'}>
-                          <td className="py-2.5 px-3 font-bold text-slate-900">
-                            <div>{item.productName}</div>
+                          <td className="py-2.5 px-3 font-bold text-slate-900 align-top whitespace-normal break-words">
+                            <div className="leading-snug">{item.productName}</div>
+                            {item.addons && item.addons.length > 0 && (
+                              <div className="mt-1 space-y-0.5 text-[11px] font-semibold text-[#1E2D7D] tabular-nums">
+                                {item.addons.map((addon) => (
+                                  <div key={addon.id} className="leading-snug">
+                                    + {addon.name} ({formatNumber(addon.qty)} {addon.unit} × {formatRupiah(addon.unitPrice)} = {formatRupiah(addon.subtotal)})
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                             {itemDisc && (
                               <div className="text-xs font-bold text-[#D91B24] mt-0.5 tabular-nums">{itemDisc}</div>
                             )}
                           </td>
-                          <td className="py-2.5 px-3 text-slate-600">{item.sizeSpec || '-'}</td>
-                          <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                          <td className="py-2.5 px-3 text-slate-600 align-top whitespace-normal break-words leading-snug">
+                            {item.sizeSpec || '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums text-slate-900 whitespace-nowrap align-top">
                             {formatNumber(item.qty)} {item.unit}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap align-top">
                             {formatRupiah(item.unitPrice)}
                           </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap">
+                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums text-slate-900 whitespace-nowrap align-top">
                             {item.discountAmount && item.discountAmount > 0 ? (
                               <div className="leading-tight">
                                 <div className="text-xs font-normal text-slate-400 line-through">
@@ -509,11 +547,11 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                   <p className="text-xs font-bold text-[#1E2D7D]">REKENING PEMBAYARAN</p>
                   {settings.bankAccounts && settings.bankAccounts.length > 0 ? (
                     <div className="space-y-1.5">
-                      {settings.bankAccounts.slice(0, 2).map((bank) => (
+                      {settings.bankAccounts.map((bank) => (
                         <div key={bank.id} className="text-xs sm:text-sm border-b last:border-b-0 border-slate-100 pb-1.5 last:pb-0">
-                          <p className="font-bold text-slate-900">{bank.bankName}</p>
+                          <p className="font-bold text-slate-900 break-words">{bank.bankName}</p>
                           <p className="font-mono font-bold text-[#1E2D7D] tabular-nums">{bank.accountNumber}</p>
-                          <p className="text-xs text-slate-600">a.n. {bank.accountHolder}</p>
+                          <p className="text-xs text-slate-600 break-words">a.n. {bank.accountHolder}</p>
                         </div>
                       ))}
                     </div>
@@ -578,10 +616,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                   {current.notes && (
                     <div>
                       <p className="text-xs font-bold text-[#1E2D7D]">Catatan:</p>
-                      <p className="text-xs sm:text-sm text-slate-600 leading-snug">{current.notes}</p>
+                      <p className="text-xs sm:text-sm text-slate-600 leading-snug whitespace-pre-line break-words">
+                        {current.notes}
+                      </p>
                     </div>
                   )}
-                  <p className="text-xs text-slate-500 leading-snug">{settings.invoiceFooterNote}</p>
+                  <p className="text-xs text-slate-500 leading-snug whitespace-pre-line break-words">
+                    {settings.invoiceFooterNote}
+                  </p>
                 </div>
 
                 <div className="sm:col-span-5 text-center space-y-1">

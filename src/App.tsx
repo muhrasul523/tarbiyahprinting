@@ -8,7 +8,7 @@ import { useThemeAndLayout } from './hooks/useThemeAndLayout';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { AdminLoginPage } from './pages/AdminLoginPage';
 import { PublicLandingPage } from './pages/PublicLandingPage';
-import { api, getSavedSession } from './services/api';
+import { api, getCachedAdminBootstrap, getSavedSession } from './services/api';
 import type { AuthSession } from './types';
 import { applyBrandToDocument, BRAND_UPDATED_EVENT, getCachedBrand, type BrandSnapshot } from './utils/branding';
 
@@ -27,9 +27,8 @@ export default function App() {
   const [session, setSession] = useState<AuthSession | null>(() => getSavedSession());
   const [brand, setBrand] = useState<BrandSnapshot>(() => getCachedBrand());
   const [verifyingSession, setVerifyingSession] = useState<boolean>(() =>
-    Boolean(resolveRouteFromLocation() === 'admin' && getSavedSession())
+    Boolean(resolveRouteFromLocation() === 'admin' && getSavedSession() && !getCachedAdminBootstrap())
   );
-  const [verifyPercent, setVerifyPercent] = useState(35);
 
   const { theme, setTheme, containerWidth, setContainerWidth, containerClass } =
     useThemeAndLayout();
@@ -79,7 +78,7 @@ export default function App() {
     };
   }, []);
 
-  // Verifikasi sesi tersimpan ("Cukup Masuk Sekali Saja") saat ruang kerja dibuka
+  // Verifikasi sesi tersimpan ("Cukup Masuk Sekali Saja") secara senyap di latar belakang bila cache sudah ada
   useEffect(() => {
     if (route !== 'admin') return;
     const saved = getSavedSession();
@@ -90,30 +89,26 @@ export default function App() {
     }
 
     let mounted = true;
-    setVerifyingSession(true);
-    setVerifyPercent(35);
-    const timer = window.setInterval(() => {
-      setVerifyPercent((p) => (p < 90 ? p + 15 : p));
-    }, 160);
+    const hasBootstrapCache = Boolean(getCachedAdminBootstrap());
+    if (!hasBootstrapCache) {
+      setVerifyingSession(true);
+    }
 
     api
       .verifySession()
       .then((verified) => {
         if (mounted) {
-          setVerifyPercent(100);
           setSession(verified);
         }
       })
       .finally(() => {
-        window.clearInterval(timer);
         if (mounted) {
-          window.setTimeout(() => setVerifyingSession(false), 120);
+          setVerifyingSession(false);
         }
       });
 
     return () => {
       mounted = false;
-      window.clearInterval(timer);
     };
   }, [route]);
 
@@ -150,19 +145,19 @@ export default function App() {
                 initial={{ opacity: 0, x: direction * 24 }}
                 animate={{ opacity: 1, x: 0 }}
                 exit={{ opacity: 0, x: direction * -24 }}
-                transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                 className="min-h-screen flex flex-col items-center justify-center px-4 bg-slate-50 dark:bg-[#0B1120]"
               >
                 <div className="w-full max-w-xs rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-7 text-center flex flex-col items-center space-y-4 shadow-sm">
                   <BrandLogo logoDataUrl={brand.logoDataUrl} businessName={brand.businessName} size="md" />
                   <div className="space-y-1">
-                    <p className="text-sm font-extrabold text-slate-900 dark:text-white">{brand.businessName}</p>
+                    <p className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug">{brand.businessName}</p>
                     <div className="flex items-center justify-center gap-2 text-xs">
                       <TypingDots size="sm" className="text-[#1E2D7D] dark:text-blue-400" />
                       <TextShimmer>Memeriksa sesi masuk...</TextShimmer>
                     </div>
                   </div>
-                  <PercentBar percent={verifyPercent} centered compact />
+                  <PercentBar percent={65} centered compact />
                 </div>
               </motion.div>
             )}

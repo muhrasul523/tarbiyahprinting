@@ -60,6 +60,13 @@ export interface ProductVariant {
   price: number;
 }
 
+export interface ProductAddon {
+  id: string;
+  name: string;
+  unit: string;
+  price: number;
+}
+
 export interface Product {
   id: string;
   code: string;
@@ -68,6 +75,7 @@ export interface Product {
   unit: string;
   basePrice: number;
   variants: ProductVariant[];
+  addons?: ProductAddon[];
   minOrder: number;
   leadTime: string;
   description: string;
@@ -79,6 +87,15 @@ export interface Product {
   updatedAt: string;
 }
 
+export interface OrderItemAddon {
+  id: string;
+  name: string;
+  unit: string;
+  unitPrice: number;
+  qty: number;
+  subtotal: number;
+}
+
 export interface OrderItem {
   productId: string;
   productName: string;
@@ -86,6 +103,7 @@ export interface OrderItem {
   qty: number;
   unit: string;
   unitPrice: number;
+  addons?: OrderItemAddon[];
   grossSubtotal?: number;
   discountType?: DiscountType;
   discountValue?: number;
@@ -131,6 +149,7 @@ export interface Invoice {
   version: number;
   paymentStatus: PaymentStatus;
   customerName: string;
+  customerGender?: Gender;
   customerWa: string;
   items: OrderItem[];
   totalQty: number;

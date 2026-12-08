@@ -348,10 +348,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
   };
 
+  const enrichInvoiceGender = useCallback(
+    (inv: Invoice): Invoice => {
+      if (inv.customerGender || !data) return inv;
+      const ord = data.orders.find((o) => o.id === inv.orderId || o.orderCode === inv.orderCode);
+      if (ord?.customerGender) return { ...inv, customerGender: ord.customerGender };
+      const cust = data.customers.find((c) => c.waNumber === inv.customerWa);
+      if (cust?.gender) return { ...inv, customerGender: cust.gender };
+      return inv;
+    },
+    [data]
+  );
+
+  const enrichedSelectedInvoice = useMemo(
+    () => (selectedInvoice ? enrichInvoiceGender(selectedInvoice) : null),
+    [selectedInvoice, enrichInvoiceGender]
+  );
+
   const activeOrderInvoices = useMemo(() => {
-    if (!selectedInvoice || !data) return [];
-    return data.invoices.filter((i) => i.orderId === selectedInvoice.orderId);
-  }, [selectedInvoice, data]);
+    if (!enrichedSelectedInvoice || !data) return [];
+    return data.invoices
+      .filter((i) => i.orderId === enrichedSelectedInvoice.orderId)
+      .map(enrichInvoiceGender);
+  }, [enrichedSelectedInvoice, data, enrichInvoiceGender]);
 
   if (loading && !data) {
     return (
@@ -666,17 +685,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       return (
                         <div
                           key={card.label}
-                          className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3"
+                          className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex flex-col justify-between gap-3"
                         >
-                          <div className={`inline-flex h-10 w-10 items-center justify-center rounded-2xl ${card.iconBg}`}>
+                          <div className={`inline-flex h-10 w-10 items-center justify-center rounded-2xl shrink-0 ${card.iconBg}`}>
                             <Icon className="h-5 w-5" />
                           </div>
-                          <div>
-                            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">{card.label}</p>
-                            <p className="mt-1 font-mono text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tabular-nums truncate">
+                          <div className="min-w-0 space-y-1">
+                            <p className="text-[11px] sm:text-xs font-medium text-slate-500 dark:text-slate-400 leading-snug">
+                              {card.label}
+                            </p>
+                            <p className="font-mono text-base sm:text-xl font-extrabold text-slate-900 dark:text-white tabular-nums break-words">
                               {card.value}
                             </p>
-                            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums leading-snug">
                               {card.sub}
                             </p>
                           </div>
@@ -707,57 +728,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
-                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 flex flex-col justify-between gap-1">
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 leading-snug">
                           Pemasukan Bulan Ini
                         </p>
-                        <p className="mt-1 font-mono text-base font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                        <p className="font-mono text-base font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
                           {formatRupiah(salesOverview.thisMonthRevenue)}
                         </p>
-                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums leading-snug">
                           {formatNumber(salesOverview.thisMonthOrders)} transaksi selesai
                         </p>
                       </div>
 
-                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
-                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                          <Layers className="h-3.5 w-3.5 text-[#1E2D7D] dark:text-blue-400" />
-                          Kategori Paling Banyak Dibeli
+                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 flex flex-col justify-between gap-1">
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-start gap-1.5 leading-snug">
+                          <Layers className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[#1E2D7D] dark:text-blue-400" />
+                          <span>Kategori Paling Banyak Dibeli</span>
                         </p>
-                        <p className="mt-1 text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                        <p className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
                           {salesOverview.topCategoryByQty?.category || 'Belum ada data'}
                         </p>
-                        <p className="mt-0.5 font-mono text-[11px] text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                        <p className="font-mono text-[11px] text-[#1E2D7D] dark:text-blue-300 tabular-nums">
                           {salesOverview.topCategoryByQty
                             ? `${formatNumber(salesOverview.topCategoryByQty.qty)} item terjual`
                             : '-'}
                         </p>
                       </div>
 
-                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
-                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                          <Award className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                          Kategori Terbanyak Menghasilkan
+                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 flex flex-col justify-between gap-1">
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-start gap-1.5 leading-snug">
+                          <Award className="h-3.5 w-3.5 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          <span>Kategori Terbanyak Menghasilkan</span>
                         </p>
-                        <p className="mt-1 text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                        <p className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
                           {salesOverview.topCategoryByRevenue?.category || 'Belum ada data'}
                         </p>
-                        <p className="mt-0.5 font-mono text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums">
+                        <p className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400 tabular-nums">
                           {salesOverview.topCategoryByRevenue
                             ? formatRupiah(salesOverview.topCategoryByRevenue.revenue)
                             : '-'}
                         </p>
                       </div>
 
-                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
-                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                          <Package className="h-3.5 w-3.5 text-[#D91B24] dark:text-rose-400" />
-                          Produk Penghasil Tertinggi
+                      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 flex flex-col justify-between gap-1">
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-start gap-1.5 leading-snug">
+                          <Package className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[#D91B24] dark:text-rose-400" />
+                          <span>Produk Penghasil Tertinggi</span>
                         </p>
-                        <p className="mt-1 text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                        <p className="text-sm font-extrabold text-slate-900 dark:text-white leading-snug">
                           {salesOverview.topProduct?.name || 'Belum ada data'}
                         </p>
-                        <p className="mt-0.5 font-mono text-[11px] text-[#D91B24] dark:text-rose-400 tabular-nums">
+                        <p className="font-mono text-[11px] text-[#D91B24] dark:text-rose-400 tabular-nums">
                           {salesOverview.topProduct
                             ? `${formatRupiah(salesOverview.topProduct.revenue)} (${formatNumber(salesOverview.topProduct.qty)} item)`
                             : '-'}
@@ -1304,10 +1325,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* MODAL PRATINJAU & KIRIM NOTA */}
       <AnimatePresence>
-        {selectedInvoice && data && (
+        {enrichedSelectedInvoice && data && (
           <InvoiceModal
-            invoice={selectedInvoice}
-            allOrderInvoices={activeOrderInvoices.length ? activeOrderInvoices : [selectedInvoice]}
+            invoice={enrichedSelectedInvoice}
+            allOrderInvoices={activeOrderInvoices.length ? activeOrderInvoices : [enrichedSelectedInvoice]}
             settings={safeSettings}
             session={session}
             onClose={() => setSelectedInvoice(null)}

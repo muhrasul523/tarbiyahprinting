@@ -28,6 +28,7 @@ import type {
   Gender,
   Order,
   OrderItem,
+  OrderItemAddon,
   Product,
   PublicOrderRecord,
   PublicProfile,
@@ -37,6 +38,7 @@ import { api, getCachedPublicBootstrap, type WaDispatchStatus } from '../service
 import {
   BRAND_IMAGES,
   buildWaMeUrl,
+  computeOrderItemPricing,
   formatDateId,
   formatDateTimeId,
   formatGenderLabel,
@@ -71,6 +73,7 @@ interface CartRow {
   qty: number;
   unit: string;
   unitPrice: number;
+  addons: OrderItemAddon[];
 }
 
 const RECENT_LOOKUP_KEY = 'tp_public_recent_lookups_v1';
@@ -208,6 +211,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
           qty: Math.max(1, first.minOrder || 1),
           unit: first.unit,
           unitPrice: firstVar?.price ?? first.basePrice,
+          addons: [],
         },
       ]);
     }
@@ -300,6 +304,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       qty: Math.max(1, product.minOrder || 1),
       unit: product.unit,
       unitPrice: chosenVar?.price ?? product.basePrice,
+      addons: [],
     };
     setCartRows((prev) => {
       if (prev.length === 1 && prev[0].rowId === 'row-initial') {
@@ -327,6 +332,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         qty: Math.max(1, fallback.minOrder || 1),
         unit: fallback.unit,
         unitPrice: firstVar?.price ?? fallback.basePrice,
+        addons: [],
       },
     ]);
   };
@@ -346,6 +352,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
               qty: Math.max(1, prod.minOrder || 1),
               unit: prod.unit,
               unitPrice: firstVar?.price ?? prod.basePrice,
+              addons: [],
             }
           : row
       )
@@ -368,16 +375,56 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
     );
   };
 
+  const handleToggleRowAddon = (
+    rowId: string,
+    addon: { id: string; name: string; unit: string; price: number },
+    checked: boolean
+  ) => {
+    setCartRows((prev) =>
+      prev.map((row) => {
+        if (row.rowId !== rowId) return row;
+        const nextAddons: OrderItemAddon[] = checked
+          ? [
+              ...row.addons.filter((a) => a.id !== addon.id),
+              {
+                id: addon.id,
+                name: addon.name,
+                unit: addon.unit,
+                qty: 1,
+                unitPrice: addon.price,
+                subtotal: addon.price,
+              },
+            ]
+          : row.addons.filter((a) => a.id !== addon.id);
+        return { ...row, addons: nextAddons };
+      })
+    );
+  };
+
+  const handleUpdateRowAddonQty = (rowId: string, addonId: string, rawQty: number) => {
+    const qty = Math.max(1, Math.round(rawQty || 1));
+    setCartRows((prev) =>
+      prev.map((row) => {
+        if (row.rowId !== rowId) return row;
+        return {
+          ...row,
+          addons: row.addons.map((a) => (a.id === addonId ? { ...a, qty, subtotal: qty * a.unitPrice } : a)),
+        };
+      })
+    );
+  };
+
   const handleRemoveRow = (rowId: string) => {
     setCartRows((prev) => (prev.length > 1 ? prev.filter((r) => r.rowId !== rowId) : prev));
   };
 
   const orderTotals = useMemo(() => {
     const totalQty = cartRows.reduce((sum, r) => sum + Math.max(1, Number(r.qty || 1)), 0);
-    const grandTotal = cartRows.reduce(
-      (sum, r) => sum + Math.max(1, Number(r.qty || 1)) * Math.max(0, Number(r.unitPrice || 0)),
-      0
-    );
+    const grandTotal = cartRows.reduce((sum, r) => {
+      const base = Math.max(1, Number(r.qty || 1)) * Math.max(0, Number(r.unitPrice || 0));
+      const addonsTotal = (r.addons || []).reduce((aSum, a) => aSum + Math.max(0, Number(a.subtotal || 0)), 0);
+      return sum + base + addonsTotal;
+    }, 0);
     return { totalQty, grandTotal };
   }, [cartRows]);
 
@@ -404,15 +451,15 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
       const prod = productMap.get(row.productId);
       const qty = Math.max(1, Number(row.qty || 1));
       const unitPrice = Math.max(0, Number(row.unitPrice || 0));
-      return {
+      return computeOrderItemPricing({
         productId: row.productId,
         productName: prod?.name || 'Produk Percetakan Custom',
         sizeSpec: row.sizeSpec.trim() || row.variantLabel || 'Standar',
         qty,
         unit: row.unit || prod?.unit || 'pcs',
         unitPrice,
-        subtotal: qty * unitPrice,
-      };
+        addons: row.addons || [],
+      });
     });
 
     setSubmitting(true);
@@ -461,9 +508,13 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
         `Nomor WA: ${submittedOrder.customerWa}`,
         ``,
         `Rincian Produk:`,
-        ...submittedOrder.items.map(
-          (it, idx) => `${idx + 1}. ${it.productName} (${it.sizeSpec}) — ${it.qty} ${it.unit}`
-        ),
+        ...submittedOrder.items.map((it, idx) => {
+          const addonText =
+            it.addons && it.addons.length > 0
+              ? ` [+ ${it.addons.map((a) => `${a.name} ${a.qty} ${a.unit}`).join(', ')}]`
+              : '';
+          return `${idx + 1}. ${it.productName} (${it.sizeSpec}) — ${it.qty} ${it.unit}${addonText}`;
+        }),
         `Perkiraan Total: *${formatRupiah(submittedOrder.grandTotal)}*`,
         submittedOrder.notes ? `Catatan: ${submittedOrder.notes}` : '',
         ``,
@@ -579,7 +630,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                 Pilih langsung dari katalog patokan harga transparan kami—mulai dari spanduk, buku agenda, stiker kemasan, hingga mug dan tumbler grafir. Pesan mandiri dan pantau status pengerjaan langsung dari ponsel.
               </p>
 
-              <div className="mt-7 flex flex-wrap items-center gap-3">
+              <div className="mt-7 grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-3">
                 <a
                   href="#pesan-mandiri"
                   className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-[#D91B24] px-6 py-3 text-sm font-bold text-white hover:bg-[#B5151D] transition-colors whitespace-nowrap"
@@ -596,7 +647,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                 </a>
               </div>
 
-              <div className="mt-7 flex flex-wrap items-center gap-3.5 text-xs text-slate-500 dark:text-slate-400">
+              <div className="mt-7 flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400">
                 <span>Estimasi harga otomatis</span>
                 <span aria-hidden="true">·</span>
                 <span>Nota resmi terbit saat selesai</span>
@@ -626,19 +677,21 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
           </div>
 
           {/* 4 Keunggulan Utama */}
-          <div className="mt-10 grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4 pt-8 border-t border-slate-200/80 dark:border-slate-800">
+          <div className="mt-10 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 pt-8 border-t border-slate-200/80 dark:border-slate-800">
             {[
               { value: '1–5 Hari', label: 'Perkiraan Pengerjaan', detail: 'Menyesuaikan jenis & jumlah cetak' },
               { value: '100% Jelas', label: 'Patokan Harga Awal', detail: 'Terbuka per satuan dan bahan' },
               { value: 'Nota Resmi', label: 'Otomatis Saat Selesai', detail: 'Rincian transaksi & diskon tercatat rapi' },
               { value: profile.city, label: 'Ambil atau Antar', detail: 'Ambil langsung di toko atau kurir' },
             ].map((stat) => (
-              <div key={stat.label} className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 sm:p-5">
-                <p className="text-lg sm:text-xl font-extrabold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+              <div key={stat.label} className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-3.5 sm:p-5 flex flex-col justify-between">
+                <p className="text-base sm:text-xl font-extrabold text-[#1E2D7D] dark:text-blue-300 tabular-nums leading-snug">
                   {stat.value}
                 </p>
-                <p className="mt-1 text-xs sm:text-sm font-bold text-slate-900 dark:text-white">{stat.label}</p>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{stat.detail}</p>
+                <div className="mt-1.5">
+                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-snug">{stat.label}</p>
+                  <p className="mt-0.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 leading-snug">{stat.detail}</p>
+                </div>
               </div>
             ))}
           </div>
@@ -755,9 +808,9 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                             key={v.label}
                             type="button"
                             onClick={() => handleSelectCatalogProduct(product, idx)}
-                            className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors cursor-pointer"
+                            className="flex w-full items-start justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors cursor-pointer"
                           >
-                            <span className="text-slate-700 dark:text-slate-300 truncate">{v.label}</span>
+                            <span className="text-slate-700 dark:text-slate-300 leading-snug">{v.label}</span>
                             <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums shrink-0">
                               {formatRupiah(v.price)}
                             </span>
@@ -769,6 +822,24 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                           <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
                             {formatRupiah(product.basePrice)} / {product.unit}
                           </span>
+                        </div>
+                      )}
+
+                      {product.addons && product.addons.length > 0 && (
+                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                          <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                            Tambahan / Add-On Tersedia:
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {product.addons.map((addon) => (
+                              <span
+                                key={addon.id}
+                                className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-300 tabular-nums"
+                              >
+                                + {addon.name}: {formatRupiah(addon.price)}/{addon.unit}
+                              </span>
+                            ))}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1003,11 +1074,22 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                           <div className="space-y-1.5 border-t border-slate-200/80 dark:border-slate-800 pt-3">
                             {ord.items.map((it, idx) => (
                               <div key={idx} className="flex items-start justify-between gap-3 text-xs">
-                                <div className="min-w-0">
-                                  <p className="font-semibold text-slate-800 dark:text-slate-200">{it.productName}</p>
-                                  <p className="text-slate-500 dark:text-slate-400">
+                                <div className="min-w-0 space-y-0.5">
+                                  <p className="font-semibold text-slate-800 dark:text-slate-200 leading-snug">
+                                    {it.productName}
+                                  </p>
+                                  <p className="text-slate-500 dark:text-slate-400 leading-snug">
                                     {it.sizeSpec} · {formatNumber(it.qty)} {it.unit}
                                   </p>
+                                  {it.addons && it.addons.length > 0 && (
+                                    <div className="space-y-0.5 text-[11px] font-semibold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                                      {it.addons.map((addon) => (
+                                        <p key={addon.id}>
+                                          + {addon.name} ({formatNumber(addon.qty)} {addon.unit} × {formatRupiah(addon.unitPrice)})
+                                        </p>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                                 <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
                                   {formatRupiah(it.subtotal)}
@@ -1407,32 +1489,100 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
                                   />
                                 </div>
 
-                                <div className="sm:col-span-3">
-                                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                                    Jumlah ({row.unit})
-                                  </label>
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    value={row.qty}
-                                    onChange={(e) =>
-                                      setCartRows((prev) =>
-                                        prev.map((r) =>
-                                          r.rowId === row.rowId ? { ...r, qty: Math.max(1, Number(e.target.value || 1)) } : r
+                                <div className="grid grid-cols-2 sm:grid-cols-6 sm:col-span-6 gap-3 items-end">
+                                  <div className="sm:col-span-3">
+                                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                                      Jumlah ({row.unit})
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      value={row.qty}
+                                      onChange={(e) =>
+                                        setCartRows((prev) =>
+                                          prev.map((r) =>
+                                            r.rowId === row.rowId ? { ...r, qty: Math.max(1, Number(e.target.value || 1)) } : r
+                                          )
                                         )
-                                      )
-                                    }
-                                    className="w-full h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
-                                  />
-                                </div>
+                                      }
+                                      className="w-full h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#1E2D7D]/30"
+                                    />
+                                  </div>
 
-                                <div className="sm:col-span-3 text-right">
-                                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Estimasi Harga</p>
-                                  <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums py-2">
-                                    {formatRupiah(row.qty * row.unitPrice)}
-                                  </p>
+                                  <div className="sm:col-span-3 text-right">
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Estimasi Harga</p>
+                                    <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums py-2.5">
+                                      {formatRupiah(
+                                        row.qty * row.unitPrice +
+                                          (row.addons || []).reduce((s, a) => s + a.subtotal, 0)
+                                      )}
+                                    </p>
+                                  </div>
                                 </div>
                               </div>
+
+                              {selectedProd && selectedProd.addons && selectedProd.addons.length > 0 && (
+                                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                    Tambahan / Add-On Opsional (Sesuai Kebutuhan)
+                                  </p>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    {selectedProd.addons.map((addon) => {
+                                      const activeAddon = (row.addons || []).find((a) => a.id === addon.id);
+                                      return (
+                                        <div
+                                          key={addon.id}
+                                          className={`rounded-xl border px-3 py-2.5 text-xs transition-colors ${
+                                            activeAddon
+                                              ? 'border-[#1E2D7D] bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-500/60'
+                                              : 'border-slate-200 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-950/40'
+                                          }`}
+                                        >
+                                          <label className="flex items-start justify-between gap-2 cursor-pointer">
+                                            <span className="flex items-start gap-2 min-w-0">
+                                              <input
+                                                type="checkbox"
+                                                checked={Boolean(activeAddon)}
+                                                onChange={(e) =>
+                                                  handleToggleRowAddon(row.rowId, addon, e.target.checked)
+                                                }
+                                                className="mt-0.5 h-4 w-4 rounded accent-[#1E2D7D] shrink-0"
+                                              />
+                                              <span className="font-semibold text-slate-800 dark:text-slate-200 leading-snug">
+                                                {addon.name}
+                                              </span>
+                                            </span>
+                                            <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums shrink-0">
+                                              {formatRupiah(addon.price)}/{addon.unit}
+                                            </span>
+                                          </label>
+
+                                          {activeAddon && (
+                                            <div className="mt-2 flex items-center justify-between gap-2 pl-6">
+                                              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                                Jumlah ({addon.unit})
+                                              </span>
+                                              <input
+                                                type="number"
+                                                min={1}
+                                                value={activeAddon.qty}
+                                                onChange={(e) =>
+                                                  handleUpdateRowAddonQty(
+                                                    row.rowId,
+                                                    addon.id,
+                                                    Number(e.target.value || 1)
+                                                  )
+                                                }
+                                                className="w-20 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-right font-mono text-xs font-bold tabular-nums"
+                                              />
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           );
                         })}

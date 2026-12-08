@@ -626,17 +626,19 @@ export const ReportsTab: React.FC<ReportsTabProps> = ({ orders, products, catego
           return (
             <div
               key={card.label}
-              className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-2.5"
+              className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex flex-col justify-between gap-2.5"
             >
-              <div className={`inline-flex h-10 w-10 items-center justify-center rounded-2xl ${card.tone}`}>
+              <div className={`inline-flex h-10 w-10 items-center justify-center rounded-2xl shrink-0 ${card.tone}`}>
                 <Icon className="h-5 w-5" />
               </div>
-              <div>
-                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">{card.label}</p>
-                <p className="mt-1 font-mono text-base sm:text-xl font-extrabold text-slate-900 dark:text-white tabular-nums truncate">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 leading-snug line-clamp-2">
+                  {card.label}
+                </p>
+                <p className="mt-1 font-mono text-base sm:text-xl font-extrabold text-slate-900 dark:text-white tabular-nums break-words">
                   {card.value}
                 </p>
-                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums leading-snug line-clamp-2">
                   {card.sub}
                 </p>
               </div>
@@ -756,10 +758,10 @@ export const ReportsTab: React.FC<ReportsTabProps> = ({ orders, products, catego
             <div className="space-y-3">
               {categoryStats.byQty.map((cat, idx) => (
                 <div key={cat.category} className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-start justify-between gap-2 text-xs">
+                    <div className="flex items-start gap-2 min-w-0">
                       <span
-                        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-lg font-mono text-[11px] font-extrabold ${
+                        className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-lg font-mono text-[11px] font-extrabold ${
                           idx === 0
                             ? 'bg-[#1E2D7D] text-white'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
@@ -767,7 +769,7 @@ export const ReportsTab: React.FC<ReportsTabProps> = ({ orders, products, catego
                       >
                         {idx + 1}
                       </span>
-                      <span className="font-bold text-slate-900 dark:text-white truncate">{cat.category}</span>
+                      <span className="font-bold text-slate-900 dark:text-white leading-snug">{cat.category}</span>
                     </div>
                     <span className="font-mono font-extrabold text-[#1E2D7D] dark:text-blue-300 tabular-nums shrink-0">
                       {formatNumber(cat.qty)} item ({cat.orderCount} order)
@@ -802,10 +804,10 @@ export const ReportsTab: React.FC<ReportsTabProps> = ({ orders, products, catego
             <div className="space-y-3">
               {categoryStats.byRevenue.map((cat, idx) => (
                 <div key={cat.category} className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-start justify-between gap-2 text-xs">
+                    <div className="flex items-start gap-2 min-w-0">
                       <span
-                        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-lg font-mono text-[11px] font-extrabold ${
+                        className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-lg font-mono text-[11px] font-extrabold ${
                           idx === 0
                             ? 'bg-emerald-600 text-white'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
@@ -813,7 +815,7 @@ export const ReportsTab: React.FC<ReportsTabProps> = ({ orders, products, catego
                       >
                         {idx + 1}
                       </span>
-                      <span className="font-bold text-slate-900 dark:text-white truncate">{cat.category}</span>
+                      <span className="font-bold text-slate-900 dark:text-white leading-snug">{cat.category}</span>
                     </div>
                     <span className="font-mono font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
                       {formatRupiah(cat.revenue)} ({cat.sharePct}%)

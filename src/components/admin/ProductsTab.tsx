@@ -16,6 +16,7 @@ import type {
   CatalogCategoryItem,
   CatalogUnitItem,
   Product,
+  ProductAddon,
   ProductVariant,
 } from '../../types';
 import { formatNumber, formatRupiah, getProductImage } from '../../utils/formatters';
@@ -66,6 +67,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
 
   const [editing, setEditing] = useState<(Partial<Product> & { imageDataUrl?: string; clearImage?: boolean }) | null>(null);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
+  const [addons, setAddons] = useState<ProductAddon[]>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [cropFile, setCropFile] = useState<File | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -126,6 +128,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
     if (prod) {
       setEditing({ ...prod });
       setVariants(prod.variants.length ? prod.variants.map((v) => ({ ...v })) : []);
+      setAddons(prod.addons?.length ? prod.addons.map((a) => ({ ...a })) : []);
     } else {
       const defaultCat = managedCategories[0]?.name || 'Souvenir Custom';
       const defaultUnit = managedUnits[0]?.name || 'pcs';
@@ -144,6 +147,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
         sortOrder: products.length + 1,
       });
       setVariants([]);
+      setAddons([]);
     }
   };
 
@@ -165,10 +169,19 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
       return;
     }
     const cleanVariants = variants.filter((v) => v.label.trim());
+    const cleanAddons: ProductAddon[] = addons
+      .filter((a) => a.name.trim())
+      .map((a, idx) => ({
+        id: a.id || `ADD-${Date.now().toString(36)}-${idx + 1}`,
+        name: a.name.trim(),
+        unit: a.unit.trim() || 'pcs',
+        price: Math.max(0, Math.round(Number(a.price || 0))),
+      }));
     const payload = {
       ...editing,
       imageKey: editing.imageKey || inferFallbackImageKey(editing.category || ''),
       variants: cleanVariants,
+      addons: cleanAddons,
     };
     const prodName = editing.name.trim();
     setEditing(null);
@@ -291,23 +304,36 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
                       {prod.isActive ? 'Tampil di Katalog' : 'Disembunyikan'}
                     </span>
                   </div>
-                  <h3 className="mt-0.5 text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                  <h3 className="mt-0.5 text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2">
                     {prod.name}
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums leading-snug">
                     Harga satuan:{' '}
                     <strong className="font-mono text-slate-900 dark:text-slate-100">{formatRupiah(prod.basePrice)}</strong> /{' '}
                     {prod.unit}
                     {prod.variants.length > 0 ? ` · ${formatNumber(prod.variants.length)} pilihan ukuran/bahan` : ''}
+                    {prod.addons && prod.addons.length > 0 ? ` · ${formatNumber(prod.addons.length)} add-on` : ''}
                   </p>
+                  {prod.addons && prod.addons.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {prod.addons.map((addon) => (
+                        <span
+                          key={addon.id}
+                          className="inline-flex items-center rounded-lg bg-blue-50 dark:bg-blue-950/50 px-2 py-0.5 text-[11px] font-semibold text-[#1E2D7D] dark:text-blue-300 tabular-nums"
+                        >
+                          + {addon.name} ({formatRupiah(addon.price)}/{addon.unit})
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => handleToggleActive(prod)}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <Power className="h-3.5 w-3.5" />
                   <span>{prod.isActive ? 'Nonaktifkan' : 'Aktifkan'}</span>
@@ -315,7 +341,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
                 <button
                   type="button"
                   onClick={() => openModal(prod)}
-                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#1E2D7D] px-3 text-xs font-bold text-white hover:bg-[#15205B] cursor-pointer"
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#1E2D7D] px-3.5 text-xs font-bold text-white hover:bg-[#15205B] cursor-pointer"
                 >
                   <Edit3 className="h-3.5 w-3.5" />
                   <span>Ubah</span>
@@ -324,7 +350,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
                   type="button"
                   onClick={() => handleDelete(prod)}
                   aria-label={`Hapus ${prod.name}`}
-                  className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-[#D91B24] cursor-pointer"
+                  className="inline-flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-[#D91B24] cursor-pointer"
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
@@ -475,6 +501,117 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
                       className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 font-mono text-sm font-bold tabular-nums"
                     />
                   </div>
+                </div>
+
+                {/* Add-On / Tambahan Opsional Produk */}
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                        Add-On / Tambahan Opsional ({addons.length})
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                        Contoh untuk Spanduk: Cincin / Mata Ayam Rp 1.000 per pcs, Selongsong Bambu Rp 5.000 per sisi.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAddons((prev) => [
+                          ...prev,
+                          {
+                            id: `ADD-${Date.now().toString(36)}-${prev.length + 1}`,
+                            name: '',
+                            unit: 'pcs',
+                            price: 1000,
+                          },
+                        ])
+                      }
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Tambah Add-On</span>
+                    </button>
+                  </div>
+
+                  {addons.length === 0 ? (
+                    <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                      Belum ada add-on. Klik Tambah Add-On jika produk ini memiliki pilihan tambahan berbayar.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {addons.map((addon, idx) => (
+                        <div
+                          key={addon.id || idx}
+                          className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-2.5"
+                        >
+                          <div className="sm:col-span-5">
+                            <label className="block text-[10px] font-semibold text-slate-500 mb-0.5 sm:hidden">
+                              Nama Add-On
+                            </label>
+                            <input
+                              type="text"
+                              value={addon.name}
+                              onChange={(e) =>
+                                setAddons((prev) =>
+                                  prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row))
+                                )
+                              }
+                              placeholder="Mis. Cincin / Mata Ayam"
+                              className="w-full h-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs sm:text-sm"
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-6 sm:col-span-6 gap-2">
+                            <div className="sm:col-span-2">
+                              <label className="block text-[10px] font-semibold text-slate-500 mb-0.5 sm:hidden">
+                                Satuan
+                              </label>
+                              <input
+                                type="text"
+                                value={addon.unit}
+                                onChange={(e) =>
+                                  setAddons((prev) =>
+                                    prev.map((row, i) => (i === idx ? { ...row, unit: e.target.value } : row))
+                                  )
+                                }
+                                placeholder="pcs"
+                                className="w-full h-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 text-xs sm:text-sm"
+                              />
+                            </div>
+                            <div className="sm:col-span-4">
+                              <label className="block text-[10px] font-semibold text-slate-500 mb-0.5 sm:hidden">
+                                Harga (Rp)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                value={addon.price}
+                                onChange={(e) =>
+                                  setAddons((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx ? { ...row, price: Math.max(0, Number(e.target.value || 0)) } : row
+                                    )
+                                  )
+                                }
+                                placeholder="Harga (Rp)"
+                                className="w-full h-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 font-mono text-xs sm:text-sm tabular-nums"
+                              />
+                            </div>
+                          </div>
+                          <div className="sm:col-span-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => setAddons((prev) => prev.filter((_, i) => i !== idx))}
+                              aria-label="Hapus add-on"
+                              className="h-10 w-10 inline-flex items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Baris 4: Foto Produk 1:1 (Google Drive) */}

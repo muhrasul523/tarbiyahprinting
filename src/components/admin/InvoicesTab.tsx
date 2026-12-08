@@ -89,10 +89,10 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({ invoices, onOpenInvoic
                     <span aria-hidden="true">·</span>
                     <span>{formatDateTimeId(inv.issuedAt)}</span>
                   </div>
-                  <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                  <p className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2">
                     {inv.customerName}
                   </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums leading-snug">
                     {formatWaDisplay(inv.customerWa)} · {formatNumber(inv.totalQty)} item · Kode {inv.orderCode}
                   </p>
                 </div>
@@ -113,7 +113,7 @@ export const InvoicesTab: React.FC<InvoicesTabProps> = ({ invoices, onOpenInvoic
                   <button
                     type="button"
                     onClick={() => onOpenInvoice(inv)}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#1E2D7D] px-3.5 text-xs font-bold text-white hover:bg-[#15205B] transition-colors whitespace-nowrap cursor-pointer"
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#1E2D7D] px-3.5 text-xs font-bold text-white hover:bg-[#15205B] transition-colors whitespace-nowrap cursor-pointer"
                   >
                     <FileText className="h-3.5 w-3.5" />
                     <span>Lihat &amp; Unduh</span>

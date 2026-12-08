@@ -1,4 +1,4 @@
-import type { DiscountType, Gender, OrderItem, OrderStatus, PaymentStatus } from '../types';
+import type { DiscountType, Gender, OrderItem, OrderItemAddon, OrderStatus, PaymentStatus } from '../types';
 
 export const BRAND_IMAGES = {
   hero: '/src/assets/images/hero_tarbiyah_printing_1796376756046.jpg',
@@ -133,6 +133,19 @@ export function formatGenderLabel(gender?: Gender | string): string {
   if (norm === 'LAKI_LAKI') return 'Laki-laki';
   if (norm === 'PEREMPUAN') return 'Perempuan';
   return 'Belum diisi';
+}
+
+export function formatRecipientDisplay(name: string, gender?: Gender | string): string {
+  const clean = String(name || '').trim();
+  if (!clean) return '-';
+  const norm = normalizeGender(gender);
+  if (norm === 'LAKI_LAKI') {
+    return /^(bapak|pak|ust\.?|ustadz|h\.)\b/i.test(clean) ? clean : `Bapak ${clean}`;
+  }
+  if (norm === 'PEREMPUAN') {
+    return /^(ibu|bu|ustadzah|hj\.)\b/i.test(clean) ? clean : `Ibu ${clean}`;
+  }
+  return clean;
 }
 
 export function formatRupiah(amount: number): string {
@@ -330,10 +343,33 @@ export function normalizeDiscountType(raw?: string): DiscountType {
   return 'NONE';
 }
 
+export function normalizeOrderItemAddons(rawAddons?: Partial<OrderItemAddon>[]): OrderItemAddon[] {
+  if (!Array.isArray(rawAddons)) return [];
+  return rawAddons
+    .map((a, idx) => {
+      const name = String(a?.name || '').trim();
+      if (!name) return null;
+      const unit = String(a?.unit || 'pcs').trim() || 'pcs';
+      const unitPrice = Math.max(0, Math.round(Number(a?.unitPrice || 0)));
+      const qty = Math.max(1, Math.round(Number(a?.qty || 1)));
+      return {
+        id: String(a?.id || `ADD-${idx + 1}`).trim(),
+        name,
+        unit,
+        unitPrice,
+        qty,
+        subtotal: qty * unitPrice,
+      };
+    })
+    .filter((a): a is OrderItemAddon => a !== null);
+}
+
 export function computeOrderItemPricing(raw: Partial<OrderItem>): OrderItem {
   const qty = Math.max(1, Math.round(Number(raw.qty || 1)));
   const unitPrice = Math.max(0, Math.round(Number(raw.unitPrice || 0)));
-  const grossSubtotal = qty * unitPrice;
+  const addons = normalizeOrderItemAddons(raw.addons);
+  const addonsTotal = addons.reduce((sum, a) => sum + a.subtotal, 0);
+  const grossSubtotal = qty * unitPrice + addonsTotal;
 
   let discountType = normalizeDiscountType(raw.discountType);
   let discountValue = Math.max(0, Number(raw.discountValue || 0));
@@ -374,6 +410,7 @@ export function computeOrderItemPricing(raw: Partial<OrderItem>): OrderItem {
     qty,
     unit: String(raw.unit || 'pcs'),
     unitPrice,
+    ...(addons.length > 0 ? { addons } : {}),
     grossSubtotal,
     discountType,
     discountValue,

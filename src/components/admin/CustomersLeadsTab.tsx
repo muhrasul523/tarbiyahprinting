@@ -463,17 +463,19 @@ export const CustomersLeadsTab: React.FC<CustomersLeadsTabProps> = ({
           return (
             <div
               key={item.label}
-              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center gap-3"
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 flex items-start gap-3"
             >
               <div className={`flex h-10 w-10 items-center justify-center rounded-xl shrink-0 ${item.tone}`}>
                 <Icon className="h-5 w-5" />
               </div>
-              <div className="min-w-0">
-                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">{item.label}</p>
-                <p className="font-mono text-lg font-extrabold text-slate-900 dark:text-white tabular-nums">
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 leading-snug line-clamp-2">
+                  {item.label}
+                </p>
+                <p className="mt-0.5 font-mono text-base sm:text-lg font-extrabold text-slate-900 dark:text-white tabular-nums">
                   {item.value}
                 </p>
-                <p className="text-[10px] text-slate-400 truncate">{item.sub}</p>
+                <p className="mt-0.5 text-[10px] text-slate-400 leading-snug line-clamp-2">{item.sub}</p>
               </div>
             </div>
           );

@@ -50,12 +50,12 @@ var TP_HEADERS = {
   ],
   Products: [
     'id', 'code', 'name', 'category', 'unit', 'base_price',
-    'variants_json', 'min_order', 'lead_time', 'description',
+    'variants_json', 'addons_json', 'min_order', 'lead_time', 'description',
     'image_key', 'image_url', 'image_file_id', 'is_active', 'sort_order', 'updated_at'
   ],
   Invoices: [
     'id', 'invoice_number', 'order_id', 'order_code', 'version',
-    'payment_status', 'customer_name', 'customer_wa', 'items_json',
+    'payment_status', 'customer_name', 'customer_gender', 'customer_wa', 'items_json',
     'total_qty', 'subtotal', 'discount_type', 'discount_value', 'discount',
     'grand_total', 'paid_amount', 'remaining_amount',
     'issued_at', 'issued_by', 'drive_file_id', 'drive_file_url',
@@ -291,8 +291,12 @@ function seedInitialData_(ss) {
           { label: 'Flexi Korea 340gr (Tebal)', price: 38000 },
           { label: 'Flexi Korcin 440gr (Premium)', price: 52000 }
         ]),
+        addons_json: JSON.stringify([
+          { id: 'ADD-CINCIN', name: 'Cincin / Mata Ayam', unit: 'pcs', price: 1000 },
+          { id: 'ADD-SELONGSONG', name: 'Selongsong Bambu', unit: 'sisi', price: 5000 }
+        ]),
         min_order: 1, lead_time: '1 Hari Kerja',
-        description: 'Cetak spanduk outdoor resolusi tinggi, warna tajam, gratis mata ayam & finishing lipat pinggir.',
+        description: 'Cetak spanduk outdoor resolusi tinggi, warna tajam, opsi finishing cincin/mata ayam & selongsong.',
         image_key: 'spanduk', is_active: 'TRUE', sort_order: 1, updated_at: nowIso_()
       },
       {
@@ -314,6 +318,9 @@ function seedInitialData_(ss) {
           { label: 'Mug Putih Standar SNI (Box)', price: 22000 },
           { label: 'Mug Warna Dalam (Navy / Merah)', price: 28000 },
           { label: 'Mug Bunglon / Magic Print', price: 42000 }
+        ]),
+        addons_json: JSON.stringify([
+          { id: 'ADD-PITA', name: 'Box Kado + Pita', unit: 'pcs', price: 3500 }
         ]),
         min_order: 12, lead_time: '2-3 Hari Kerja',
         description: 'Mug keramik lapisan coating sublimasi premium, awet dicuci, cocok untuk seminar, sekolah, & hadiah.',
@@ -374,6 +381,9 @@ function seedInitialData_(ss) {
           { label: 'Stiker Chromo A3+ + Kiss Cut', price: 12000 },
           { label: 'Stiker Vinyl Anti Air A3+ + Cut', price: 18500 },
           { label: 'Box Kemasan Ivory 300gr Laminasi', price: 3200 }
+        ]),
+        addons_json: JSON.stringify([
+          { id: 'ADD-LAMINASI', name: 'Laminasi Glossy / Doff', unit: 'lembar A3+', price: 3000 }
         ]),
         min_order: 5, lead_time: '1-2 Hari Kerja',
         description: 'Stiker label makanan, minuman, kosmetik, dan kemasan box custom tahan lama dengan potong pola presisi.',
@@ -679,6 +689,27 @@ function handleCheckLoginAccount_(data) {
   };
 }
 
+function getSessionAdminRev_() {
+  try {
+    return CacheService.getScriptCache().get('tp_admin_rev') || '1';
+  } catch (e) {
+    return '1';
+  }
+}
+
+function bumpSessionAdminRev_() {
+  try {
+    CacheService.getScriptCache().put('tp_admin_rev', String(new Date().getTime()), 21600);
+  } catch (e) {}
+}
+
+function clearSessionCache_(token) {
+  if (!token) return;
+  try {
+    CacheService.getScriptCache().remove('tp_sess_' + String(token));
+  } catch (e) {}
+}
+
 function createSessionForAccount_(ss, adminsSheet, acc) {
   var sessionsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.SESSIONS);
   var token = 'TP_' + Utilities.getUuid().replace(/-/g, '') + '_' + new Date().getTime();
@@ -835,6 +866,20 @@ function handleLogin_(data) {
 
 function handleVerifySession_(token) {
   if (!token) return { ok: false, valid: false, error: 'Token sesi kosong.' };
+  var nowMs = new Date().getTime();
+  var cacheKey = 'tp_sess_' + String(token);
+  var currentRev = getSessionAdminRev_();
+
+  try {
+    var cachedRaw = CacheService.getScriptCache().get(cacheKey);
+    if (cachedRaw) {
+      var cached = safeJsonParse_(cachedRaw, null);
+      if (cached && cached.user && cached.adminRev === currentRev && Number(cached.expiresAtMs || 0) > nowMs) {
+        return { ok: true, valid: true, user: cached.user };
+      }
+    }
+  } catch (e) {}
+
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sessionsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.SESSIONS);
   if (!sessionsSheet) return { ok: false, valid: false, error: 'Database belum diinisialisasi.' };
@@ -850,10 +895,11 @@ function handleVerifySession_(token) {
   if (!found) return { ok: false, valid: false, error: 'Sesi tidak ditemukan.' };
 
   var expMs = new Date(found.expires_at).getTime();
-  if (!expMs || expMs < new Date().getTime()) {
+  if (!expMs || expMs < nowMs) {
     withLock_(function () {
       deleteRowByKey_(sessionsSheet, 'token', token);
     });
+    clearSessionCache_(token);
     return { ok: false, valid: false, error: 'Sesi telah kedaluwarsa.' };
   }
 
@@ -872,33 +918,49 @@ function handleVerifySession_(token) {
       }
     }
     if (!active) {
+      clearSessionCache_(token);
       return { ok: false, valid: false, error: 'Akun admin tidak lagi aktif.' };
     }
   }
 
-  // Perpanjang masa aktif sesi otomatis (rolling session 90 hari)
-  withLock_(function () {
-    var newExp = new Date(new Date().getTime() + TP_CONFIG.SESSION_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
-    updateRowByHeaderMap_(sessionsSheet, 'token', token, {
-      last_seen: nowIso_(),
-      expires_at: newExp
+  // Perpanjang masa aktif sesi hanya jika last_seen sudah lebih dari 6 jam agar tidak membebani lock setiap request
+  var lastSeenMs = found.last_seen ? new Date(found.last_seen).getTime() : 0;
+  var nextExpMs = expMs;
+  if (!lastSeenMs || (nowMs - lastSeenMs) > 6 * 3600 * 1000) {
+    nextExpMs = nowMs + TP_CONFIG.SESSION_TTL_DAYS * 24 * 60 * 60 * 1000;
+    withLock_(function () {
+      updateRowByHeaderMap_(sessionsSheet, 'token', token, {
+        last_seen: nowIso_(),
+        expires_at: new Date(nextExpMs).toISOString()
+      });
     });
-  });
+  }
+
+  var userOut = {
+    id: found.admin_id,
+    name: found.name,
+    waNumber: normalizeWa_(found.wa_number),
+    role: String(found.role).toUpperCase()
+  };
+
+  try {
+    CacheService.getScriptCache().put(
+      cacheKey,
+      JSON.stringify({ adminRev: currentRev, expiresAtMs: nextExpMs, user: userOut }),
+      120
+    );
+  } catch (e) {}
 
   return {
     ok: true,
     valid: true,
-    user: {
-      id: found.admin_id,
-      name: found.name,
-      waNumber: normalizeWa_(found.wa_number),
-      role: String(found.role).toUpperCase()
-    }
+    user: userOut
   };
 }
 
 function handleLogout_(token) {
   if (!token) return { ok: true };
+  clearSessionCache_(token);
   return withLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sessionsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.SESSIONS);
@@ -1369,8 +1431,9 @@ function handleCompleteOrder_(data, session) {
     if (data.notifyWa) {
       var brand = settingsMap.business_name || 'Tarbiyah Printing';
       var discLine = formatDiscountText_(afterOut.discountType, afterOut.discountValue, afterOut.discount);
+      var recipientTitle = formatCustomerSalutation_(afterOut.customerName, afterOut.customerGender);
       var waMsg = [
-        "Assalamu'alaikum Bapak/Ibu *" + afterOut.customerName + '*,',
+        "Assalamu'alaikum *" + recipientTitle + '*,',
         'Alhamdulillah, pesanan Anda *' + afterOut.orderCode + '* di *' + brand + '* telah *SELESAI*.',
         discLine ? ('Diskon/Potongan: ' + discLine) : '',
         'Total Pembayaran: *Rp ' + formatNumberId_(afterOut.grandTotal) + '*',
@@ -1555,8 +1618,9 @@ function handleUpdateOrder_(data, session) {
 
     if (statusChanged && data.notifyWa) {
       var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+      var recipientTitleUpd = formatCustomerSalutation_(afterOut.customerName, afterOut.customerGender);
       var waMsg = [
-        "Assalamu'alaikum Bapak/Ibu " + afterOut.customerName + ',',
+        "Assalamu'alaikum *" + recipientTitleUpd + '*,',
         'Pembaruan pesanan *' + afterOut.orderCode + '* di *' + (settingsMap.business_name || 'Tarbiyah Printing') + '*:',
         'Tahap saat ini: *' + orderStatusLabel_(afterOut.orderStatus) + '*',
         afterOut.statusNote ? ('Catatan: ' + afterOut.statusNote) : '',
@@ -1784,6 +1848,7 @@ function createInvoiceRecord_(invoicesSheet, orderRow, version, actorName, notes
     version: version,
     payment_status: orderRow.payment_status,
     customer_name: orderRow.customer_name,
+    customer_gender: normalizeGender_(orderRow.customer_gender || ''),
     customer_wa: normalizeWa_(orderRow.customer_wa),
     items_json: orderRow.items_json,
     total_qty: Number(orderRow.total_qty || 0),
@@ -2038,6 +2103,7 @@ function handleSaveProduct_(data, session) {
       unit: String(data.unit || 'pcs').trim(),
       base_price: Math.max(0, Number(data.basePrice || 0)),
       variants_json: JSON.stringify(Array.isArray(data.variants) ? data.variants : []),
+      addons_json: JSON.stringify(normalizeProductAddons_(data.addons)),
       min_order: Math.max(1, Number(data.minOrder || 1)),
       lead_time: String(data.leadTime || '1-2 Hari Kerja').trim(),
       description: String(data.description || '').trim(),
@@ -2861,12 +2927,16 @@ function sendNewOrderWhatsAppNotifications_(settingsMap, orderRow, items) {
   var itemLines = items.map(function (it, idx) {
     var discNote = formatDiscountText_(it.discountType, it.discountValue, it.discountAmount);
     var szText = it.sizeSpec && it.sizeSpec !== '-' ? (' (' + it.sizeSpec + ')') : '';
-    return (idx + 1) + '. ' + it.productName + szText + ' — ' + it.qty + ' ' + it.unit + ' × Rp ' + formatNumberId_(it.unitPrice) + (discNote ? ' [' + discNote + ']' : '') + ' = Rp ' + formatNumberId_(it.subtotal);
+    var addonText = Array.isArray(it.addons) && it.addons.length > 0
+      ? (' [' + it.addons.map(function (a) { return '+ ' + a.name + ' ' + a.qty + ' ' + a.unit + ' = Rp ' + formatNumberId_(a.subtotal); }).join(', ') + ']')
+      : '';
+    return (idx + 1) + '. ' + it.productName + szText + ' — ' + it.qty + ' ' + it.unit + ' × Rp ' + formatNumberId_(it.unitPrice) + addonText + (discNote ? ' [' + discNote + ']' : '') + ' = Rp ' + formatNumberId_(it.subtotal);
   }).join('\n');
   var orderDiscNote = formatDiscountText_(orderRow.discount_type, orderRow.discount_value, orderRow.discount);
+  var custRecipient = formatCustomerSalutation_(orderRow.customer_name, orderRow.customer_gender);
 
   var customerMsg = [
-    "Assalamu'alaikum Bapak/Ibu *" + orderRow.customer_name + '*,',
+    "Assalamu'alaikum *" + custRecipient + '*,',
     'Terima kasih, pesanan Anda di *' + brand + '* telah kami terima dan masuk tahap *Progres*.',
     '',
     'Kode Pesanan: *' + orderRow.order_code + '*',
@@ -4330,6 +4400,7 @@ function handleSaveAdmin_(data, session) {
       afterOut
     );
 
+    bumpSessionAdminRev_();
     return { ok: true, admin: afterOut };
   });
 }
@@ -4372,6 +4443,7 @@ function handleResetAdminPassword_(data, session) {
       formatAdminOut_(target),
       null
     );
+    bumpSessionAdminRev_();
     return { ok: true };
   });
 }
@@ -4410,6 +4482,7 @@ function handleDeleteAdmin_(data, session) {
       beforeOut,
       null
     );
+    bumpSessionAdminRev_();
     return { ok: true };
   });
 }
@@ -4585,6 +4658,19 @@ function normalizeGender_(raw) {
   return '';
 }
 
+function formatCustomerSalutation_(name, gender) {
+  var clean = String(name || '').trim();
+  if (!clean) return '-';
+  var norm = normalizeGender_(gender);
+  if (norm === 'LAKI_LAKI') {
+    return /^(bapak|pak|ust\.?|ustadz|h\.)\b/i.test(clean) ? clean : ('Bapak ' + clean);
+  }
+  if (norm === 'PEREMPUAN') {
+    return /^(ibu|bu|ustadzah|hj\.)\b/i.test(clean) ? clean : ('Ibu ' + clean);
+  }
+  return clean;
+}
+
 function normalizeOrderStatus_(raw) {
   var s = String(raw || '').trim().toUpperCase();
   if (s === 'SELESAI') return 'SELESAI';
@@ -4754,6 +4840,45 @@ function formatNumberId_(num) {
   return String(Math.round(Number(num || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 }
 
+function normalizeProductAddons_(rawAddons) {
+  var list = Array.isArray(rawAddons) ? rawAddons : [];
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var a = list[i] || {};
+    var name = String(a.name || '').trim();
+    if (!name) continue;
+    out.push({
+      id: String(a.id || ('ADD-' + (i + 1))).trim(),
+      name: name,
+      unit: String(a.unit || 'pcs').trim() || 'pcs',
+      price: Math.max(0, Math.round(Number(a.price || 0)))
+    });
+  }
+  return out;
+}
+
+function normalizeOrderItemAddons_(rawAddons) {
+  var list = Array.isArray(rawAddons) ? rawAddons : [];
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var a = list[i] || {};
+    var name = String(a.name || '').trim();
+    if (!name) continue;
+    var unit = String(a.unit || 'pcs').trim() || 'pcs';
+    var unitPrice = Math.max(0, Math.round(Number(a.unitPrice || 0)));
+    var qty = Math.max(1, Math.round(Number(a.qty || 1)));
+    out.push({
+      id: String(a.id || ('ADD-' + (i + 1))).trim(),
+      name: name,
+      unit: unit,
+      unitPrice: unitPrice,
+      qty: qty,
+      subtotal: qty * unitPrice
+    });
+  }
+  return out;
+}
+
 function formatProductOut_(r) {
   return {
     id: String(r.id),
@@ -4763,6 +4888,7 @@ function formatProductOut_(r) {
     unit: String(r.unit || 'pcs'),
     basePrice: Number(r.base_price || 0),
     variants: safeJsonParse_(r.variants_json, []),
+    addons: normalizeProductAddons_(safeJsonParse_(r.addons_json, [])),
     minOrder: Number(r.min_order || 1),
     leadTime: String(r.lead_time || ''),
     description: String(r.description || ''),
@@ -4826,6 +4952,7 @@ function formatInvoiceOut_(r) {
     version: Number(r.version || 1),
     paymentStatus: String(r.payment_status || 'BELUM_BAYAR'),
     customerName: String(r.customer_name || ''),
+    customerGender: normalizeGender_(r.customer_gender || ''),
     customerWa: normalizeWa_(r.customer_wa || ''),
     items: calc.items,
     totalQty: Number(r.total_qty || calc.totalQty || 0),
@@ -4953,7 +5080,12 @@ function normalizeDiscountType_(raw) {
 function computeOrderItemPricing_(raw) {
   var qty = Math.max(1, Math.round(Number(raw.qty || 1)));
   var unitPrice = Math.max(0, Math.round(Number(raw.unitPrice || 0)));
-  var grossSubtotal = qty * unitPrice;
+  var addons = normalizeOrderItemAddons_(raw.addons);
+  var addonsTotal = 0;
+  for (var ai = 0; ai < addons.length; ai++) {
+    addonsTotal += addons[ai].subtotal;
+  }
+  var grossSubtotal = qty * unitPrice + addonsTotal;
 
   var discountType = normalizeDiscountType_(raw.discountType);
   var discountValue = Math.max(0, Number(raw.discountValue || 0));
@@ -4987,7 +5119,7 @@ function computeOrderItemPricing_(raw) {
 
   var subtotal = Math.max(0, grossSubtotal - discountAmount);
 
-  return {
+  var out = {
     productId: String(raw.productId || 'custom'),
     productName: String(raw.productName || 'Produk Custom'),
     sizeSpec: String(raw.sizeSpec || '-'),
@@ -5000,6 +5132,10 @@ function computeOrderItemPricing_(raw) {
     discountAmount: discountAmount,
     subtotal: subtotal
   };
+  if (addons.length > 0) {
+    out.addons = addons;
+  }
+  return out;
 }
 
 function computeOrderPricing_(rawItems, orderDiscountTypeRaw, orderDiscountValueRaw, legacyDiscountAmount) {

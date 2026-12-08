@@ -19,6 +19,7 @@ import type {
   Invoice,
   Order,
   OrderItem,
+  OrderItemAddon,
   OrderStatus,
   Product,
 } from '../../types';
@@ -30,9 +31,9 @@ import {
   formatDiscountLabel,
   formatGenderLabel,
   formatNumber,
+  formatRecipientDisplay,
   formatRupiah,
   formatWaDisplay,
-  getOrderProgressPercent,
   getOrderStatusMeta,
   normalizeOrderStatus,
   sanitizeWaInput,
@@ -42,7 +43,6 @@ import { api } from '../../services/api';
 import type { RunInBackgroundFn } from '../../hooks/useBackgroundTasks';
 import { PaginationBar, type PageSizeOption } from '../common/PaginationBar';
 import { SearchableSelect } from '../common/SearchableSelect';
-import { PercentBar } from '../common/LoadingEffects';
 
 interface OrdersTabProps {
   orders: Order[];
@@ -55,10 +55,34 @@ interface OrdersTabProps {
   onRunBackground: RunInBackgroundFn;
 }
 
-function getSapaan(gender?: Gender): string {
-  if (gender === 'LAKI_LAKI') return 'Bapak';
-  if (gender === 'PEREMPUAN') return 'Ibu';
-  return 'Bapak/Ibu';
+function toggleOrderItemAddon(
+  item: OrderItem,
+  addon: { id: string; name: string; unit: string; price: number },
+  checked: boolean
+): OrderItem {
+  const existing = item.addons || [];
+  const nextAddons: OrderItemAddon[] = checked
+    ? [
+        ...existing.filter((a) => a.id !== addon.id),
+        {
+          id: addon.id,
+          name: addon.name,
+          unit: addon.unit,
+          qty: 1,
+          unitPrice: addon.price,
+          subtotal: addon.price,
+        },
+      ]
+    : existing.filter((a) => a.id !== addon.id);
+  return computeOrderItemPricing({ ...item, addons: nextAddons });
+}
+
+function updateOrderItemAddonQty(item: OrderItem, addonId: string, rawQty: number): OrderItem {
+  const qty = Math.max(1, Math.round(rawQty || 1));
+  const nextAddons = (item.addons || []).map((a) =>
+    a.id === addonId ? { ...a, qty, subtotal: qty * a.unitPrice } : a
+  );
+  return computeOrderItemPricing({ ...item, addons: nextAddons });
 }
 
 export const OrdersTab: React.FC<OrdersTabProps> = ({
@@ -73,7 +97,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PROGRES' | 'SELESAI' | 'DIBATALKAN'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PROGRES' | 'SELESAI' | 'DIBATALKAN'>('PROGRES');
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'highest'>('newest');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(10);
@@ -386,7 +410,10 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
           <div className="md:col-span-4">
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as 'newest' | 'oldest' | 'highest')}
+              onChange={(e) => {
+                setSortBy(e.target.value as 'newest' | 'oldest' | 'highest');
+                setPage(1);
+              }}
               className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100"
             >
               <option value="newest">Terbaru Masuk</option>
@@ -399,8 +426,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
           {(
             [
+              { id: 'PROGRES', label: `Belum Selesai (${counts.progres})` },
               { id: 'ALL', label: `Semua (${counts.all})` },
-              { id: 'PROGRES', label: `Dalam Progres (${counts.progres})` },
               { id: 'SELESAI', label: `Selesai (${counts.selesai})` },
               ...(counts.cancelled > 0 ? [{ id: 'DIBATALKAN' as const, label: `Dibatalkan (${counts.cancelled})` }] : []),
             ] as const
@@ -414,7 +441,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   setStatusFilter(tab.id);
                   setPage(1);
                 }}
-                className={`min-h-[38px] rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[40px] rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'bg-[#1E2D7D] text-white'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -443,7 +470,6 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
             {paginatedOrders.map((order) => {
               const normStatus = normalizeOrderStatus(order.orderStatus);
               const stMeta = getOrderStatusMeta(normStatus);
-              const pct = getOrderProgressPercent(normStatus);
               const orderInvs = invoicesByOrderMap.get(order.id) || [];
               const latestInv = orderInvs[0];
               const isCompleted = normStatus === 'SELESAI';
@@ -461,7 +487,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
               );
 
               return (
-                <div key={order.id} className="py-5 first:pt-1 last:pb-2 space-y-3">
+                <div key={order.id} className="py-5 first:pt-1 last:pb-2 space-y-2.5">
                   <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
                     <div className="space-y-1.5 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -475,7 +501,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
                           {order.customerName}
                         </h3>
                         <span className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
@@ -490,7 +516,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                         <a
                           href={buildWaMeUrl(
                             order.customerWa,
-                            `Assalamu'alaikum ${getSapaan(order.customerGender)} ${order.customerName}, terkait pesanan ${order.orderCode}:`
+                            `Assalamu'alaikum ${formatRecipientDisplay(order.customerName, order.customerGender)}, terkait pesanan ${order.orderCode}:`
                           )}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -502,12 +528,12 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                         {order.customerAddress && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="truncate max-w-xs">{order.customerAddress}</span>
+                            <span className="break-words leading-snug">{order.customerAddress}</span>
                           </>
                         )}
                       </div>
 
-                      <div className="pt-1 space-y-1">
+                      <div className="pt-1 space-y-1.5">
                         {order.items.map((it, idx) => {
                           const itemDiscText = formatDiscountLabel(
                             it.discountType,
@@ -515,21 +541,29 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                             it.discountAmount
                           );
                           return (
-                            <div
-                              key={idx}
-                              className="text-xs text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-x-2"
-                            >
-                              <span className="font-semibold">{it.productName}</span>
-                              {it.sizeSpec && it.sizeSpec !== '-' && (
-                                <span className="text-slate-500 dark:text-slate-400">({it.sizeSpec})</span>
-                              )}
-                              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                                {formatNumber(it.qty)} {it.unit} × {formatRupiah(it.unitPrice)}
-                              </span>
-                              {itemDiscText && (
-                                <span className="font-mono text-[11px] font-bold text-[#D91B24] dark:text-rose-400">
-                                  ({itemDiscText})
+                            <div key={idx} className="text-xs text-slate-700 dark:text-slate-300 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 leading-snug">
+                                <span className="font-semibold">{it.productName}</span>
+                                {it.sizeSpec && it.sizeSpec !== '-' && (
+                                  <span className="text-slate-500 dark:text-slate-400">({it.sizeSpec})</span>
+                                )}
+                                <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                  {formatNumber(it.qty)} {it.unit} × {formatRupiah(it.unitPrice)}
                                 </span>
+                                {itemDiscText && (
+                                  <span className="font-mono text-[11px] font-bold text-[#D91B24] dark:text-rose-400">
+                                    ({itemDiscText})
+                                  </span>
+                                )}
+                              </div>
+                              {it.addons && it.addons.length > 0 && (
+                                <div className="pl-3 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] font-semibold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                                  {it.addons.map((addon) => (
+                                    <span key={addon.id}>
+                                      + {addon.name} ({formatNumber(addon.qty)} {addon.unit} × {formatRupiah(addon.unitPrice)})
+                                    </span>
+                                  ))}
+                                </div>
                               )}
                             </div>
                           );
@@ -537,10 +571,10 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       </div>
 
                       {order.notes && (
-                        <p className="text-xs text-slate-500 dark:text-slate-400">Catatan: {order.notes}</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">Catatan: {order.notes}</p>
                       )}
                       {order.statusNote && (
-                        <p className="text-xs text-[#1E2D7D] dark:text-blue-300 font-medium">
+                        <p className="text-xs text-[#1E2D7D] dark:text-blue-300 font-medium leading-snug">
                           Keterangan: {order.statusNote}
                         </p>
                       )}
@@ -577,7 +611,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                           <button
                             type="button"
                             onClick={() => openCompleteModal(order)}
-                            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-700 transition-colors whitespace-nowrap cursor-pointer"
+                            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-bold text-white hover:bg-emerald-700 transition-colors whitespace-nowrap cursor-pointer"
                           >
                             <CheckCircle2 className="h-4 w-4" />
                             <span>Selesai</span>
@@ -588,7 +622,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                           <button
                             type="button"
                             onClick={() => onOpenInvoice(latestInv)}
-                            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#1E2D7D] px-3.5 text-xs font-bold text-white hover:bg-[#15205B] transition-colors whitespace-nowrap cursor-pointer"
+                            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#1E2D7D] px-3.5 text-xs font-bold text-white hover:bg-[#15205B] transition-colors whitespace-nowrap cursor-pointer"
                           >
                             <FileText className="h-4 w-4" />
                             <span>Lihat Nota</span>
@@ -599,7 +633,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                           <button
                             type="button"
                             onClick={() => openCompleteModal(order)}
-                            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+                            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
                             title="Sesuaikan diskon atau potongan harga"
                           >
                             <Tag className="h-3.5 w-3.5 text-[#D91B24]" />
@@ -611,7 +645,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                           <button
                             type="button"
                             onClick={() => openEditModal(order)}
-                            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap cursor-pointer"
+                            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap cursor-pointer"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                             <span>Ubah</span>
@@ -622,24 +656,13 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                           type="button"
                           onClick={() => handleDeleteOrder(order)}
                           aria-label={`Hapus pesanan ${order.orderCode}`}
-                          className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-[#D91B24] hover:border-rose-200 dark:hover:border-rose-800 transition-colors cursor-pointer"
+                          className="inline-flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-[#D91B24] hover:border-rose-200 dark:hover:border-rose-800 transition-colors cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                     </div>
                   </div>
-
-                  {/* Bilah Status 2 Tahap Sederhana */}
-                  {normStatus !== 'DIBATALKAN' && (
-                    <div className="pt-1">
-                      <PercentBar
-                        percent={pct}
-                        tone={isCompleted ? 'emerald' : 'brand'}
-                        compact
-                      />
-                    </div>
-                  )}
                 </div>
               );
             })}
@@ -812,16 +835,17 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                                 const v = prod.variants[0];
                                 setCItems((prev) =>
                                   prev.map((row, i) =>
-                                    i === idx
-                                      ? computeOrderItemPricing({
-                                          ...row,
-                                          productId: prod.id,
-                                          productName: prod.name,
-                                          sizeSpec: v?.label || '',
-                                          unit: prod.unit,
-                                          unitPrice: v?.price ?? prod.basePrice,
-                                        })
-                                      : row
+                                      i === idx
+                                        ? computeOrderItemPricing({
+                                            ...row,
+                                            productId: prod.id,
+                                            productName: prod.name,
+                                            sizeSpec: v?.label || '',
+                                            unit: prod.unit,
+                                            unitPrice: v?.price ?? prod.basePrice,
+                                            addons: [],
+                                          })
+                                        : row
                                   )
                                 );
                               }}
@@ -900,9 +924,9 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-3 sm:grid-cols-12 gap-2.5 items-center">
+                        <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
                           <div className="col-span-1 sm:col-span-3">
-                            <label className="text-[11px] text-slate-500">Jumlah ({it.unit})</label>
+                            <label className="block text-[11px] text-slate-500 mb-1">Jumlah ({it.unit})</label>
                             <input
                               type="number"
                               min={1}
@@ -917,7 +941,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                             />
                           </div>
                           <div className="col-span-1 sm:col-span-4">
-                            <label className="text-[11px] text-slate-500">Harga Satuan (Rp)</label>
+                            <label className="block text-[11px] text-slate-500 mb-1">Harga Satuan (Rp)</label>
                             <input
                               type="number"
                               min={0}
@@ -933,24 +957,94 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                               className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-mono text-sm tabular-nums"
                             />
                           </div>
-                          <div className="col-span-1 sm:col-span-4 text-right">
-                            <p className="text-[11px] text-slate-500">Estimasi Harga</p>
-                            <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
-                              {formatRupiah(rowCalc.subtotal)}
-                            </p>
-                          </div>
-                          {cItems.length > 1 && (
-                            <div className="sm:col-span-1 text-right">
+                          <div className="col-span-2 sm:col-span-5 flex items-center justify-between sm:justify-end gap-2 pt-1 sm:pt-0">
+                            <div className="sm:text-right">
+                              <p className="text-[11px] text-slate-500">Estimasi Harga</p>
+                              <p className="font-mono text-sm font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                                {formatRupiah(rowCalc.subtotal)}
+                              </p>
+                            </div>
+                            {cItems.length > 1 && (
                               <button
                                 type="button"
                                 onClick={() => setCItems((prev) => prev.filter((_, i) => i !== idx))}
-                                className="p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg cursor-pointer"
+                                aria-label="Hapus item"
+                                className="h-10 w-10 inline-flex items-center justify-center text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg cursor-pointer shrink-0"
                               >
                                 <Trash2 className="h-4 w-4" />
                               </button>
-                            </div>
-                          )}
+                            )}
+                          </div>
                         </div>
+
+                        {selectedProd && selectedProd.addons && selectedProd.addons.length > 0 && (
+                          <div className="pt-2.5 border-t border-slate-200/70 dark:border-slate-700/60 space-y-2">
+                            <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                              Tambahan / Add-On (Opsional)
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {selectedProd.addons.map((addon) => {
+                                const activeAddon = (it.addons || []).find((a) => a.id === addon.id);
+                                return (
+                                  <div
+                                    key={addon.id}
+                                    className={`rounded-xl border px-3 py-2 text-xs transition-colors ${
+                                      activeAddon
+                                        ? 'border-[#1E2D7D] bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-500/60'
+                                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                                    }`}
+                                  >
+                                    <label className="flex items-start justify-between gap-2 cursor-pointer">
+                                      <span className="flex items-start gap-2 min-w-0">
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(activeAddon)}
+                                          onChange={(e) =>
+                                            setCItems((prev) =>
+                                              prev.map((row, i) =>
+                                                i === idx ? toggleOrderItemAddon(row, addon, e.target.checked) : row
+                                              )
+                                            )
+                                          }
+                                          className="mt-0.5 h-4 w-4 rounded accent-[#1E2D7D] shrink-0"
+                                        />
+                                        <span className="font-semibold text-slate-800 dark:text-slate-200 leading-snug">
+                                          {addon.name}
+                                        </span>
+                                      </span>
+                                      <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums shrink-0">
+                                        {formatRupiah(addon.price)}/{addon.unit}
+                                      </span>
+                                    </label>
+
+                                    {activeAddon && (
+                                      <div className="mt-2 flex items-center justify-between gap-2 pl-6">
+                                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                          Jumlah ({addon.unit})
+                                        </span>
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          value={activeAddon.qty}
+                                          onChange={(e) =>
+                                            setCItems((prev) =>
+                                              prev.map((row, i) =>
+                                                i === idx
+                                                  ? updateOrderItemAddonQty(row, addon.id, Number(e.target.value || 1))
+                                                  : row
+                                              )
+                                            )
+                                          }
+                                          className="w-20 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 text-right font-mono text-xs font-bold tabular-nums"
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1056,12 +1150,21 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                            <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-snug">
                               {it.productName}
                             </p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums leading-snug">
                               {it.sizeSpec || '-'} · {formatNumber(it.qty)} {it.unit} × {formatRupiah(it.unitPrice)}
                             </p>
+                            {it.addons && it.addons.length > 0 && (
+                              <div className="mt-0.5 space-y-0.5 text-[11px] font-semibold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                                {it.addons.map((addon) => (
+                                  <p key={addon.id}>
+                                    + {addon.name} ({formatNumber(addon.qty)} {addon.unit} × {formatRupiah(addon.unitPrice)})
+                                  </p>
+                                ))}
+                              </div>
+                            )}
                           </div>
                           <div className="text-right shrink-0 tabular-nums">
                             {rowCalc.discountAmount && rowCalc.discountAmount > 0 ? (
@@ -1320,53 +1423,116 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
 
               <form onSubmit={handleEditSubmit} className="space-y-4">
                 <div className="space-y-2.5 max-h-[38vh] overflow-y-auto pr-1">
-                  {eItems.map((it, idx) => (
-                    <div
-                      key={idx}
-                      className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2"
-                    >
-                      <p className="text-xs font-bold text-slate-900 dark:text-white">{it.productName}</p>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        <input
-                          type="text"
-                          value={it.sizeSpec}
-                          onChange={(e) =>
-                            setEItems((prev) =>
-                              prev.map((row, i) => (i === idx ? { ...row, sizeSpec: e.target.value } : row))
-                            )
-                          }
-                          placeholder="Ukuran / Bahan"
-                          className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs"
-                        />
-                        <input
-                          type="number"
-                          min={1}
-                          value={it.qty}
-                          onChange={(e) => {
-                            const qty = Math.max(1, Number(e.target.value || 1));
-                            setEItems((prev) =>
-                              prev.map((row, i) => (i === idx ? computeOrderItemPricing({ ...row, qty }) : row))
-                            );
-                          }}
-                          className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-mono text-xs tabular-nums"
-                        />
-                        <input
-                          type="number"
-                          min={0}
-                          value={it.unitPrice}
-                          onChange={(e) => {
-                            const unitPrice = Math.max(0, Number(e.target.value || 0));
-                            setEItems((prev) =>
-                              prev.map((row, i) =>
-                                i === idx ? computeOrderItemPricing({ ...row, unitPrice }) : row
+                  {eItems.map((it, idx) => {
+                    const selectedProd = productMap.get(it.productId);
+                    return (
+                      <div
+                        key={idx}
+                        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2.5"
+                      >
+                        <p className="text-xs font-bold text-slate-900 dark:text-white leading-snug">{it.productName}</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={it.sizeSpec}
+                            onChange={(e) =>
+                              setEItems((prev) =>
+                                prev.map((row, i) => (i === idx ? { ...row, sizeSpec: e.target.value } : row))
                               )
-                            );
-                          }}
-                          className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-mono text-xs tabular-nums"
-                        />
+                            }
+                            placeholder="Ukuran / Bahan"
+                            className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs"
+                          />
+                          <input
+                            type="number"
+                            min={1}
+                            value={it.qty}
+                            onChange={(e) => {
+                              const qty = Math.max(1, Number(e.target.value || 1));
+                              setEItems((prev) =>
+                                prev.map((row, i) => (i === idx ? computeOrderItemPricing({ ...row, qty }) : row))
+                              );
+                            }}
+                            className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-mono text-xs tabular-nums"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            value={it.unitPrice}
+                            onChange={(e) => {
+                              const unitPrice = Math.max(0, Number(e.target.value || 0));
+                              setEItems((prev) =>
+                                prev.map((row, i) =>
+                                  i === idx ? computeOrderItemPricing({ ...row, unitPrice }) : row
+                                )
+                              );
+                            }}
+                            className="h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 font-mono text-xs tabular-nums"
+                          />
+                        </div>
+
+                        {selectedProd && selectedProd.addons && selectedProd.addons.length > 0 && (
+                          <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-1.5">
+                            <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">Add-On Produk</p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {selectedProd.addons.map((addon) => {
+                                const activeAddon = (it.addons || []).find((a) => a.id === addon.id);
+                                return (
+                                  <div
+                                    key={addon.id}
+                                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                                  >
+                                    <label className="flex items-center justify-between gap-2 cursor-pointer">
+                                      <span className="flex items-center gap-1.5 min-w-0">
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(activeAddon)}
+                                          onChange={(e) =>
+                                            setEItems((prev) =>
+                                              prev.map((row, i) =>
+                                                i === idx ? toggleOrderItemAddon(row, addon, e.target.checked) : row
+                                              )
+                                            )
+                                          }
+                                          className="h-3.5 w-3.5 rounded accent-[#1E2D7D] shrink-0"
+                                        />
+                                        <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                          {addon.name}
+                                        </span>
+                                      </span>
+                                      <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums shrink-0">
+                                        {formatRupiah(addon.price)}/{addon.unit}
+                                      </span>
+                                    </label>
+                                    {activeAddon && (
+                                      <div className="mt-1.5 flex items-center justify-between gap-2 pl-5">
+                                        <span className="text-[11px] text-slate-500">Jml ({addon.unit})</span>
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          value={activeAddon.qty}
+                                          onChange={(e) =>
+                                            setEItems((prev) =>
+                                              prev.map((row, i) =>
+                                                i === idx
+                                                  ? updateOrderItemAddonQty(row, addon.id, Number(e.target.value || 1))
+                                                  : row
+                                              )
+                                            )
+                                          }
+                                          className="w-20 h-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 text-right font-mono text-xs tabular-nums"
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <div>
@@ -1412,7 +1578,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   <a
                     href={buildWaMeUrl(
                       editModalOrder.customerWa,
-                      `Assalamu'alaikum ${getSapaan(editModalOrder.customerGender)} ${editModalOrder.customerName}, terkait pesanan ${editModalOrder.orderCode}: ${eStatusNote || 'sedang dalam proses pengerjaan.'}`
+                      `Assalamu'alaikum ${formatRecipientDisplay(editModalOrder.customerName, editModalOrder.customerGender)}, terkait pesanan ${editModalOrder.orderCode}: ${eStatusNote || 'sedang dalam proses pengerjaan.'}`
                     )}
                     target="_blank"
                     rel="noopener noreferrer"

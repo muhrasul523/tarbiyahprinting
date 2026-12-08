@@ -77,10 +77,8 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ brand, onLoginSu
       setAccountInfo(result);
       setPassword('');
       setConfirmPassword('');
-      window.setTimeout(() => {
-        setStep('PASSWORD');
-        setLoading(false);
-      }, 140);
+      setStep('PASSWORD');
+      setLoading(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Akun tidak ditemukan. Periksa kembali nomor WhatsApp Anda.');
       setLoading(false);
@@ -123,9 +121,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ brand, onLoginSu
         ? await api.setInitialPasswordAndLogin(identifier.trim(), password, confirmPassword)
         : await api.login(identifier.trim(), password);
       setPercent(100);
-      window.setTimeout(() => {
-        onLoginSuccess(session);
-      }, 150);
+      onLoginSuccess(session);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal masuk. Periksa kembali kata sandi Anda.');
       setLoading(false);
@@ -143,23 +139,23 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ brand, onLoginSu
   };
 
   return (
-    <div className="min-h-screen flex flex-col justify-center bg-slate-50 dark:bg-slate-950 px-4 py-10">
-      <div className="mx-auto w-full max-w-md space-y-6">
+    <div className="min-h-screen flex flex-col justify-center bg-slate-50 dark:bg-slate-950 px-3.5 py-6 sm:px-4 sm:py-10">
+      <div className="mx-auto w-full max-w-md space-y-5">
         <button
           type="button"
           onClick={onBackPublic}
-          className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-[#1E2D7D] dark:hover:text-white transition-colors cursor-pointer"
+          className="inline-flex min-h-[40px] items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-[#1E2D7D] dark:hover:text-white transition-colors cursor-pointer"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>Kembali ke Halaman Utama</span>
         </button>
 
-        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-sm overflow-hidden">
+        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 sm:p-8 shadow-sm overflow-hidden">
           <div className="flex items-center gap-3.5">
             <BrandLogo logoDataUrl={activeBrand.logoDataUrl} businessName={activeBrand.businessName} size="md" />
             <div className="min-w-0">
-              <h1 className="text-xl font-extrabold text-slate-900 dark:text-white">Masuk Admin</h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white leading-snug">Masuk Admin</h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
                 {activeBrand.businessName} · {activeBrand.tagline}
               </p>
             </div>

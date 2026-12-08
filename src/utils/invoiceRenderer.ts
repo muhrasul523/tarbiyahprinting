@@ -4,44 +4,89 @@ import {
   formatDateId,
   formatDiscountLabel,
   formatNumber,
+  formatRecipientDisplay,
   formatRupiah,
   formatWaDisplay,
 } from './formatters';
 
+const imageCache = new Map<string, HTMLImageElement | null>();
+
 function loadImage(src: string): Promise<HTMLImageElement | null> {
-  if (!src) return Promise.resolve(null);
+  const key = String(src || '').trim();
+  if (!key) return Promise.resolve(null);
+  if (imageCache.has(key)) {
+    return Promise.resolve(imageCache.get(key) ?? null);
+  }
   return new Promise((resolve) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
+    let settled = false;
+    const finish = (val: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      imageCache.set(key, val);
+      resolve(val);
+    };
+    const timer = window.setTimeout(() => finish(null), 1500);
+    if (!key.startsWith('data:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => finish(img);
+    img.onerror = () => finish(null);
+    img.src = key;
   });
 }
 
 function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
-  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [];
+  const rawParagraphs = String(text || '')
+    .replace(/\r/g, '')
+    .split('\n');
   const lines: string[] = [];
-  let current = '';
-  for (const word of words) {
-    const test = current ? `${current} ${word}` : word;
-    if (ctx.measureText(test).width > maxWidth && current) {
-      lines.push(current);
-      current = word;
-    } else {
-      current = test;
+
+  for (const para of rawParagraphs) {
+    const words = para.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    let current = '';
+
+    for (const word of words) {
+      const test = current ? `${current} ${word}` : word;
+      if (ctx.measureText(test).width <= maxWidth) {
+        current = test;
+        continue;
+      }
+
+      if (current) {
+        lines.push(current);
+        current = '';
+      }
+
+      if (ctx.measureText(word).width <= maxWidth) {
+        current = word;
+      } else {
+        let chunk = '';
+        for (const ch of word) {
+          const nextChunk = chunk + ch;
+          if (ctx.measureText(nextChunk).width > maxWidth && chunk) {
+            lines.push(chunk);
+            chunk = ch;
+          } else {
+            chunk = nextChunk;
+          }
+        }
+        current = chunk;
+      }
     }
+    if (current) lines.push(current);
   }
-  if (current) lines.push(current);
+
   return lines;
 }
 
 /**
- * Merender PNG Nota ringkas, proporsional, dan berhuruf besar agar nyaman dibaca
- * langsung di pratinjau WhatsApp ponsel tanpa ruang kosong berlebih.
+ * Merender PNG Nota ringkas, proporsional, berhuruf besar, serta bebas pemotongan teks
+ * (seluruh nama barang, add-on, ukuran/keterangan, alamat, rekening, dan catatan dibungkus penuh).
  */
-export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSettings): Promise<string> {
+async function renderInvoiceCanvas(invoice: Invoice, settings: AppSettings): Promise<HTMLCanvasElement> {
   const pricing = computeOrderPricing(invoice.items, invoice.discountType, invoice.discountValue, invoice.discount);
   const width = 1000;
   const padX = 48;
@@ -59,32 +104,104 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
   const slate200 = '#E2E8F0';
   const slate50 = '#F8FAFC';
 
-  // Hitung tinggi teks alamat, catatan, & footer secara dinamis
+  const colX = {
+    produk: padX + 16,
+    ukuran: padX + 344,
+    qty: padX + 640,
+    harga: padX + 768,
+    subtotal: width - padX - 16,
+  };
+  const colProdW = 312;
+  const colSpecW = 216;
+
+  // Hitung tinggi teks alamat, penerima, catatan, & footer tanpa pemotongan slice(0, 2)
   mCtx.font = '500 14px Montserrat, sans-serif';
-  const addrLines = wrapText(mCtx, settings.address || settings.city || 'Makassar', 450).slice(0, 2);
+  const addrLines = wrapText(mCtx, settings.address || settings.city || 'Makassar', 430);
+  const effectiveAddrLines = addrLines.length > 0 ? addrLines : [settings.city || 'Makassar'];
+
+  mCtx.font = '700 20px Montserrat, sans-serif';
+  const recipientDisplay = formatRecipientDisplay(invoice.customerName, invoice.customerGender);
+  const recipientLines = wrapText(mCtx, recipientDisplay, innerW - 310);
+  const effectiveRecipientLines = recipientLines.length > 0 ? recipientLines : ['-'];
 
   mCtx.font = '500 14px Montserrat, sans-serif';
-  const invoiceNoteLines = invoice.notes ? wrapText(mCtx, invoice.notes, 540).slice(0, 2) : [];
+  const invoiceNoteLines = invoice.notes ? wrapText(mCtx, invoice.notes, 540) : [];
   mCtx.font = '500 13px Montserrat, sans-serif';
-  const footerNoteLines = wrapText(mCtx, settings.invoiceFooterNote || '', 540).slice(0, 2);
+  const footerNoteLines = settings.invoiceFooterNote ? wrapText(mCtx, settings.invoiceFooterNote, 540) : [];
 
-  const itemHeights = pricing.items.map((it) => (it.discountAmount && it.discountAmount > 0 ? 74 : 56));
-  const totalItemsHeight = itemHeights.reduce((s, h) => s + h, 0);
+  interface PreparedItemLayout {
+    nameLines: string[];
+    addonLines: string[];
+    discLine: string;
+    specLines: string[];
+    rowHeight: number;
+  }
+
+  const preparedItems: PreparedItemLayout[] = pricing.items.map((item) => {
+    mCtx.font = '700 16px Montserrat, sans-serif';
+    const nameLines = wrapText(mCtx, item.productName || 'Produk Cetak', colProdW);
+    const safeNameLines = nameLines.length > 0 ? nameLines : ['Produk Cetak'];
+
+    mCtx.font = '500 13px Montserrat, sans-serif';
+    const addonLines: string[] = [];
+    (item.addons || []).forEach((addon) => {
+      const addonText = `+ ${addon.name} (${formatNumber(addon.qty)} ${addon.unit} × ${formatRupiah(addon.unitPrice)} = ${formatRupiah(addon.subtotal)})`;
+      addonLines.push(...wrapText(mCtx, addonText, colProdW));
+    });
+
+    const discLine = formatDiscountLabel(item.discountType, item.discountValue, item.discountAmount);
+
+    mCtx.font = '500 15px Montserrat, sans-serif';
+    const specLines = wrapText(mCtx, item.sizeSpec || '-', colSpecW);
+    const safeSpecLines = specLines.length > 0 ? specLines : ['-'];
+
+    const leftH =
+      safeNameLines.length * 21 +
+      (addonLines.length > 0 ? 4 + addonLines.length * 18 : 0) +
+      (discLine ? 4 + 18 : 0);
+    const rightSpecH = safeSpecLines.length * 20;
+    const priceRightH = discLine ? 48 : 24;
+    const contentH = Math.max(leftH, rightSpecH, priceRightH);
+    const rowHeight = Math.max(58, 16 + contentH + 16);
+
+    return {
+      nameLines: safeNameLines,
+      addonLines,
+      discLine,
+      specLines: safeSpecLines,
+      rowHeight,
+    };
+  });
+
+  const totalItemsHeight = preparedItems.reduce((s, it) => s + it.rowHeight, 0);
 
   const extraDiscountRows = (pricing.itemDiscountTotal > 0 ? 2 : 0) + (pricing.discount > 0 ? 2 : 0);
   const totalRowBoxH = 114 + extraDiscountRows * 32;
-  const banks = (settings.bankAccounts || []).slice(0, 2);
-  const bankBoxH = Math.max(totalRowBoxH, 68 + Math.max(1, banks.length) * 40);
+
+  const banks = settings.bankAccounts || [];
+  const rightBoxW = 420;
+  const leftBoxW = innerW - rightBoxW - 20;
+  const bankLayouts = banks.map((b) => {
+    mCtx.font = '700 15px Montserrat, sans-serif';
+    const line1 = wrapText(mCtx, `${b.bankName} — ${b.accountNumber}`, leftBoxW - 36);
+    mCtx.font = '500 13px Montserrat, sans-serif';
+    const line2 = wrapText(mCtx, `a.n. ${b.accountHolder}`, leftBoxW - 36);
+    const heightNeeded = line1.length * 19 + line2.length * 17 + 10;
+    return { line1, line2, heightNeeded };
+  });
+  const banksContentH =
+    bankLayouts.length === 0 ? 32 : bankLayouts.reduce((sum, b) => sum + b.heightNeeded, 0);
+  const bankBoxH = Math.max(totalRowBoxH, 56 + banksContentH + 14);
   const middleBoxH = Math.max(totalRowBoxH, bankBoxH);
 
   const footerTextH =
-    (invoiceNoteLines.length > 0 ? 24 + invoiceNoteLines.length * 20 + 10 : 0) +
-    (footerNoteLines.length > 0 ? footerNoteLines.length * 19 : 0);
+    (invoiceNoteLines.length > 0 ? 22 + invoiceNoteLines.length * 20 + 10 : 0) +
+    (footerNoteLines.length > 0 ? footerNoteLines.length * 19 + 8 : 0);
   const sigBoxH = 128;
   const bottomAreaH = Math.max(footerTextH, sigBoxH);
 
-  const headerSectionH = 122 + (addrLines.length > 1 ? 16 : 0);
-  const recipientH = 92;
+  const headerSectionH = Math.max(122, 82 + effectiveAddrLines.length * 18 + 28);
+  const recipientH = 66 + effectiveRecipientLines.length * 26;
   const tableHeaderH = 48;
 
   const height =
@@ -154,7 +271,7 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
   ctx.fillStyle = slate600;
   ctx.font = '500 14px Montserrat, sans-serif';
   let addrY = y + 74;
-  addrLines.forEach((line) => {
+  effectiveAddrLines.forEach((line) => {
     ctx.fillText(line, brandX, addrY);
     addrY += 18;
   });
@@ -206,12 +323,16 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
   ctx.fillText('KEPADA YTH.', padX + 20, y + 26);
 
   ctx.fillStyle = slate900;
-  ctx.font = '700 21px Montserrat, sans-serif';
-  ctx.fillText(`Bapak / Ibu ${invoice.customerName}`, padX + 20, y + 54);
+  ctx.font = '700 20px Montserrat, sans-serif';
+  let recY = y + 53;
+  effectiveRecipientLines.forEach((line) => {
+    ctx.fillText(line, padX + 20, recY);
+    recY += 26;
+  });
 
   ctx.fillStyle = slate600;
   ctx.font = '500 15px Montserrat, sans-serif';
-  ctx.fillText(`WhatsApp: ${formatWaDisplay(invoice.customerWa)}`, padX + 20, y + 78);
+  ctx.fillText(`WhatsApp: ${formatWaDisplay(invoice.customerWa)}`, padX + 20, recY - 2);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = slate600;
@@ -223,14 +344,6 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
   y += recipientH + 22;
 
   // Tabel Rincian Barang
-  const colX = {
-    produk: padX + 16,
-    ukuran: padX + 350,
-    qty: padX + 590,
-    harga: padX + 740,
-    subtotal: width - padX - 16,
-  };
-
   ctx.fillStyle = navy;
   ctx.beginPath();
   ctx.roundRect(padX, y, innerW, tableHeaderH, [10, 10, 0, 0]);
@@ -249,8 +362,8 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
   y += tableHeaderH;
 
   pricing.items.forEach((item, idx) => {
-    const rh = itemHeights[idx] || 56;
-    const itemDisc = formatDiscountLabel(item.discountType, item.discountValue, item.discountAmount);
+    const layout = preparedItems[idx];
+    const rh = layout.rowHeight;
     const gross = item.grossSubtotal ?? item.qty * item.unitPrice;
     if (idx % 2 === 1) {
       ctx.fillStyle = slate50;
@@ -263,45 +376,66 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
     ctx.lineTo(width - padX, y + rh);
     ctx.stroke();
 
+    // Kolom 1: Produk, Add-ons, & Diskon Item (tanpa pemotongan)
+    let leftY = y + 28;
     ctx.fillStyle = slate900;
     ctx.font = '700 16px Montserrat, sans-serif';
-    const prodText = item.productName.length > 30 ? `${item.productName.slice(0, 28)}…` : item.productName;
-    ctx.fillText(prodText, colX.produk, y + (itemDisc ? 28 : 34));
-    if (itemDisc) {
-      ctx.fillStyle = red;
-      ctx.font = '700 13px Montserrat, sans-serif';
-      ctx.fillText(itemDisc, colX.produk, y + 52);
+    layout.nameLines.forEach((line) => {
+      ctx.fillText(line, colX.produk, leftY);
+      leftY += 21;
+    });
+
+    if (layout.addonLines.length > 0) {
+      leftY += 2;
+      ctx.fillStyle = navy;
+      ctx.font = '600 13px Montserrat, sans-serif';
+      layout.addonLines.forEach((line) => {
+        ctx.fillText(line, colX.produk, leftY);
+        leftY += 18;
+      });
     }
 
+    if (layout.discLine) {
+      leftY += 2;
+      ctx.fillStyle = red;
+      ctx.font = '700 13px Montserrat, sans-serif';
+      ctx.fillText(layout.discLine, colX.produk, leftY);
+    }
+
+    // Kolom 2: Ukuran / Keterangan (tanpa pemotongan)
+    let specY = y + 28;
     ctx.fillStyle = slate600;
     ctx.font = '500 15px Montserrat, sans-serif';
-    const specText = (item.sizeSpec || '-').length > 22 ? `${item.sizeSpec.slice(0, 20)}…` : item.sizeSpec || '-';
-    ctx.fillText(specText, colX.ukuran, y + (itemDisc ? 36 : 34));
+    layout.specLines.forEach((line) => {
+      ctx.fillText(line, colX.ukuran, specY);
+      specY += 20;
+    });
 
+    // Kolom 3, 4, 5: Qty, Harga, Subtotal
     ctx.textAlign = 'right';
     ctx.fillStyle = slate900;
-    ctx.font = '600 16px "JetBrains Mono", monospace';
-    ctx.fillText(`${formatNumber(item.qty)} ${item.unit || ''}`.trim(), colX.qty, y + (itemDisc ? 36 : 34));
-    ctx.fillText(formatRupiah(item.unitPrice), colX.harga, y + (itemDisc ? 36 : 34));
-    if (itemDisc) {
+    ctx.font = '600 15px "JetBrains Mono", monospace';
+    ctx.fillText(`${formatNumber(item.qty)} ${item.unit || ''}`.trim(), colX.qty, y + 30);
+    ctx.fillText(formatRupiah(item.unitPrice), colX.harga, y + 30);
+    if (layout.discLine) {
       ctx.fillStyle = '#94A3B8';
       ctx.font = '500 13px "JetBrains Mono", monospace';
       const grossText = formatRupiah(gross);
-      ctx.fillText(grossText, colX.subtotal, y + 26);
+      ctx.fillText(grossText, colX.subtotal, y + 24);
       const gw = ctx.measureText(grossText).width;
       ctx.strokeStyle = '#94A3B8';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.moveTo(colX.subtotal - gw, y + 21);
-      ctx.lineTo(colX.subtotal, y + 21);
+      ctx.moveTo(colX.subtotal - gw, y + 19);
+      ctx.lineTo(colX.subtotal, y + 19);
       ctx.stroke();
 
       ctx.fillStyle = slate900;
       ctx.font = '700 16px "JetBrains Mono", monospace';
-      ctx.fillText(formatRupiah(item.subtotal), colX.subtotal, y + 52);
+      ctx.fillText(formatRupiah(item.subtotal), colX.subtotal, y + 48);
     } else {
       ctx.font = '700 16px "JetBrains Mono", monospace';
-      ctx.fillText(formatRupiah(item.subtotal), colX.subtotal, y + 34);
+      ctx.fillText(formatRupiah(item.subtotal), colX.subtotal, y + 30);
     }
     ctx.textAlign = 'left';
 
@@ -311,9 +445,6 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
   y += 20;
 
   // Kotak Rekening (Kiri) + Ringkasan Total Pembayaran (Kanan)
-  const rightBoxW = 420;
-  const leftBoxW = innerW - rightBoxW - 20;
-
   ctx.fillStyle = '#FFFFFF';
   ctx.beginPath();
   ctx.roundRect(padX, y, leftBoxW, middleBoxH, 14);
@@ -325,20 +456,26 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
   ctx.font = '700 14px Montserrat, sans-serif';
   ctx.fillText('REKENING PEMBAYARAN', padX + 18, y + 28);
 
-  let bankY = y + 56;
-  if (banks.length === 0) {
+  let bankY = y + 54;
+  if (bankLayouts.length === 0) {
     ctx.fillStyle = slate600;
     ctx.font = '500 14px Montserrat, sans-serif';
     ctx.fillText('Pembayaran langsung / transfer ke rekening toko.', padX + 18, bankY);
   } else {
-    banks.forEach((b) => {
+    bankLayouts.forEach((bl) => {
       ctx.fillStyle = slate900;
       ctx.font = '700 15px Montserrat, sans-serif';
-      ctx.fillText(`${b.bankName} — ${b.accountNumber}`, padX + 18, bankY);
+      bl.line1.forEach((l) => {
+        ctx.fillText(l, padX + 18, bankY);
+        bankY += 19;
+      });
       ctx.fillStyle = slate600;
       ctx.font = '500 13px Montserrat, sans-serif';
-      ctx.fillText(`a.n. ${b.accountHolder}`, padX + 18, bankY + 18);
-      bankY += 42;
+      bl.line2.forEach((l) => {
+        ctx.fillText(l, padX + 18, bankY);
+        bankY += 17;
+      });
+      bankY += 10;
     });
   }
 
@@ -391,7 +528,7 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
 
   y += middleBoxH + 24;
 
-  // Catatan & Stempel Hormat Kami (Kompak)
+  // Catatan & Stempel Hormat Kami (Kompak, tanpa pemotongan)
   let leftFootY = y + 4;
   if (invoiceNoteLines.length > 0) {
     ctx.fillStyle = navy;
@@ -455,5 +592,27 @@ export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSett
   ctx.fillStyle = navy;
   ctx.fillRect(width * 0.28, height - 10, width * 0.72, 10);
 
+  return canvas;
+}
+
+export async function renderInvoiceToBlob(invoice: Invoice, settings: AppSettings): Promise<Blob> {
+  const canvas = await renderInvoiceCanvas(invoice, settings);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) {
+          resolve(blob);
+        } else {
+          reject(new Error('Gagal membuat berkas gambar nota.'));
+        }
+      },
+      'image/png',
+      1
+    );
+  });
+}
+
+export async function renderInvoiceToDataUrl(invoice: Invoice, settings: AppSettings): Promise<string> {
+  const canvas = await renderInvoiceCanvas(invoice, settings);
   return canvas.toDataURL('image/png');
 }
