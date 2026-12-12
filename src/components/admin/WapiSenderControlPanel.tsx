@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import QRCode from 'qrcode';
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Copy,
@@ -21,6 +21,7 @@ import {
 import type { AuthSession, WapiDeviceStatusResponse, WapiValidationItem } from '../../types';
 import { api } from '../../services/api';
 import { sanitizeWaInput } from '../../utils/formatters';
+import { normalizeQrDurationMs, resolveQrImageDataUrl } from '../../utils/qrHelper';
 import { TextShimmer, TypingDots } from '../common/LoadingEffects';
 
 interface WapiSenderControlPanelProps {
@@ -55,6 +56,7 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
   const [connectMode, setConnectMode] = useState<'qr' | 'pair'>('qr');
   const [qrLoading, setQrLoading] = useState(false);
   const [qrImageUrl, setQrImageUrl] = useState('');
+  const [qrErrorText, setQrErrorText] = useState('');
   const [qrExpiresAt, setQrExpiresAt] = useState(0);
   const [qrRemainSec, setQrRemainSec] = useState(0);
 
@@ -171,6 +173,7 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
       return;
     }
     setQrLoading(true);
+    setQrErrorText('');
     setPairCode('');
     try {
       const res = await api.wapiConnectQr(session, buildOverrides());
@@ -181,26 +184,22 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
         void handleCheckStatus();
         return;
       }
-      const raw = String(res.code || '').trim();
-      if (!raw) {
-        onNotify(res.message || 'Kode QR belum tersedia dari WapiSender. Coba periksa status perangkat.', 'error');
+      const resolved = await resolveQrImageDataUrl(res.code, res.qrType);
+      if (!resolved.dataUrl) {
+        setQrImageUrl('');
+        setQrErrorText(
+          resolved.error || res.message || 'Kode QR belum tersedia dari WapiSender. Coba periksa status perangkat.'
+        );
+        onNotify(resolved.error || res.message || 'Gagal memuat gambar QR Code WapiSender.', 'error');
         return;
       }
-      if (raw.startsWith('data:image/') || /^https?:\/\//i.test(raw)) {
-        setQrImageUrl(raw);
-      } else {
-        const dataUrl = await QRCode.toDataURL(raw, {
-          width: 260,
-          margin: 2,
-          color: { dark: '#0F172A', light: '#FFFFFF' },
-        });
-        setQrImageUrl(dataUrl);
-      }
-      const durationMs = Number(res.duration) > 1000 ? Number(res.duration) : 45000;
-      setQrExpiresAt(Date.now() + durationMs);
+      setQrImageUrl(resolved.dataUrl);
+      setQrExpiresAt(Date.now() + normalizeQrDurationMs(res.duration));
       onNotify('QR Code siap dipindai menggunakan WhatsApp di HP Admin.');
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Gagal mengambil QR Code WapiSender.', 'error');
+      const msg = err instanceof Error ? err.message : 'Gagal mengambil QR Code WapiSender.';
+      setQrErrorText(msg);
+      onNotify(msg, 'error');
     } finally {
       setQrLoading(false);
     }
@@ -547,6 +546,12 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
                       <img
                         src={qrImageUrl}
                         alt="QR Code WhatsApp WapiSender"
+                        onError={() => {
+                          setQrImageUrl('');
+                          setQrErrorText(
+                            'Gambar QR gagal dimuat. Pastikan Code.gs terbaru sudah di-deploy (New version), lalu klik Muat Ulang QR atau gunakan Pairing Code.'
+                          );
+                        }}
                         className="h-48 w-48 object-contain"
                       />
                     </div>
@@ -560,6 +565,20 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
                         </span>
                       )}
                     </div>
+                  </div>
+                ) : qrErrorText ? (
+                  <div className="text-center space-y-2 py-3 px-2 max-w-xs">
+                    <AlertTriangle className="h-8 w-8 mx-auto text-amber-500" />
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200">QR Code Belum Muncul</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">{qrErrorText}</p>
+                    <button
+                      type="button"
+                      onClick={() => setConnectMode('pair')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 dark:bg-white px-3 py-1 text-[11px] font-bold text-white dark:text-slate-900 cursor-pointer"
+                    >
+                      <KeyRound className="h-3 w-3" />
+                      <span>Pakai Pairing Code</span>
+                    </button>
                   </div>
                 ) : (
                   <div className="text-center space-y-2 py-4">

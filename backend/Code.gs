@@ -597,6 +597,12 @@ function doPost(e) {
         return jsonResponse_(handleSaveSettings_(data, session));
       case 'markNotificationsRead':
         return jsonResponse_(handleMarkNotificationsRead_(data));
+      case 'wapiDeviceStatus':
+        return jsonResponse_(handleWapiDeviceStatus_(data, session));
+      case 'wapiConnectQr':
+        return jsonResponse_(handleWapiConnectQr_(data, session));
+      case 'wapiPairCode':
+        return jsonResponse_(handleWapiPairCode_(data, session));
 
       // Endpoint OWNER & SUPER_ADMIN (Kelola Akun Admin)
       case 'saveAdmin':
@@ -610,15 +616,6 @@ function doPost(e) {
         return jsonResponse_(handleResetAdminPassword_(data, session));
 
       // Endpoint Khusus SUPER_ADMIN
-      case 'wapiDeviceStatus':
-        requireAuth_(token, 'SUPER_ADMIN');
-        return jsonResponse_(handleWapiDeviceStatus_(data));
-      case 'wapiConnectQr':
-        requireAuth_(token, 'SUPER_ADMIN');
-        return jsonResponse_(handleWapiConnectQr_(data));
-      case 'wapiPairCode':
-        requireAuth_(token, 'SUPER_ADMIN');
-        return jsonResponse_(handleWapiPairCode_(data));
       case 'wapiDisconnect':
         requireAuth_(token, 'SUPER_ADMIN');
         return jsonResponse_(handleWapiDisconnect_(data, session));
@@ -1202,7 +1199,12 @@ function handleGetAdminBootstrap_(session) {
     previewTitle: settingsMap.preview_title || '',
     previewDescription: settingsMap.preview_description || '',
     ogPreviewUrl: settingsMap.og_preview_url || '',
-    liveChatEnabledForAdmin: isTruthy_(settingsMap.live_chat_enabled_for_admin)
+    liveChatEnabledForAdmin: isTruthy_(settingsMap.live_chat_enabled_for_admin),
+    waGatewayProvider: settingsMap.wa_gateway_provider || 'wapisender',
+    waGatewayConfigured: Boolean(
+      String(settingsMap.wa_gateway_token || '').trim() &&
+      String(settingsMap.wa_device_key || '').trim()
+    )
   };
 
   var admins = [];
@@ -3225,32 +3227,236 @@ function dispatchWhatsAppViaGateway_(settingsMap, targetWa, message, mediaUrl, m
  * 7B. WAPISENDER DEVICE MANAGEMENT, VALIDATION & WEBHOOK HANDLER
  * ========================================================================== */
 
-function handleWapiDeviceStatus_(data) {
+function handleWapiDeviceStatus_(data, session) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
-  var cfg = resolveWapiConfig_(settingsMap, data);
-  if (!cfg.apiKey) throw new Error('API Key WapiSender wajib diisi terlebih dahulu.');
+  var isSuper = Boolean(session && session.user && session.user.role === 'SUPER_ADMIN');
+  var cfg = resolveWapiConfig_(settingsMap, isSuper ? data : null);
+  if (!cfg.apiKey) {
+    throw new Error(
+      isSuper
+        ? 'API Key WapiSender wajib diisi terlebih dahulu.'
+        : 'Koneksi WapiSender belum dikonfigurasi oleh Super Admin di menu Pengaturan.'
+    );
+  }
 
-  var profileRes = callWapiApi_(cfg.baseUrl, '/me', { api_key: cfg.apiKey });
+  var profileRes = isSuper
+    ? callWapiApi_(cfg.baseUrl, '/me', { api_key: cfg.apiKey })
+    : { ok: false, message: '', parsed: null };
   var deviceRes = cfg.deviceKey
     ? callWapiApi_(cfg.baseUrl, '/device/info', { api_key: cfg.apiKey, device_key: cfg.deviceKey })
     : { ok: false, message: 'Device Key belum diisi.', parsed: null };
 
+  var rawDevice = (deviceRes.ok && deviceRes.parsed && deviceRes.parsed.data) ? deviceRes.parsed.data : null;
+  var safeDevice = rawDevice
+    ? (isSuper
+        ? rawDevice
+        : {
+            unique_id: rawDevice.unique_id || '',
+            name: rawDevice.name || 'WhatsApp Bisnis',
+            phone: rawDevice.phone || '',
+            status: rawDevice.status || 'disconnected'
+          })
+    : null;
+
   return {
     ok: profileRes.ok || deviceRes.ok,
-    profile: (profileRes.ok && profileRes.parsed && profileRes.parsed.data) ? profileRes.parsed.data : null,
-    profileError: profileRes.ok ? '' : profileRes.message,
-    device: (deviceRes.ok && deviceRes.parsed && deviceRes.parsed.data) ? deviceRes.parsed.data : null,
+    profile: (isSuper && profileRes.ok && profileRes.parsed && profileRes.parsed.data) ? profileRes.parsed.data : null,
+    profileError: isSuper ? (profileRes.ok ? '' : profileRes.message) : '',
+    device: safeDevice,
     deviceError: deviceRes.ok ? '' : deviceRes.message
   };
 }
 
-function handleWapiConnectQr_(data) {
+function resolveQrCandidateFromObject_(obj) {
+  if (!obj) return { value: '', isRawText: false };
+  if (typeof obj === 'string') {
+    var trimmed = obj.trim();
+    return { value: trimmed, isRawText: false };
+  }
+  if (typeof obj !== 'object') return { value: '', isRawText: false };
+
+  // Prioritas 1: field teks QR mentah (paling tajam jika dirender langsung di browser)
+  var rawTextKeys = ['qr_raw', 'raw_qr', 'qr_string', 'qrString', 'qr_text', 'qrText', 'code', 'qr', 'qr_code', 'qrCode', 'qrcode'];
+  for (var i = 0; i < rawTextKeys.length; i++) {
+    var v = obj[rawTextKeys[i]];
+    if (typeof v === 'string') {
+      var s = v.trim();
+      if (
+        s &&
+        s.indexOf('data:') !== 0 &&
+        !/^https?:\/\//i.test(s) &&
+        s.indexOf('<svg') !== 0 &&
+        s.indexOf('iVBORw0KGgo') !== 0 &&
+        s.indexOf('/9j/') !== 0 &&
+        s.indexOf('PHN2Zy') !== 0 &&
+        s.length < 1500
+      ) {
+        return { value: s, isRawText: true };
+      }
+    }
+  }
+
+  // Prioritas 2: data URI, base64 gambar, SVG, atau URL gambar QR
+  var allKeys = [
+    'qr_image', 'qrImage', 'qr_code', 'qrCode', 'qrcode', 'qr',
+    'qr_url', 'qrUrl', 'qr_link', 'qrLink', 'image', 'image_url', 'imageUrl',
+    'base64', 'code', 'url', 'link'
+  ];
+  for (var j = 0; j < allKeys.length; j++) {
+    var val = obj[allKeys[j]];
+    if (typeof val === 'string' && val.trim()) {
+      return { value: val.trim(), isRawText: false };
+    }
+    if (val && typeof val === 'object') {
+      var nested = resolveQrCandidateFromObject_(val);
+      if (nested.value) return nested;
+    }
+  }
+  return { value: '', isRawText: false };
+}
+
+function normalizeWapiQrPayload_(rawValue, isRawText, cfg) {
+  var val = String(rawValue || '').trim().replace(/\\\//g, '/');
+  if (!val) return { code: '', qrType: 'text' };
+
+  if (isRawText) {
+    return { code: val, qrType: 'text' };
+  }
+
+  // Raw inline SVG XML
+  if (val.indexOf('<svg') === 0 || val.indexOf('<?xml') === 0) {
+    var svgB64 = Utilities.base64Encode(Utilities.newBlob(val, 'image/svg+xml').getBytes());
+    return { code: 'data:image/svg+xml;base64,' + svgB64, qrType: 'image' };
+  }
+
+  // Raw base64 gambar tanpa prefix data:image/...
+  var compactNoSpace = val.replace(/\s+/g, '');
+  if (compactNoSpace.indexOf('iVBORw0KGgo') === 0) {
+    return { code: 'data:image/png;base64,' + compactNoSpace, qrType: 'image' };
+  }
+  if (compactNoSpace.indexOf('/9j/') === 0) {
+    return { code: 'data:image/jpeg;base64,' + compactNoSpace, qrType: 'image' };
+  }
+  if (compactNoSpace.indexOf('PHN2Zy') === 0 || compactNoSpace.indexOf('PD94bWw') === 0) {
+    return { code: 'data:image/svg+xml;base64,' + compactNoSpace, qrType: 'image' };
+  }
+  if (compactNoSpace.indexOf('R0lGOD') === 0) {
+    return { code: 'data:image/gif;base64,' + compactNoSpace, qrType: 'image' };
+  }
+  if (compactNoSpace.indexOf('UklGR') === 0) {
+    return { code: 'data:image/webp;base64,' + compactNoSpace, qrType: 'image' };
+  }
+
+  // Data URI gambar
+  if (val.indexOf('data:image/') === 0) {
+    var commaIdx = val.indexOf(',');
+    if (commaIdx !== -1) {
+      var header = val.slice(0, commaIdx);
+      var body = val.slice(commaIdx + 1).trim();
+      // Beberapa gateway secara tidak sengaja menempelkan teks QR mentah setelah prefix base64
+      if (body.indexOf('2@') === 0 || body.indexOf('1@') === 0) {
+        return { code: body, qrType: 'text' };
+      }
+      if (header.toLowerCase().indexOf('svg+xml') !== -1 && header.toLowerCase().indexOf(';base64') === -1) {
+        var decodedSvg = body.indexOf('<svg') === 0 ? body : decodeURIComponent(body);
+        var encodedSvg = Utilities.base64Encode(Utilities.newBlob(decodedSvg, 'image/svg+xml').getBytes());
+        return { code: 'data:image/svg+xml;base64,' + encodedSvg, qrType: 'image' };
+      }
+      var cleanBody = body.replace(/\s+/g, '');
+      return { code: header + ',' + cleanBody, qrType: 'image' };
+    }
+    return { code: val, qrType: 'image' };
+  }
+
+  // URL HTTP/HTTPS: ekstrak query ?data=... jika generator QR, atau ambil gambarnya server-side via UrlFetchApp
+  if (/^https?:\/\//i.test(val)) {
+    var dataParamMatch = val.match(/[?&]data=([^&#]+)/i);
+    if (dataParamMatch && dataParamMatch[1]) {
+      try {
+        var extracted = decodeURIComponent(dataParamMatch[1].replace(/\+/g, ' '));
+        if (extracted && extracted.length < 1500) {
+          return { code: extracted, qrType: 'text' };
+        }
+      } catch (e) {
+        // Lanjut ambil langsung lewat UrlFetchApp
+      }
+    }
+
+    try {
+      var fetchHeaders = {};
+      if (cfg && cfg.apiKey) {
+        fetchHeaders['Authorization'] = 'Bearer ' + cfg.apiKey;
+        fetchHeaders['X-API-Key'] = cfg.apiKey;
+      }
+      var imgResp = UrlFetchApp.fetch(val, {
+        method: 'get',
+        headers: fetchHeaders,
+        followRedirects: true,
+        muteHttpExceptions: true
+      });
+      var imgCode = imgResp.getResponseCode();
+      if (imgCode < 200 || imgCode >= 300) {
+        // Coba ulang tanpa header Authorization (untuk URL publik S3/CDN yang menolak Bearer)
+        imgResp = UrlFetchApp.fetch(val, {
+          method: 'get',
+          followRedirects: true,
+          muteHttpExceptions: true
+        });
+        imgCode = imgResp.getResponseCode();
+      }
+      if (imgCode >= 200 && imgCode < 300) {
+        var blob = imgResp.getBlob();
+        var contentType = String(blob.getContentType() || '').toLowerCase();
+        var bytes = blob.getBytes();
+        var isPng = bytes.length > 8 && (bytes[0] & 255) === 137 && (bytes[1] & 255) === 80 && (bytes[2] & 255) === 78 && (bytes[3] & 255) === 71;
+        var isJpg = bytes.length > 4 && (bytes[0] & 255) === 255 && (bytes[1] & 255) === 216;
+        var isWebp = bytes.length > 12 && (bytes[0] & 255) === 82 && (bytes[1] & 255) === 73 && (bytes[2] & 255) === 70 && (bytes[3] & 255) === 70;
+        if (contentType.indexOf('image/') === 0 || isPng || isJpg || isWebp) {
+          var finalMime = isPng ? 'image/png' : (isJpg ? 'image/jpeg' : (isWebp ? 'image/webp' : (contentType.split(';')[0] || 'image/png')));
+          return {
+            code: 'data:' + finalMime + ';base64,' + Utilities.base64Encode(bytes),
+            qrType: 'image'
+          };
+        }
+        var textBody = String(imgResp.getContentText() || '').trim();
+        if (textBody.indexOf('<svg') === 0 || textBody.indexOf('<?xml') === 0) {
+          return {
+            code: 'data:image/svg+xml;base64,' + Utilities.base64Encode(Utilities.newBlob(textBody, 'image/svg+xml').getBytes()),
+            qrType: 'image'
+          };
+        }
+        if (textBody.indexOf('data:image/') === 0) {
+          return normalizeWapiQrPayload_(textBody, false, cfg);
+        }
+        var nestedJson = safeJsonParse_(textBody, null);
+        if (nestedJson) {
+          var innerCand = resolveQrCandidateFromObject_(nestedJson.data || nestedJson);
+          if (innerCand.value && innerCand.value !== val) {
+            return normalizeWapiQrPayload_(innerCand.value, innerCand.isRawText, cfg);
+          }
+        }
+      }
+    } catch (fetchErr) {
+      // Tetap lanjutkan fallback di bawah
+    }
+    return { code: val, qrType: 'image' };
+  }
+
+  return { code: val, qrType: 'text' };
+}
+
+function handleWapiConnectQr_(data, session) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
-  var cfg = resolveWapiConfig_(settingsMap, data);
+  var isSuper = Boolean(session && session.user && session.user.role === 'SUPER_ADMIN');
+  var cfg = resolveWapiConfig_(settingsMap, isSuper ? data : null);
   if (!cfg.apiKey || !cfg.deviceKey) {
-    throw new Error('Isi API Key dan Device Key WapiSender terlebih dahulu.');
+    throw new Error(
+      isSuper
+        ? 'Isi API Key dan Device Key WapiSender terlebih dahulu.'
+        : 'API Key & Device Key WapiSender belum diatur oleh Super Admin.'
+    );
   }
   var res = callWapiApi_(cfg.baseUrl, '/device/connect', {
     api_key: cfg.apiKey,
@@ -3259,27 +3465,41 @@ function handleWapiConnectQr_(data) {
   if (!res.ok) throw new Error(res.message || 'Gagal meminta QR Code WapiSender.');
   var parsed = res.parsed || {};
   var d = (parsed && parsed.data && typeof parsed.data === 'object') ? parsed.data : {};
-  var qrValue = String(
-    d.code || d.qr || d.qr_code || d.qrCode || d.qrcode || d.qr_image || d.image ||
-    parsed.code || parsed.qr || ''
-  ).trim();
   var deviceStatus = String(d.status || parsed.device_status || '').toLowerCase();
   var alreadyConnected = deviceStatus === 'connected' || deviceStatus === 'open' || deviceStatus === 'ready';
+
+  var cand = resolveQrCandidateFromObject_(d);
+  if (!cand.value) {
+    cand = resolveQrCandidateFromObject_(parsed);
+  }
+  var normalizedQr = normalizeWapiQrPayload_(cand.value, cand.isRawText, cfg);
+
+  var rawDuration = Number(d.duration || d.qr_duration || d.timeout || parsed.duration || 0);
+  var durationMs = rawDuration > 0
+    ? (rawDuration <= 300 ? rawDuration * 1000 : rawDuration)
+    : 30000;
+
   return {
     ok: true,
-    code: qrValue,
+    code: normalizedQr.code,
+    qrType: normalizedQr.qrType,
     alreadyConnected: alreadyConnected,
-    duration: Number(d.duration || d.timeout || 25000),
+    duration: durationMs,
     message: res.message || (alreadyConnected ? 'Perangkat sudah terhubung ke WhatsApp.' : 'QR Code siap dipindai.')
   };
 }
 
-function handleWapiPairCode_(data) {
+function handleWapiPairCode_(data, session) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
-  var cfg = resolveWapiConfig_(settingsMap, data);
+  var isSuper = Boolean(session && session.user && session.user.role === 'SUPER_ADMIN');
+  var cfg = resolveWapiConfig_(settingsMap, isSuper ? data : null);
   if (!cfg.apiKey || !cfg.deviceKey) {
-    throw new Error('Isi API Key dan Device Key WapiSender terlebih dahulu.');
+    throw new Error(
+      isSuper
+        ? 'Isi API Key dan Device Key WapiSender terlebih dahulu.'
+        : 'API Key & Device Key WapiSender belum diatur oleh Super Admin.'
+    );
   }
   var phoneCheck = validateIndonesianMobile_(data.phone || '');
   if (!phoneCheck.valid) throw new Error(phoneCheck.error);
@@ -3293,7 +3513,7 @@ function handleWapiPairCode_(data) {
   var d = (res.parsed && res.parsed.data) ? res.parsed.data : {};
   return {
     ok: true,
-    code: String(d.code || ''),
+    code: String(d.code || d.pairing_code || d.pairingCode || ''),
     phone: phoneCheck.normalized,
     message: res.message
   };

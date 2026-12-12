@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowDown,
@@ -38,7 +38,6 @@ interface ExpensesTabProps {
   categories: ExpenseCategoryItem[];
   units: CatalogUnitItem[];
   session: AuthSession;
-  initialView?: 'records' | 'categories';
   onOptimisticPatch?: (updater: (prev: AdminBootstrapData) => AdminBootstrapData) => void;
   onRefresh: () => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
@@ -65,18 +64,11 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
   categories,
   units,
   session,
-  initialView = 'records',
   onOptimisticPatch,
   onRefresh,
   onNotify,
   onRunBackground,
 }) => {
-  const [view, setView] = useState<'records' | 'categories'>(initialView);
-
-  useEffect(() => {
-    setView(initialView);
-  }, [initialView]);
-
   const orderedCategories = useMemo(
     () => [...categories].sort((a, b) => a.order - b.order),
     [categories]
@@ -93,8 +85,10 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
     return Array.from(set);
   }, [units, expenses]);
 
-  // Filter Riwayat Pengeluaran
-  const [monthFilter, setMonthFilter] = useState<string>('ALL');
+  // Filter Riwayat Pengeluaran (Semua / Bulan Tertentu / Tanggal Tertentu)
+  const [periodMode, setPeriodMode] = useState<'ALL' | 'MONTH' | 'DATE'>('ALL');
+  const [monthFilter, setMonthFilter] = useState<string>(() => getTodayDateInput().slice(0, 7));
+  const [dateFilter, setDateFilter] = useState<string>(() => getTodayDateInput());
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -112,7 +106,8 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
   const [fAmountText, setFAmountText] = useState<string>('');
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
 
-  // Kelola Kategori Pengeluaran
+  // Modal Pop-up Kelola Kategori Pengeluaran
+  const [showCategoriesModal, setShowCategoriesModal] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [editingCatId, setEditingCatId] = useState('');
   const [editingCatName, setEditingCatName] = useState('');
@@ -132,9 +127,11 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
     const q = deferredSearch.trim().toLowerCase();
     return [...expenses]
       .filter((item) => {
-        if (monthFilter !== 'ALL') {
-          const ym = String(item.date || item.createdAt || '').slice(0, 7);
-          if (ym !== monthFilter) return false;
+        const rawDate = String(item.date || item.createdAt || '').slice(0, 10);
+        if (periodMode === 'MONTH' && monthFilter) {
+          if (rawDate.slice(0, 7) !== monthFilter) return false;
+        } else if (periodMode === 'DATE' && dateFilter) {
+          if (rawDate !== dateFilter) return false;
         }
         if (categoryFilter !== 'ALL' && item.category !== categoryFilter) return false;
         if (!q) return true;
@@ -150,7 +147,13 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
         if (cmp !== 0) return cmp;
         return (b.createdAt || '').localeCompare(a.createdAt || '');
       });
-  }, [expenses, monthFilter, categoryFilter, deferredSearch]);
+  }, [expenses, periodMode, monthFilter, dateFilter, categoryFilter, deferredSearch]);
+
+  const periodLabel = useMemo(() => {
+    if (periodMode === 'MONTH' && monthFilter) return formatMonthLabelId(monthFilter);
+    if (periodMode === 'DATE' && dateFilter) return formatDateId(dateFilter);
+    return 'Keseluruhan';
+  }, [periodMode, monthFilter, dateFilter]);
 
   const paginatedExpenses = useMemo(() => {
     if (pageSize === 'ALL') return filteredExpenses;
@@ -380,147 +383,162 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Header + Sub-navigasi */}
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
-            {view === 'records' ? 'Pengeluaran Usaha' : 'Kategori Pengeluaran'}
-          </h2>
+          <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Pengeluaran Usaha</h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            {view === 'records'
-              ? 'Catat setiap biaya operasional, pembelian bahan, tinta, listrik, dan pantau rekap pengeluaran per bulan atau kategori.'
-              : 'Tambah, ubah nama, hapus, dan atur urutan atas-bawah kategori pengeluaran agar pencatatan lebih rapi.'}
+            Catat biaya operasional, pembelian bahan, tinta, listrik, dan filter riwayat pengeluaran per bulan, tanggal, atau kategori.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="inline-flex items-center gap-1 rounded-2xl bg-slate-200/70 dark:bg-slate-800 p-1">
-            <button
-              type="button"
-              onClick={() => setView('records')}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                view === 'records' ? 'bg-[#1E2D7D] text-white' : 'text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              <Receipt className="h-3.5 w-3.5" />
-              <span>Riwayat Pengeluaran</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('categories')}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                view === 'categories' ? 'bg-[#1E2D7D] text-white' : 'text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              <FolderCog className="h-3.5 w-3.5" />
-              <span>Kategori ({orderedCategories.length})</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowCategoriesModal(true)}
+            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs sm:text-sm font-bold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <FolderCog className="h-4 w-4" />
+            <span>Kategori ({orderedCategories.length})</span>
+          </button>
 
-          {view === 'records' && (
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-2xl bg-[#D91B24] px-4 py-2 text-xs sm:text-sm font-bold text-white hover:bg-[#B5151D] transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Catat Pengeluaran</span>
-            </button>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-2xl bg-[#D91B24] px-4 py-2 text-xs sm:text-sm font-bold text-white hover:bg-[#B5151D] transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Catat Pengeluaran</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Ringkasan Pengeluaran Sesuai Filter */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+            <TrendingDown className="h-3.5 w-3.5 text-[#D91B24]" />
+            <span>Total Pengeluaran ({periodLabel})</span>
+          </p>
+          <p className="mt-1.5 font-mono text-2xl font-extrabold text-[#D91B24] dark:text-rose-400 tabular-nums">
+            {formatRupiah(stats.totalAmount)}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Jumlah Transaksi</p>
+          <p className="mt-1.5 font-mono text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
+            {formatNumber(stats.count)} <span className="text-xs font-semibold text-slate-400">catatan</span>
+          </p>
+        </div>
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Kategori Terbesar</p>
+          <p className="mt-1.5 text-sm sm:text-base font-extrabold text-[#1E2D7D] dark:text-blue-300 truncate">
+            {stats.topCategory}
+          </p>
+          {stats.topCategoryAmount > 0 && (
+            <p className="font-mono text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+              {formatRupiah(stats.topCategoryAmount)}
+            </p>
           )}
         </div>
       </div>
 
-      {view === 'records' ? (
-        <>
-          {/* Ringkasan Pengeluaran Sesuai Filter */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
-                <TrendingDown className="h-3.5 w-3.5 text-[#D91B24]" />
-                <span>
-                  Total Pengeluaran ({monthFilter === 'ALL' ? 'Keseluruhan' : formatMonthLabelId(monthFilter)})
-                </span>
-              </p>
-              <p className="mt-1.5 font-mono text-2xl font-extrabold text-[#D91B24] dark:text-rose-400 tabular-nums">
-                {formatRupiah(stats.totalAmount)}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">Jumlah Transaksi</p>
-              <p className="mt-1.5 font-mono text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
-                {formatNumber(stats.count)} <span className="text-xs font-semibold text-slate-400">catatan</span>
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">Kategori Terbesar</p>
-              <p className="mt-1.5 text-sm sm:text-base font-extrabold text-[#1E2D7D] dark:text-blue-300 truncate">
-                {stats.topCategory}
-              </p>
-              {stats.topCategoryAmount > 0 && (
-                <p className="font-mono text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                  {formatRupiah(stats.topCategoryAmount)}
-                </p>
-              )}
-            </div>
+      {/* Filter Bulan / Tanggal Tertentu, Kategori, & Pencarian */}
+      <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+          <div className="md:col-span-5 relative">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Cari detail pengeluaran, kategori, satuan..."
+              className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 pl-10 pr-3.5 text-sm"
+            />
           </div>
 
-          {/* Filter Bulan, Kategori, & Pencarian */}
-          <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-              <div className="md:col-span-5 relative">
-                <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => {
-                    setSearch(e.target.value);
+          <div className="md:col-span-3">
+            <select
+              value={categoryFilter}
+              onChange={(e) => {
+                setCategoryFilter(e.target.value);
+                setPage(1);
+              }}
+              className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100"
+            >
+              <option value="ALL">Semua Kategori</option>
+              {orderedCategories.map((cat) => (
+                <option key={cat.id} value={cat.name}>
+                  {cat.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-4 flex items-center gap-2">
+            <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-1 shrink-0">
+              {(
+                [
+                  { id: 'ALL', label: 'Semua' },
+                  { id: 'MONTH', label: 'Bulan' },
+                  { id: 'DATE', label: 'Tanggal' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setPeriodMode(opt.id);
                     setPage(1);
                   }}
-                  placeholder="Cari detail pengeluaran, kategori, satuan..."
-                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 pl-10 pr-3.5 text-sm"
-                />
-              </div>
-
-              <div className="md:col-span-3">
-                <div className="relative">
-                  <Calendar className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                  <select
-                    value={monthFilter}
-                    onChange={(e) => {
-                      setMonthFilter(e.target.value);
-                      setPage(1);
-                    }}
-                    className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 pl-9 pr-3 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100"
-                  >
-                    <option value="ALL">Semua Bulan (Keseluruhan)</option>
-                    {availableMonths.map((ym) => (
-                      <option key={ym} value={ym}>
-                        {formatMonthLabelId(ym)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="md:col-span-4">
-                <select
-                  value={categoryFilter}
-                  onChange={(e) => {
-                    setCategoryFilter(e.target.value);
-                    setPage(1);
-                  }}
-                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100"
+                  className={`h-9 rounded-lg px-2.5 text-xs font-bold transition-colors cursor-pointer ${
+                    periodMode === opt.id
+                      ? 'bg-[#1E2D7D] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
                 >
-                  <option value="ALL">Semua Kategori Pengeluaran</option>
-                  {orderedCategories.map((cat) => (
-                    <option key={cat.id} value={cat.name}>
-                      {cat.name}
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {periodMode === 'MONTH' && (
+              <div className="relative flex-1 min-w-[130px]">
+                <Calendar className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                <select
+                  value={monthFilter}
+                  onChange={(e) => {
+                    setMonthFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 pl-8 pr-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  {availableMonths.map((ym) => (
+                    <option key={ym} value={ym}>
+                      {formatMonthLabelId(ym)}
                     </option>
                   ))}
                 </select>
               </div>
-            </div>
+            )}
+
+            {periodMode === 'DATE' && (
+              <input
+                type="date"
+                value={dateFilter}
+                onChange={(e) => {
+                  setDateFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="flex-1 min-w-[130px] h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-2.5 font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 tabular-nums"
+              />
+            )}
           </div>
+        </div>
+      </div>
 
           {/* Tabel & Daftar Pengeluaran */}
           <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
@@ -618,123 +636,171 @@ export const ExpensesTab: React.FC<ExpensesTabProps> = ({
               onPageSizeChange={setPageSize}
             />
           </div>
-        </>
-      ) : (
-        /* Kelola & Urutkan Kategori Pengeluaran */
-        <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-5">
-          <form onSubmit={handleAddCategory} className="flex flex-col sm:flex-row gap-2.5">
-            <input
-              type="text"
-              value={newCategoryName}
-              onChange={(e) => setNewCategoryName(e.target.value)}
-              placeholder="Tambah kategori pengeluaran baru (contoh: Kemasan & Lakban)"
-              className="flex-1 h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
-            />
-            <button
-              type="submit"
-              className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1E2D7D] px-5 text-xs font-bold text-white hover:bg-[#15205B] cursor-pointer whitespace-nowrap"
+
+      {/* Modal Pop-up Kelola Kategori Pengeluaran */}
+      <AnimatePresence>
+        {showCategoriesModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={() => setShowCategoriesModal(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/60 backdrop-blur-xs p-3 sm:p-5"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 20, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 16, scale: 0.98 }}
+              transition={{ duration: 0.22 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
             >
-              <Plus className="h-4 w-4" />
-              <span>Tambah Kategori</span>
-            </button>
-          </form>
-
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {orderedCategories.map((cat, idx) => {
-              const isEditing = editingCatId === cat.id;
-              const usageCount = expenses.filter((e) => e.category === cat.name).length;
-              return (
-                <div key={cat.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <span className="h-7 w-7 rounded-lg bg-slate-100 dark:bg-slate-800 font-mono text-xs font-bold text-slate-500 flex items-center justify-center shrink-0 tabular-nums">
-                      {idx + 1}
-                    </span>
-
-                    {isEditing ? (
-                      <div className="flex flex-wrap items-center gap-2 flex-1">
-                        <input
-                          type="text"
-                          value={editingCatName}
-                          onChange={(e) => setEditingCatName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveRenameCategory(cat.id);
-                            if (e.key === 'Escape') setEditingCatId('');
-                          }}
-                          autoFocus
-                          className="flex-1 min-w-[180px] h-9 rounded-xl border border-[#1E2D7D] bg-white dark:bg-slate-950 px-3 text-sm"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSaveRenameCategory(cat.id)}
-                          className="h-9 rounded-xl bg-[#1E2D7D] px-3 text-xs font-bold text-white cursor-pointer"
-                        >
-                          Simpan
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingCatId('')}
-                          className="h-9 rounded-xl border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold cursor-pointer"
-                        >
-                          Batal
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{cat.name}</p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                          Digunakan pada {usageCount} catatan pengeluaran
-                        </p>
-                      </div>
-                    )}
-                  </div>
-
-                  {!isEditing && (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => handleMoveCategory(idx, -1)}
-                        title="Naikkan urutan"
-                        className="h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
-                      >
-                        <ArrowUp className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === orderedCategories.length - 1}
-                        onClick={() => handleMoveCategory(idx, 1)}
-                        title="Turunkan urutan"
-                        className="h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
-                      >
-                        <ArrowDown className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingCatId(cat.id);
-                          setEditingCatName(cat.name);
-                        }}
-                        title="Ubah nama kategori"
-                        className="h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#1E2D7D] cursor-pointer"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteCategory(cat)}
-                        title="Hapus kategori"
-                        className="h-9 w-9 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-[#D91B24] cursor-pointer"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  )}
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-5 sm:px-6 py-4">
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                    Atur Kategori Pengeluaran
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Tambah, ubah nama, hapus, atau atur urutan atas-bawah kategori pengeluaran.
+                  </p>
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                <button
+                  type="button"
+                  onClick={() => setShowCategoriesModal(false)}
+                  className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+                <form onSubmit={handleAddCategory} className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="text"
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                    placeholder="Tambah kategori baru (contoh: Kemasan & Lakban)"
+                    className="flex-1 h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>Tambah</span>
+                  </button>
+                </form>
+
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {orderedCategories.map((cat, idx) => {
+                    const isEditing = editingCatId === cat.id;
+                    const usageCount = expenses.filter((e) => e.category === cat.name).length;
+                    return (
+                      <div key={cat.id} className="py-3 flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <span className="h-7 w-7 rounded-lg bg-slate-100 dark:bg-slate-800 font-mono text-xs font-bold text-slate-500 flex items-center justify-center shrink-0 tabular-nums">
+                            {idx + 1}
+                          </span>
+
+                          {isEditing ? (
+                            <div className="flex flex-wrap items-center gap-2 flex-1">
+                              <input
+                                type="text"
+                                value={editingCatName}
+                                onChange={(e) => setEditingCatName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleSaveRenameCategory(cat.id);
+                                  if (e.key === 'Escape') setEditingCatId('');
+                                }}
+                                autoFocus
+                                className="flex-1 min-w-[150px] h-9 rounded-xl border border-[#1E2D7D] bg-white dark:bg-slate-950 px-3 text-sm"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleSaveRenameCategory(cat.id)}
+                                className="h-9 rounded-xl bg-[#1E2D7D] px-3 text-xs font-bold text-white cursor-pointer"
+                              >
+                                Simpan
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingCatId('')}
+                                className="h-9 rounded-xl border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-slate-900 dark:text-white truncate">{cat.name}</p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                Dipakai {usageCount} catatan
+                              </p>
+                            </div>
+                          )}
+                        </div>
+
+                        {!isEditing && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveCategory(idx, -1)}
+                              title="Naikkan urutan"
+                              className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === orderedCategories.length - 1}
+                              onClick={() => handleMoveCategory(idx, 1)}
+                              title="Turunkan urutan"
+                              className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCatId(cat.id);
+                                setEditingCatName(cat.name);
+                              }}
+                              title="Ubah nama kategori"
+                              className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-[#1E2D7D] cursor-pointer"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCategory(cat)}
+                              title="Hapus kategori"
+                              className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-[#D91B24] cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="border-t border-slate-200 dark:border-slate-800 px-5 sm:px-6 py-3 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowCategoriesModal(false)}
+                  className="h-10 rounded-xl bg-slate-900 dark:bg-white px-5 text-xs font-bold text-white dark:text-slate-900 cursor-pointer"
+                >
+                  Selesai
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Modal Tambah / Ubah Pengeluaran */}
       <AnimatePresence>

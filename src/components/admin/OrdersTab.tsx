@@ -1,6 +1,7 @@
 import React, { useDeferredValue, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Calendar,
   CheckCircle2,
   Edit3,
   ExternalLink,
@@ -31,11 +32,13 @@ import {
   formatDateTimeId,
   formatDiscountLabel,
   formatGenderLabel,
+  formatMonthLabelId,
   formatNumber,
   formatRecipientDisplay,
   formatRupiah,
   formatWaDisplay,
   getOrderStatusMeta,
+  getTodayDateInput,
   normalizeOrderStatus,
   sanitizeWaInput,
   validateIndonesianMobile,
@@ -133,6 +136,9 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PROGRES' | 'SELESAI' | 'DIBATALKAN'>('PROGRES');
+  const [periodMode, setPeriodMode] = useState<'ALL' | 'MONTH' | 'DATE'>('ALL');
+  const [monthFilter, setMonthFilter] = useState<string>(() => getTodayDateInput().slice(0, 7));
+  const [dateFilter, setDateFilter] = useState<string>(() => getTodayDateInput());
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'highest'>('newest');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<PageSizeOption>(10);
@@ -184,22 +190,42 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     return map;
   }, [invoices]);
 
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    set.add(getTodayDateInput().slice(0, 7));
+    orders.forEach((o) => {
+      const ym = String(o.createdAt || o.updatedAt || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [orders]);
+
+  const periodScopedOrders = useMemo(() => {
+    if (periodMode === 'ALL') return orders;
+    return orders.filter((o) => {
+      const rawDate = String(o.createdAt || o.updatedAt || '').slice(0, 10);
+      if (periodMode === 'MONTH' && monthFilter) return rawDate.slice(0, 7) === monthFilter;
+      if (periodMode === 'DATE' && dateFilter) return rawDate === dateFilter;
+      return true;
+    });
+  }, [orders, periodMode, monthFilter, dateFilter]);
+
   const counts = useMemo(() => {
     let progres = 0;
     let selesai = 0;
     let cancelled = 0;
-    orders.forEach((o) => {
+    periodScopedOrders.forEach((o) => {
       const st = normalizeOrderStatus(o.orderStatus);
       if (st === 'SELESAI') selesai++;
       else if (st === 'DIBATALKAN') cancelled++;
       else progres++;
     });
-    return { all: orders.length, progres, selesai, cancelled };
-  }, [orders]);
+    return { all: periodScopedOrders.length, progres, selesai, cancelled };
+  }, [periodScopedOrders]);
 
   const filteredOrders = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
-    const list = orders.filter((o) => {
+    const list = periodScopedOrders.filter((o) => {
       const st = normalizeOrderStatus(o.orderStatus);
       if (statusFilter !== 'ALL' && st !== statusFilter) return false;
       if (!q) return true;
@@ -571,10 +597,10 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
         </button>
       </div>
 
-      {/* Bilah Pencarian & Filter 2 Status */}
+      {/* Bilah Pencarian, Filter Periode & 2 Status */}
       <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-8 relative">
+          <div className="md:col-span-5 relative">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
             <input
               type="text"
@@ -588,7 +614,67 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
             />
           </div>
 
-          <div className="md:col-span-4">
+          <div className="md:col-span-4 flex items-center gap-2">
+            <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-1 shrink-0">
+              {(
+                [
+                  { id: 'ALL', label: 'Semua' },
+                  { id: 'MONTH', label: 'Bulan' },
+                  { id: 'DATE', label: 'Tanggal' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setPeriodMode(opt.id);
+                    setPage(1);
+                  }}
+                  className={`h-9 rounded-lg px-2.5 text-xs font-bold transition-colors cursor-pointer ${
+                    periodMode === opt.id
+                      ? 'bg-[#1E2D7D] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {periodMode === 'MONTH' && (
+              <div className="relative flex-1 min-w-[120px]">
+                <Calendar className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                <select
+                  value={monthFilter}
+                  onChange={(e) => {
+                    setMonthFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 pl-8 pr-2 text-xs font-semibold text-slate-800 dark:text-slate-100"
+                >
+                  {availableMonths.map((ym) => (
+                    <option key={ym} value={ym}>
+                      {formatMonthLabelId(ym)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {periodMode === 'DATE' && (
+              <input
+                type="date"
+                value={dateFilter}
+                onChange={(e) => {
+                  setDateFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="flex-1 min-w-[125px] h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-2.5 font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 tabular-nums"
+              />
+            )}
+          </div>
+
+          <div className="md:col-span-3">
             <select
               value={sortBy}
               onChange={(e) => {

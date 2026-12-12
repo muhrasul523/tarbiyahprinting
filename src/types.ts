@@ -198,6 +198,7 @@ export interface AppSettings extends PublicProfile {
   invoiceFooterNote: string;
   driveFolderId?: string;
   waGatewayProvider?: 'none' | 'wapisender' | 'fonnte' | 'wablas' | 'custom' | string;
+  waGatewayConfigured?: boolean;
   waGatewayUrl?: string;
   waGatewayToken?: string;
   waDeviceKey?: string;

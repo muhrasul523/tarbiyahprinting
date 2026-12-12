@@ -3282,11 +3282,25 @@ export const api = {
   async wapiConnectQr(
     session: AuthSession,
     overrides?: { waGatewayUrl?: string; waGatewayToken?: string; waDeviceKey?: string }
-  ): Promise<{ ok: boolean; code: string; alreadyConnected?: boolean; duration: number; message?: string }> {
+  ): Promise<{
+    ok: boolean;
+    code: string;
+    qrType?: 'text' | 'image';
+    alreadyConnected?: boolean;
+    duration: number;
+    message?: string;
+  }> {
     if (session.mode !== 'GAS' || !isGasConnected()) {
       throw new Error('Hubungkan layanan GAS Web App terlebih dahulu untuk memuat QR Code WapiSender.');
     }
-    return callGas<{ ok: boolean; code: string; alreadyConnected?: boolean; duration: number; message?: string }>(
+    return callGas<{
+      ok: boolean;
+      code: string;
+      qrType?: 'text' | 'image';
+      alreadyConnected?: boolean;
+      duration: number;
+      message?: string;
+    }>(
       'wapiConnectQr',
       overrides || {},
       session.token

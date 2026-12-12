@@ -9,8 +9,8 @@ import {
   CheckCircle2,
   Code2,
   ExternalLink,
+  FileBarChart2,
   FileText,
-  FolderCog,
   History,
   Home,
   Layers,
@@ -23,6 +23,7 @@ import {
   Monitor,
   Moon,
   Package,
+  QrCode,
   Receipt,
   RefreshCw,
   Scale,
@@ -43,6 +44,7 @@ import type {
   ContainerWidth,
   Invoice,
   ThemeMode,
+  WapiDeviceStatusResponse,
 } from '../types';
 import {
   api,
@@ -75,6 +77,9 @@ import { CatalogTaxonomyTab } from '../components/admin/CatalogTaxonomyTab';
 import { InvoicesTab } from '../components/admin/InvoicesTab';
 import { ReportsTab } from '../components/admin/ReportsTab';
 import { ExpensesTab } from '../components/admin/ExpensesTab';
+import { ExpensesReportTab } from '../components/admin/ExpensesReportTab';
+import { WhatsAppConnectTab } from '../components/admin/WhatsAppConnectTab';
+import { WhatsAppStatusBanner, type WaConnectionState } from '../components/admin/WhatsAppStatusBanner';
 import { LiveChatTab } from '../components/admin/LiveChatTab';
 import { BroadcastTab } from '../components/admin/BroadcastTab';
 import { BroadcastHistoryTab } from '../components/admin/BroadcastHistoryTab';
@@ -85,14 +90,15 @@ import { CodeViewerTab } from '../components/admin/CodeViewerTab';
 
 type AdminTab =
   | 'overview'
+  | 'products'
+  | 'taxonomy'
+  | 'customers'
   | 'orders'
   | 'invoices'
   | 'reports'
   | 'expenses'
-  | 'expense_categories'
-  | 'products'
-  | 'taxonomy'
-  | 'customers'
+  | 'expense_reports'
+  | 'whatsapp_connect'
   | 'broadcast'
   | 'broadcast_history'
   | 'livechat'
@@ -106,6 +112,7 @@ interface NavMenuItem {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   badge?: number;
+  alertDot?: boolean;
 }
 
 interface NavMenuGroup {
@@ -116,14 +123,15 @@ interface NavMenuGroup {
 
 const TAB_ORDER: AdminTab[] = [
   'overview',
+  'products',
+  'taxonomy',
+  'customers',
   'orders',
   'invoices',
   'reports',
   'expenses',
-  'expense_categories',
-  'products',
-  'taxonomy',
-  'customers',
+  'expense_reports',
+  'whatsapp_connect',
   'broadcast',
   'broadcast_history',
   'livechat',
@@ -166,6 +174,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
   const [financeMode, setFinanceMode] = useState<'ALL' | 'MONTH'>('ALL');
   const [financeMonth, setFinanceMonth] = useState<string>(() => getTodayDateInput().slice(0, 7));
+  const [waStatusData, setWaStatusData] = useState<WapiDeviceStatusResponse | null>(null);
+  const [waStatusChecked, setWaStatusChecked] = useState(false);
   const [pushPerm, setPushPerm] = useState<NotificationPermission | 'unsupported'>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
@@ -251,6 +261,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   useEffect(() => {
     void fetchBootstrap(Boolean(cached));
   }, [fetchBootstrap, cached]);
+
+  const isWapiConfigured = useMemo(() => {
+    const s = data?.settings;
+    if (!s) return false;
+    const provider = String(s.waGatewayProvider || 'wapisender').toLowerCase();
+    if (provider !== 'wapisender') return false;
+    return Boolean(s.waGatewayConfigured || (s.waGatewayToken && s.waDeviceKey));
+  }, [data?.settings]);
+
+  const checkWaConnection = useCallback(async () => {
+    if (session.mode !== 'GAS' || !isGasConnected() || !isWapiConfigured) {
+      setWaStatusChecked(true);
+      return;
+    }
+    try {
+      const res = await api.wapiDeviceStatus(session);
+      setWaStatusData(res);
+    } catch {
+      // Tetap tandai sudah dicek agar banner belum tersambung bisa tampil
+    } finally {
+      setWaStatusChecked(true);
+    }
+  }, [session, isWapiConfigured]);
+
+  useEffect(() => {
+    if (!data?.settings) return;
+    void checkWaConnection();
+  }, [data?.settings?.waGatewayProvider, data?.settings?.waGatewayConfigured, checkWaConnection]);
+
+  const waConnectionState = useMemo<WaConnectionState>(() => {
+    if (session.mode !== 'GAS' || !isGasConnected()) return 'connected';
+    if (!data?.settings) return 'checking';
+    if (!isWapiConfigured) return 'unconfigured';
+    if (!waStatusChecked) return 'checking';
+    const st = String(waStatusData?.device?.status || '').toLowerCase();
+    if (st === 'connected' || st === 'open' || st === 'ready') return 'connected';
+    return 'disconnected';
+  }, [session.mode, data?.settings, isWapiConfigured, waStatusChecked, waStatusData]);
 
   const unreadCount = useMemo(
     () => (data?.notifications || []).filter((n) => !n.isRead).length,
@@ -398,11 +446,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [data?.orders, data?.expenses, financeMode, financeMonth]);
 
   const navGroups = useMemo<NavMenuGroup[]>(() => {
+    const waAlert = waConnectionState === 'disconnected' || waConnectionState === 'unconfigured';
     const groups: NavMenuGroup[] = [
       {
         id: 'utama',
         title: 'Utama',
         items: [{ id: 'overview', label: 'Dashboard', icon: Home }],
+      },
+      {
+        id: 'katalog',
+        title: 'Katalog & Pelanggan',
+        items: [
+          { id: 'products', label: 'Barang Jualan', icon: Package },
+          { id: 'taxonomy', label: 'Kategori & Satuan', icon: Tags },
+          { id: 'customers', label: isSuperAdmin ? 'Database' : 'Pelanggan & Calon', icon: UserCheck },
+        ],
       },
       {
         id: 'pemasukan',
@@ -418,22 +476,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         title: 'Pengeluaran',
         items: [
           { id: 'expenses', label: 'Pengeluaran', icon: Receipt },
-          { id: 'expense_categories', label: 'Kategori Pengeluaran', icon: FolderCog },
+          { id: 'expense_reports', label: 'Laporan Pengeluaran', icon: FileBarChart2 },
         ],
       },
       {
-        id: 'katalog',
-        title: 'Katalog & Pelanggan',
+        id: 'whatsapp',
+        title: 'WhatsApp',
         items: [
-          { id: 'products', label: 'Barang Jualan', icon: Package },
-          { id: 'taxonomy', label: 'Kategori & Satuan', icon: Tags },
-          { id: 'customers', label: isSuperAdmin ? 'Database' : 'Pelanggan & Calon', icon: UserCheck },
-        ],
-      },
-      {
-        id: 'komunikasi',
-        title: 'Komunikasi & Broadcast',
-        items: [
+          {
+            id: 'whatsapp_connect',
+            label: 'Koneksi WhatsApp',
+            icon: QrCode,
+            alertDot: waAlert,
+          },
           { id: 'broadcast', label: isSuperAdmin ? 'Broadcast' : 'Pesan Massal', icon: Megaphone },
           {
             id: 'broadcast_history',
@@ -456,7 +511,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       },
     ];
     return groups.filter((g) => g.items.length > 0);
-  }, [isSuperAdmin, canManageAdmins, canAccessLiveChat, activeBroadcastCount]);
+  }, [isSuperAdmin, canManageAdmins, canAccessLiveChat, activeBroadcastCount, waConnectionState]);
 
   const allNavItems = useMemo(() => navGroups.flatMap((g) => g.items), [navGroups]);
 
@@ -575,7 +630,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <Icon className="h-4 w-4 shrink-0" />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    {item.badge !== undefined && item.badge > 0 && (
+                    {item.badge !== undefined && item.badge > 0 ? (
                       <span
                         className={`rounded-lg px-1.5 py-0.5 font-mono text-[10px] font-extrabold tabular-nums shrink-0 ${
                           active ? 'bg-white text-[#1E2D7D]' : 'bg-[#D91B24] text-white'
@@ -583,7 +638,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       >
                         {item.badge}
                       </span>
-                    )}
+                    ) : item.alertDot ? (
+                      <span
+                        title="WhatsApp belum tersambung"
+                        className="h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-amber-200 dark:ring-amber-900 shrink-0"
+                      />
+                    ) : null}
                   </button>
                 );
               })}
@@ -1208,7 +1268,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               )}
 
-              {(activeTab === 'expenses' || activeTab === 'expense_categories') && data && (
+              {activeTab === 'expenses' && data && (
                 <ExpensesTab
                   expenses={data.expenses || []}
                   categories={
@@ -1218,12 +1278,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   }
                   units={data.units || []}
                   session={session}
-                  initialView={activeTab === 'expense_categories' ? 'categories' : 'records'}
                   onOptimisticPatch={patchData}
                   onRefresh={() => void fetchBootstrap(true)}
                   onNotify={notify}
                   onRunBackground={runInBackground}
                 />
+              )}
+
+              {activeTab === 'expense_reports' && data && (
+                <ExpensesReportTab
+                  expenses={data.expenses || []}
+                  categories={
+                    data.expenseCategories && data.expenseCategories.length > 0
+                      ? data.expenseCategories
+                      : DEFAULT_EXPENSE_CATEGORIES
+                  }
+                />
+              )}
+
+              {activeTab === 'whatsapp_connect' && data && (
+                <WhatsAppConnectTab
+                  session={session}
+                  settings={safeSettings}
+                  statusData={waStatusData}
+                  onStatusUpdate={(res) => {
+                    setWaStatusData(res);
+                    setWaStatusChecked(true);
+                  }}
+                  onOpenSettings={isSuperAdmin ? () => switchTab('settings') : undefined}
+                  onNotify={notify}
+                />
+              )}
+
+              {(activeTab === 'broadcast' || activeTab === 'broadcast_history' || activeTab === 'livechat') && (
+                <div className="mb-4">
+                  <WhatsAppStatusBanner
+                    status={waConnectionState}
+                    deviceLabel={waStatusData?.device?.name || waStatusData?.device?.unique_id}
+                    onOpenConnect={() => switchTab('whatsapp_connect')}
+                    onRecheck={() => void checkWaConnection()}
+                  />
+                </div>
               )}
 
               {activeTab === 'livechat' && canAccessLiveChat && data && (
@@ -1415,7 +1510,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               />
                               <span className="truncate">{item.label}</span>
                             </span>
-                            {item.badge !== undefined && item.badge > 0 && (
+                            {item.badge !== undefined && item.badge > 0 ? (
                               <span
                                 className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-extrabold tabular-nums ${
                                   active ? 'bg-white text-[#1E2D7D]' : 'bg-[#D91B24] text-white'
@@ -1423,7 +1518,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               >
                                 {item.badge}
                               </span>
-                            )}
+                            ) : item.alertDot ? (
+                              <span
+                                title="WhatsApp belum tersambung"
+                                className="h-2.5 w-2.5 rounded-full bg-amber-500 ring-2 ring-amber-200 dark:ring-amber-900 shrink-0"
+                              />
+                            ) : null}
                           </button>
                         );
                       })}

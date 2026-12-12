@@ -10,7 +10,14 @@ import {
   Wallet,
 } from 'lucide-react';
 import type { CatalogCategoryItem, Order, Product } from '../../types';
-import { formatNumber, formatRupiah, normalizeOrderStatus } from '../../utils/formatters';
+import {
+  formatDateId,
+  formatMonthLabelId,
+  formatNumber,
+  formatRupiah,
+  getTodayDateInput,
+  normalizeOrderStatus,
+} from '../../utils/formatters';
 
 interface ReportsTabProps {
   orders: Order[];
@@ -81,6 +88,9 @@ function getOrderEffectiveDate(order: Order): Date {
 
 export const ReportsTab: React.FC<ReportsTabProps> = ({ orders, products, categories = [] }) => {
   const [granularity, setGranularity] = useState<TrendGranularity>('monthly');
+  const [periodMode, setPeriodMode] = useState<'ALL' | 'MONTH' | 'DATE'>('ALL');
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => getTodayDateInput().slice(0, 7));
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayDateInput());
   const [scopeMode, setScopeMode] = useState<ScopeMode>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('');
   const [selectedProductId, setSelectedProductId] = useState<string>('');
@@ -96,10 +106,37 @@ export const ReportsTab: React.FC<ReportsTabProps> = ({ orders, products, catego
     return { productById: byId, productByName: byName };
   }, [products]);
 
-  const completedOrders = useMemo(
+  const allCompletedOrders = useMemo(
     () => orders.filter((o) => normalizeOrderStatus(o.orderStatus) === 'SELESAI'),
     [orders]
   );
+
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    set.add(getTodayDateInput().slice(0, 7));
+    allCompletedOrders.forEach((o) => {
+      const d = getOrderEffectiveDate(o);
+      set.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [allCompletedOrders]);
+
+  const completedOrders = useMemo(() => {
+    if (periodMode === 'ALL') return allCompletedOrders;
+    return allCompletedOrders.filter((o) => {
+      const d = getOrderEffectiveDate(o);
+      const dk = toLocalDateKey(d);
+      if (periodMode === 'MONTH' && selectedMonth) return dk.slice(0, 7) === selectedMonth;
+      if (periodMode === 'DATE' && selectedDate) return dk === selectedDate;
+      return true;
+    });
+  }, [allCompletedOrders, periodMode, selectedMonth, selectedDate]);
+
+  const periodLabel = useMemo(() => {
+    if (periodMode === 'MONTH' && selectedMonth) return formatMonthLabelId(selectedMonth);
+    if (periodMode === 'DATE' && selectedDate) return formatDateId(selectedDate);
+    return 'Keseluruhan';
+  }, [periodMode, selectedMonth, selectedDate]);
 
   const inProgressStats = useMemo(() => {
     const list = orders.filter((o) => normalizeOrderStatus(o.orderStatus) === 'PROGRES');
@@ -530,63 +567,117 @@ export const ReportsTab: React.FC<ReportsTabProps> = ({ orders, products, catego
           </div>
         </div>
 
-        {/* Filter Lingkup Produk / Kategori */}
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0">
-            <Filter className="h-3.5 w-3.5 text-[#1E2D7D] dark:text-blue-400" />
-            <span>Saring Data:</span>
-          </div>
-
+        {/* Filter Periode Bulan / Tanggal & Lingkup Produk / Kategori */}
+        <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                { id: 'all', label: 'Keseluruhan' },
-                { id: 'category', label: 'Per Kategori' },
-                { id: 'product', label: 'Per Produk' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setScopeMode(opt.id)}
-                className={`min-h-[38px] rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  scopeMode === opt.id
-                    ? 'bg-[#D91B24] text-white'
-                    : 'border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300'
-                }`}
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0">
+              <Calendar className="h-3.5 w-3.5 text-[#1E2D7D] dark:text-blue-400" />
+              <span>Periode:</span>
+            </span>
+            <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+              {(
+                [
+                  { id: 'ALL', label: 'Keseluruhan' },
+                  { id: 'MONTH', label: 'Bulan Tertentu' },
+                  { id: 'DATE', label: 'Tanggal Tertentu' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setPeriodMode(opt.id)}
+                  className={`h-8 rounded-lg px-3 text-xs font-bold transition-colors cursor-pointer ${
+                    periodMode === opt.id
+                      ? 'bg-[#1E2D7D] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {periodMode === 'MONTH' && (
+              <select
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value)}
+                className="h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100"
               >
-                {opt.label}
-              </button>
-            ))}
+                {availableMonths.map((ym) => (
+                  <option key={ym} value={ym}>
+                    {formatMonthLabelId(ym)}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {periodMode === 'DATE' && (
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 font-mono text-xs font-semibold text-slate-800 dark:text-slate-100 tabular-nums"
+              />
+            )}
           </div>
 
-          {scopeMode === 'category' && (
-            <select
-              value={activeCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              className="h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 sm:min-w-[220px]"
-            >
-              {categoryOptions.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
-          )}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0">
+              <Filter className="h-3.5 w-3.5 text-[#1E2D7D] dark:text-blue-400" />
+              <span>Saring Produk:</span>
+            </div>
 
-          {scopeMode === 'product' && (
-            <select
-              value={activeProductId}
-              onChange={(e) => setSelectedProductId(e.target.value)}
-              className="h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 sm:min-w-[260px]"
-            >
-              {productFilterOptions.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.category})
-                </option>
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'all', label: 'Keseluruhan' },
+                  { id: 'category', label: 'Per Kategori' },
+                  { id: 'product', label: 'Per Produk' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setScopeMode(opt.id)}
+                  className={`min-h-[38px] rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    scopeMode === opt.id
+                      ? 'bg-[#D91B24] text-white'
+                      : 'border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {opt.label}
+                </button>
               ))}
-            </select>
-          )}
+            </div>
+
+            {scopeMode === 'category' && (
+              <select
+                value={activeCategory}
+                onChange={(e) => setSelectedCategory(e.target.value)}
+                className="h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 sm:min-w-[220px]"
+              >
+                {categoryOptions.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {scopeMode === 'product' && (
+              <select
+                value={activeProductId}
+                onChange={(e) => setSelectedProductId(e.target.value)}
+                className="h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 sm:min-w-[260px]"
+              >
+                {productFilterOptions.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.category})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
       </section>
 
@@ -594,7 +685,7 @@ export const ReportsTab: React.FC<ReportsTabProps> = ({ orders, products, catego
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
         {[
           {
-            label: 'Total Pemasukan',
+            label: `Total Pemasukan (${periodLabel})`,
             value: formatRupiah(summary.totalRevenue),
             sub: `${formatNumber(summary.orderCount)} pesanan selesai`,
             icon: Wallet,
