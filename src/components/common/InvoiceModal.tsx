@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   CheckCircle2,
+  Clock,
   CloudUpload,
   Copy,
   Download,
@@ -68,6 +69,8 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     [sortedVersions, activeInvoiceId, invoice]
   );
 
+  const isPaid = current.paymentStatus === 'LUNAS';
+  const isDraft = current.id.startsWith('DRAFT-');
   const effectiveDriveUrl = driveUrlOverride || current.driveFileUrl;
   const pricing = useMemo(
     () => computeOrderPricing(current.items, current.discountType, current.discountValue, current.discount),
@@ -77,7 +80,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const recipientDisplay = formatRecipientDisplay(current.customerName, current.customerGender);
 
   const preRenderedRef = useRef<{ key: string; blob: Blob } | null>(null);
-  const renderKey = `${current.id}:${current.version}:${current.issuedAt}:${settings.businessName || ''}:${settings.address || ''}:${settings.invoiceFooterNote || ''}:${settings.logoDataUrl || ''}:${settings.stampDataUrl || ''}:${JSON.stringify(settings.bankAccounts || [])}`;
+  const renderKey = `${current.id}:${current.version}:${current.paymentStatus}:${current.issuedAt}:${settings.businessName || ''}:${settings.address || ''}:${settings.invoiceFooterNote || ''}:${settings.logoDataUrl || ''}:${settings.stampDataUrl || ''}:${JSON.stringify(settings.bankAccounts || [])}`;
 
   useEffect(() => {
     let active = true;
@@ -117,7 +120,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       `${settings.tagline}`,
       `No. Nota: *${current.invoiceNumber}*`,
       `Tanggal: ${settings.city || 'Makassar'}, ${formatDateId(current.issuedAt)}`,
-      `Status: *SELESAI · SUDAH DIBAYAR*`,
+      `Status: ${isPaid ? '*SELESAI · SUDAH DIBAYAR*' : '*BELUM LUNAS (DALAM PROGRES)*'}`,
       ``,
       `Kepada Yth. *${recipientDisplay}*`,
       `Rincian Pesanan:`,
@@ -126,7 +129,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       `Total Jumlah: ${formatNumber(current.totalQty)}`,
       pricing.totalSavings > 0 ? `Subtotal: ${formatRupiah(pricing.subtotal)}` : '',
       orderDiscountLabel ? `Diskon / Potongan Total: ${orderDiscountLabel}` : '',
-      `Total Pembayaran: *${formatRupiah(current.grandTotal)}*`,
+      `${isPaid ? 'Total Pembayaran' : 'Total Tagihan (Belum Lunas)'}: *${formatRupiah(current.grandTotal)}*`,
       bankLines ? `\nRekening Pembayaran:\n${bankLines}` : '',
       effectiveDriveUrl ? `\nTautan Berkas Nota: ${effectiveDriveUrl}` : '',
       `\nTerima kasih telah mempercayakan pesanan Anda kepada ${settings.businessName}.`,
@@ -155,7 +158,9 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
       setDownloadPercent(100);
       onNotify('Gambar nota berhasil diunduh. Siap dikirim ke WhatsApp pelanggan.');
-      void api.markInvoiceSent(session, current.id, 'DIUNDUH_MANUAL').catch(() => {});
+      if (!isDraft) {
+        void api.markInvoiceSent(session, current.id, 'DIUNDUH_MANUAL').catch(() => {});
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal membuat gambar nota.', 'error');
     } finally {
@@ -176,7 +181,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         fileName: `${current.invoiceNumber}.png`,
         mimeType: 'image/png',
         folderId: settings.driveFolderId,
-        invoiceId: current.id,
+        invoiceId: isDraft ? undefined : current.id,
       });
       setDriveUrlOverride(res.fileUrl);
       onNotify(
@@ -184,7 +189,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
           ? 'Nota berhasil diarsipkan ke Google Drive.'
           : 'Arsip nota siap (hubungkan GAS + Folder Drive di Pengaturan untuk unggah ke Google Drive).'
       );
-      onRefresh();
+      if (!isDraft) onRefresh();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal mengunggah nota ke Drive.', 'error');
     } finally {
@@ -210,11 +215,11 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         mediaBase64: invoiceDataUrl,
         mediaFilename: `${current.invoiceNumber}.png`,
         mediaMimetype: 'image/png',
-        invoiceId: current.id,
+        invoiceId: isDraft ? undefined : current.id,
       });
       if (res.ok) {
         onNotify('Gambar nota dan rincian berhasil dikirim langsung ke WhatsApp pelanggan.');
-        onRefresh();
+        if (!isDraft) onRefresh();
       } else {
         onNotify(
           res.error || 'Pengiriman otomatis belum aktif. Gunakan tombol Buka WhatsApp atau Unduh Nota.',
@@ -235,12 +240,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     link.click();
-    void onRunBackground({
-      label: `Mencatat pengiriman nota ${current.invoiceNumber}...`,
-      doneLabel: `Nota ${current.invoiceNumber} tercatat terkirim`,
-      task: () => api.markInvoiceSent(session, current.id, 'TERKIRIM_WA_MANUAL'),
-      onSuccess: () => onRefresh(),
-    });
+    if (!isDraft) {
+      void onRunBackground({
+        label: `Mencatat pengiriman nota ${current.invoiceNumber}...`,
+        doneLabel: `Nota ${current.invoiceNumber} tercatat terkirim`,
+        task: () => api.markInvoiceSent(session, current.id, 'TERKIRIM_WA_MANUAL'),
+        onSuccess: () => onRefresh(),
+      });
+    }
   };
 
   const handleCopyText = async () => {
@@ -452,10 +459,17 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                   <p className="font-mono text-base sm:text-lg font-extrabold text-[#1E2D7D] tabular-nums">
                     {current.invoiceNumber}
                   </p>
-                  <div className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-extrabold text-white">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>SELESAI · LUNAS</span>
-                  </div>
+                  {isPaid ? (
+                    <div className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-extrabold text-white">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>SELESAI · LUNAS</span>
+                    </div>
+                  ) : (
+                    <div className="inline-flex items-center gap-1.5 rounded-lg bg-[#D91B24] px-3 py-1 text-xs font-extrabold text-white">
+                      <Clock className="h-3.5 w-3.5" />
+                      <span>BELUM LUNAS</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -474,9 +488,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                   <p>
                     Kode Pesanan: <strong className="font-mono text-slate-900">{current.orderCode}</strong>
                   </p>
-                  <p>
-                    Admin: <strong className="text-slate-900">{current.issuedBy || 'Admin'}</strong>
-                  </p>
+                  <p className="font-bold text-slate-900">Admin</p>
                 </div>
               </div>
 
@@ -602,8 +614,19 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     </>
                   )}
                   <div className="flex items-center justify-between pt-2 border-t border-slate-200">
-                    <span className="font-extrabold text-[#1E2D7D] text-base">Total Pembayaran</span>
-                    <span className="font-mono text-lg sm:text-xl font-extrabold text-emerald-700 tabular-nums">
+                    <div>
+                      <span className="font-extrabold text-[#1E2D7D] text-base">
+                        {isPaid ? 'Total Pembayaran' : 'Total Tagihan'}
+                      </span>
+                      {!isPaid && (
+                        <p className="text-[11px] font-bold text-[#D91B24]">Status: Belum Lunas</p>
+                      )}
+                    </div>
+                    <span
+                      className={`font-mono text-lg sm:text-xl font-extrabold tabular-nums ${
+                        isPaid ? 'text-emerald-700' : 'text-[#D91B24]'
+                      }`}
+                    >
                       {formatRupiah(current.grandTotal)}
                     </span>
                   </div>
@@ -637,8 +660,16 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                         className="max-h-16 max-w-[140px] object-contain"
                       />
                     ) : (
-                      <div className="inline-block -rotate-3 rounded-lg border-2 border-emerald-600 px-3.5 py-1 text-center text-emerald-700">
-                        <p className="text-xs font-extrabold tracking-wide">LUNAS</p>
+                      <div
+                        className={`inline-block -rotate-3 rounded-lg border-2 px-3.5 py-1 text-center ${
+                          isPaid
+                            ? 'border-emerald-600 text-emerald-700'
+                            : 'border-[#D91B24] text-[#D91B24]'
+                        }`}
+                      >
+                        <p className="text-xs font-extrabold tracking-wide">
+                          {isPaid ? 'LUNAS' : 'BELUM LUNAS'}
+                        </p>
                         <p className="text-[10px] font-bold tracking-wider">
                           {(settings.businessName || 'TARBIYAH PRINTING').toUpperCase()}
                         </p>
@@ -646,7 +677,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     )}
                   </div>
                   <p className="text-xs sm:text-sm font-bold text-slate-900">
-                    {current.issuedBy || settings.businessName}
+                    {settings.businessName || 'Admin'}
                   </p>
                 </div>
               </div>

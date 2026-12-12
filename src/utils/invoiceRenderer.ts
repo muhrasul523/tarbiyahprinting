@@ -96,9 +96,11 @@ async function renderInvoiceCanvas(invoice: Invoice, settings: AppSettings): Pro
   const mCtx = measureCanvas.getContext('2d');
   if (!mCtx) throw new Error('Canvas tidak tersedia di browser ini.');
 
+  const isPaid = invoice.paymentStatus === 'LUNAS';
   const navy = '#1E2D7D';
   const red = '#D91B24';
   const emerald = '#059669';
+  const statusColor = isPaid ? emerald : red;
   const slate900 = '#0F172A';
   const slate600 = '#475569';
   const slate200 = '#E2E8F0';
@@ -287,10 +289,10 @@ async function renderInvoiceCanvas(invoice: Invoice, settings: AppSettings): Pro
   ctx.font = '800 20px "JetBrains Mono", monospace';
   ctx.fillText(invoice.invoiceNumber, width - padX, y + 50);
 
-  const badgeText = 'SELESAI · LUNAS';
+  const badgeText = isPaid ? 'SELESAI · LUNAS' : 'BELUM LUNAS';
   ctx.font = '800 15px Montserrat, sans-serif';
   const badgeW = ctx.measureText(badgeText).width + 30;
-  ctx.fillStyle = emerald;
+  ctx.fillStyle = statusColor;
   ctx.beginPath();
   ctx.roundRect(width - padX - badgeW, y + 66, badgeW, 34, 9);
   ctx.fill();
@@ -338,7 +340,9 @@ async function renderInvoiceCanvas(invoice: Invoice, settings: AppSettings): Pro
   ctx.fillStyle = slate600;
   ctx.font = '600 14px Montserrat, sans-serif';
   ctx.fillText(`Kode Pesanan: ${invoice.orderCode}`, width - padX - 20, y + 34);
-  ctx.fillText(`Admin: ${invoice.issuedBy || 'Admin'}`, width - padX - 20, y + 60);
+  ctx.fillStyle = slate900;
+  ctx.font = '700 14px Montserrat, sans-serif';
+  ctx.fillText('Admin', width - padX - 20, y + 60);
   ctx.textAlign = 'left';
 
   y += recipientH + 22;
@@ -524,7 +528,13 @@ async function renderInvoiceCanvas(invoice: Invoice, settings: AppSettings): Pro
   ctx.lineTo(width - padX - 20, sRowY - 14);
   ctx.stroke();
 
-  drawSummaryRow('Total Pembayaran', formatRupiah(invoice.grandTotal), sRowY + 14, true, emerald);
+  drawSummaryRow(
+    isPaid ? 'Total Pembayaran' : 'Total Tagihan',
+    formatRupiah(invoice.grandTotal),
+    sRowY + 14,
+    true,
+    statusColor
+  );
 
   y += middleBoxH + 24;
 
@@ -568,14 +578,14 @@ async function renderInvoiceCanvas(invoice: Invoice, settings: AppSettings): Pro
     ctx.save();
     ctx.translate(sigCenterX, y + 52);
     ctx.rotate(-0.08);
-    ctx.strokeStyle = emerald;
+    ctx.strokeStyle = statusColor;
     ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.roundRect(-72, -20, 144, 40, 8);
+    ctx.roundRect(-78, -20, 156, 40, 8);
     ctx.stroke();
-    ctx.fillStyle = emerald;
+    ctx.fillStyle = statusColor;
     ctx.font = '800 15px Montserrat, sans-serif';
-    ctx.fillText('LUNAS', 0, -1);
+    ctx.fillText(isPaid ? 'LUNAS' : 'BELUM LUNAS', 0, -1);
     ctx.font = '700 10px Montserrat, sans-serif';
     ctx.fillText((settings.businessName || 'TARBIYAH PRINTING').toUpperCase().slice(0, 20), 0, 13);
     ctx.restore();
@@ -583,7 +593,7 @@ async function renderInvoiceCanvas(invoice: Invoice, settings: AppSettings): Pro
 
   ctx.fillStyle = slate900;
   ctx.font = '700 15px Montserrat, sans-serif';
-  ctx.fillText(invoice.issuedBy || settings.businessName || 'Admin', sigCenterX, y + 108);
+  ctx.fillText(settings.businessName || 'Admin', sigCenterX, y + 108);
   ctx.textAlign = 'left';
 
   // Garis aksen bawah

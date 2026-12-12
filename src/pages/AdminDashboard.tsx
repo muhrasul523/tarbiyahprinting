@@ -4,15 +4,18 @@ import {
   Award,
   BarChart3,
   Bell,
+  Calendar,
   CheckCheck,
   CheckCircle2,
   Code2,
   ExternalLink,
   FileText,
+  FolderCog,
   History,
   Home,
   Layers,
   LayoutGrid,
+  ListChecks,
   LogOut,
   Maximize2,
   Megaphone,
@@ -20,11 +23,15 @@ import {
   Monitor,
   Moon,
   Package,
+  Receipt,
   RefreshCw,
+  Scale,
   Settings,
   ShoppingBag,
   Sun,
   Tags,
+  TrendingDown,
+  TrendingUp,
   UserCheck,
   Users,
   Wallet,
@@ -37,12 +44,20 @@ import type {
   Invoice,
   ThemeMode,
 } from '../types';
-import { api, getCachedAdminBootstrap, isGasConnected } from '../services/api';
 import {
+  api,
+  DEFAULT_EXPENSE_CATEGORIES,
+  getCachedAdminBootstrap,
+  isGasConnected,
+  saveCachedAdminBootstrap,
+} from '../services/api';
+import {
+  formatMonthLabelId,
   formatNumber,
   formatRelativeTime,
   formatRupiah,
   getOrderStatusMeta,
+  getTodayDateInput,
   normalizeOrderStatus,
 } from '../utils/formatters';
 import { applyBrandToDocument } from '../utils/branding';
@@ -59,8 +74,10 @@ import { ProductsTab } from '../components/admin/ProductsTab';
 import { CatalogTaxonomyTab } from '../components/admin/CatalogTaxonomyTab';
 import { InvoicesTab } from '../components/admin/InvoicesTab';
 import { ReportsTab } from '../components/admin/ReportsTab';
+import { ExpensesTab } from '../components/admin/ExpensesTab';
 import { LiveChatTab } from '../components/admin/LiveChatTab';
 import { BroadcastTab } from '../components/admin/BroadcastTab';
+import { BroadcastHistoryTab } from '../components/admin/BroadcastHistoryTab';
 import { ActivityHistoryTab } from '../components/admin/ActivityHistoryTab';
 import { SuperAdminSettingsTab } from '../components/admin/SuperAdminSettingsTab';
 import { AdminsTab } from '../components/admin/AdminsTab';
@@ -68,29 +85,48 @@ import { CodeViewerTab } from '../components/admin/CodeViewerTab';
 
 type AdminTab =
   | 'overview'
-  | 'customers'
-  | 'products'
-  | 'taxonomy'
   | 'orders'
   | 'invoices'
   | 'reports'
-  | 'livechat'
+  | 'expenses'
+  | 'expense_categories'
+  | 'products'
+  | 'taxonomy'
+  | 'customers'
   | 'broadcast'
+  | 'broadcast_history'
+  | 'livechat'
   | 'history'
   | 'admins'
   | 'settings'
   | 'code';
 
+interface NavMenuItem {
+  id: AdminTab;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  badge?: number;
+}
+
+interface NavMenuGroup {
+  id: string;
+  title: string;
+  items: NavMenuItem[];
+}
+
 const TAB_ORDER: AdminTab[] = [
   'overview',
-  'customers',
-  'products',
-  'taxonomy',
   'orders',
   'invoices',
   'reports',
-  'livechat',
+  'expenses',
+  'expense_categories',
+  'products',
+  'taxonomy',
+  'customers',
   'broadcast',
+  'broadcast_history',
+  'livechat',
   'history',
   'admins',
   'settings',
@@ -128,11 +164,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
+  const [financeMode, setFinanceMode] = useState<'ALL' | 'MONTH'>('ALL');
+  const [financeMonth, setFinanceMonth] = useState<string>(() => getTodayDateInput().slice(0, 7));
   const [pushPerm, setPushPerm] = useState<NotificationPermission | 'unsupported'>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
 
   const { tasks: backgroundTasks, runInBackground, dismissTask } = useBackgroundTasks();
+
+  const patchData = useCallback((updater: (prev: AdminBootstrapData) => AdminBootstrapData) => {
+    setData((prev) => {
+      if (!prev) return prev;
+      const next = updater(prev);
+      saveCachedAdminBootstrap(next);
+      return next;
+    });
+  }, []);
 
   const isSuperAdmin = session.user.role === 'SUPER_ADMIN';
   const isOwner = session.user.role === 'OWNER';
@@ -294,39 +341,124 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     };
   }, [data?.orders, data?.products]);
 
-  const mainNavItems = useMemo(() => {
-    const items: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-      { id: 'overview', label: 'Dashboard', icon: Home },
-      { id: 'customers', label: isSuperAdmin ? 'Database' : 'Pelanggan & Calon', icon: UserCheck },
-      { id: 'products', label: 'Barang Jualan', icon: Package },
-      { id: 'taxonomy', label: 'Kategori & Satuan', icon: Tags },
-      { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
-      { id: 'invoices', label: 'Nota', icon: FileText },
-      { id: 'reports', label: 'Laporan Penjualan', icon: BarChart3 },
+  const activeBroadcastCount = useMemo(
+    () => (data?.broadcastJobs || []).filter((j) => j.status === 'RUNNING' || j.status === 'PAUSED').length,
+    [data?.broadcastJobs]
+  );
+
+  const financeMonths = useMemo(() => {
+    const set = new Set<string>([getTodayDateInput().slice(0, 7)]);
+    (data?.orders || []).forEach((o) => {
+      if (normalizeOrderStatus(o.orderStatus) !== 'SELESAI') return;
+      const d = new Date(o.updatedAt || o.createdAt || '');
+      if (!Number.isNaN(d.getTime())) {
+        set.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+      }
+    });
+    (data?.expenses || []).forEach((e) => {
+      const ym = String(e.date || e.createdAt || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [data?.orders, data?.expenses]);
+
+  const financeRecap = useMemo(() => {
+    const orders = data?.orders || [];
+    const expenses = data?.expenses || [];
+
+    const matchingOrders = orders.filter((o) => {
+      if (normalizeOrderStatus(o.orderStatus) !== 'SELESAI') return false;
+      if (financeMode === 'ALL') return true;
+      const d = new Date(o.updatedAt || o.createdAt || '');
+      if (Number.isNaN(d.getTime())) return false;
+      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      return ym === financeMonth;
+    });
+
+    const matchingExpenses = expenses.filter((e) => {
+      if (financeMode === 'ALL') return true;
+      const ym = String(e.date || e.createdAt || '').slice(0, 7);
+      return ym === financeMonth;
+    });
+
+    const totalIncome = matchingOrders.reduce((sum, o) => sum + Number(o.grandTotal || 0), 0);
+    const totalExpense = matchingExpenses.reduce((sum, e) => sum + Number(e.nominal || 0), 0);
+    const netBalance = totalIncome - totalExpense;
+    const totalFlow = totalIncome + totalExpense;
+    const incomeSharePct = totalFlow > 0 ? Math.round((totalIncome / totalFlow) * 100) : 100;
+
+    return {
+      totalIncome,
+      totalExpense,
+      netBalance,
+      incomeCount: matchingOrders.length,
+      expenseCount: matchingExpenses.length,
+      incomeSharePct,
+    };
+  }, [data?.orders, data?.expenses, financeMode, financeMonth]);
+
+  const navGroups = useMemo<NavMenuGroup[]>(() => {
+    const groups: NavMenuGroup[] = [
+      {
+        id: 'utama',
+        title: 'Utama',
+        items: [{ id: 'overview', label: 'Dashboard', icon: Home }],
+      },
+      {
+        id: 'pemasukan',
+        title: 'Pemasukan',
+        items: [
+          { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
+          { id: 'invoices', label: 'Nota', icon: FileText },
+          { id: 'reports', label: 'Laporan Penjualan', icon: BarChart3 },
+        ],
+      },
+      {
+        id: 'pengeluaran',
+        title: 'Pengeluaran',
+        items: [
+          { id: 'expenses', label: 'Pengeluaran', icon: Receipt },
+          { id: 'expense_categories', label: 'Kategori Pengeluaran', icon: FolderCog },
+        ],
+      },
+      {
+        id: 'katalog',
+        title: 'Katalog & Pelanggan',
+        items: [
+          { id: 'products', label: 'Barang Jualan', icon: Package },
+          { id: 'taxonomy', label: 'Kategori & Satuan', icon: Tags },
+          { id: 'customers', label: isSuperAdmin ? 'Database' : 'Pelanggan & Calon', icon: UserCheck },
+        ],
+      },
+      {
+        id: 'komunikasi',
+        title: 'Komunikasi & Broadcast',
+        items: [
+          { id: 'broadcast', label: isSuperAdmin ? 'Broadcast' : 'Pesan Massal', icon: Megaphone },
+          {
+            id: 'broadcast_history',
+            label: 'Riwayat Broadcast',
+            icon: ListChecks,
+            badge: activeBroadcastCount > 0 ? activeBroadcastCount : undefined,
+          },
+          ...(canAccessLiveChat ? [{ id: 'livechat' as AdminTab, label: 'Live Chat', icon: MessageCircle }] : []),
+        ],
+      },
+      {
+        id: 'pengelolaan',
+        title: 'Pengelolaan',
+        items: [
+          ...(isSuperAdmin ? [{ id: 'history' as AdminTab, label: 'Riwayat Aktivitas', icon: History }] : []),
+          ...(canManageAdmins ? [{ id: 'admins' as AdminTab, label: 'Tim Admin', icon: Users }] : []),
+          { id: 'settings', label: 'Pengaturan', icon: Settings },
+          ...(isSuperAdmin ? [{ id: 'code' as AdminTab, label: 'Kode Code.gs', icon: Code2 }] : []),
+        ],
+      },
     ];
-    if (canAccessLiveChat) {
-      items.push({ id: 'livechat', label: 'Live Chat', icon: MessageCircle });
-    }
-    items.push({ id: 'broadcast', label: isSuperAdmin ? 'Broadcast' : 'Pesan Massal', icon: Megaphone });
-    if (isSuperAdmin) {
-      items.push({ id: 'history', label: 'Riwayat Aktivitas', icon: History });
-    }
-    return items;
-  }, [isSuperAdmin, canAccessLiveChat]);
+    return groups.filter((g) => g.items.length > 0);
+  }, [isSuperAdmin, canManageAdmins, canAccessLiveChat, activeBroadcastCount]);
 
-  const bottomNavItems = useMemo(() => {
-    const items: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [];
-    if (canManageAdmins) {
-      items.push({ id: 'admins', label: 'Tim Admin', icon: Users });
-    }
-    items.push({ id: 'settings', label: 'Pengaturan', icon: Settings });
-    if (isSuperAdmin) {
-      items.push({ id: 'code', label: 'Kode Code.gs', icon: Code2 });
-    }
-    return items;
-  }, [canManageAdmins, isSuperAdmin]);
-
-  const allNavItems = useMemo(() => [...mainNavItems, ...bottomNavItems], [mainNavItems, bottomNavItems]);
+  const allNavItems = useMemo(() => navGroups.flatMap((g) => g.items), [navGroups]);
 
   const handleEnableBrowserNotif = async () => {
     const perm = await requestBrowserNotifications();
@@ -416,53 +548,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto p-3 flex flex-col justify-between gap-4">
-          <div className="space-y-1">
-            {mainNavItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => switchTab(item.id)}
-                  className={`flex w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#1E2D7D] text-white'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="border-t border-slate-200/80 dark:border-slate-800 pt-3 space-y-1">
-            <p className="px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              Pengelolaan
-            </p>
-            {bottomNavItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => switchTab(item.id)}
-                  className={`flex w-full items-center gap-3 rounded-2xl px-3.5 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#1E2D7D] text-white'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
+        <nav className="flex-1 overflow-y-auto p-3 space-y-4">
+          {navGroups.map((group, gIdx) => (
+            <div
+              key={group.id}
+              className={gIdx > 0 ? 'border-t border-slate-100 dark:border-slate-800/80 pt-3 space-y-1' : 'space-y-1'}
+            >
+              <p className="px-3.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                {group.title}
+              </p>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => switchTab(item.id)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-sm font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#1E2D7D] text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.badge !== undefined && item.badge > 0 && (
+                      <span
+                        className={`rounded-lg px-1.5 py-0.5 font-mono text-[10px] font-extrabold tabular-nums shrink-0 ${
+                          active ? 'bg-white text-[#1E2D7D]' : 'bg-[#D91B24] text-white'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         {/* Preferensi Tampilan & Keluar */}
@@ -639,12 +765,155 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => switchTab('reports')}
+                          onClick={() => switchTab('expenses')}
                           className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-white/15 border border-white/25 px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-white/25 transition-colors cursor-pointer whitespace-nowrap"
                         >
-                          <BarChart3 className="h-4 w-4" />
-                          <span>Laporan Penjualan</span>
+                          <Receipt className="h-4 w-4" />
+                          <span>Catat Pengeluaran</span>
                         </button>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Rekap Pemasukan & Pengeluaran (Keseluruhan atau Per Bulan) */}
+                  <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                          <Scale className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
+                          <span>Rekap Pemasukan &amp; Pengeluaran</span>
+                        </h2>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Periode aktif:{' '}
+                          <strong className="text-slate-800 dark:text-slate-200">
+                            {financeMode === 'ALL' ? 'Keseluruhan' : formatMonthLabelId(financeMonth)}
+                          </strong>
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+                          <button
+                            type="button"
+                            onClick={() => setFinanceMode('ALL')}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                              financeMode === 'ALL'
+                                ? 'bg-[#1E2D7D] text-white'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            Keseluruhan
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFinanceMode('MONTH')}
+                            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                              financeMode === 'MONTH'
+                                ? 'bg-[#1E2D7D] text-white'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            Per Bulan
+                          </button>
+                        </div>
+
+                        {financeMode === 'MONTH' && (
+                          <div className="relative">
+                            <Calendar className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                            <select
+                              value={financeMonth}
+                              onChange={(e) => setFinanceMonth(e.target.value)}
+                              className="h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-8 pr-3 text-xs font-bold text-slate-800 dark:text-slate-100"
+                            >
+                              {financeMonths.map((ym) => (
+                                <option key={ym} value={ym}>
+                                  {formatMonthLabelId(ym)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                      <div className="rounded-2xl border border-emerald-200/70 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-1">
+                        <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300 inline-flex items-center gap-1.5">
+                          <TrendingUp className="h-4 w-4" />
+                          <span>Total Pemasukan</span>
+                        </p>
+                        <p className="font-mono text-xl sm:text-2xl font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                          {formatRupiah(financeRecap.totalIncome)}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          Dari {formatNumber(financeRecap.incomeCount)} pesanan selesai
+                        </p>
+                      </div>
+
+                      <div className="rounded-2xl border border-rose-200/70 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/20 p-4 space-y-1">
+                        <p className="text-xs font-bold text-[#D91B24] dark:text-rose-300 inline-flex items-center gap-1.5">
+                          <TrendingDown className="h-4 w-4" />
+                          <span>Total Pengeluaran</span>
+                        </p>
+                        <p className="font-mono text-xl sm:text-2xl font-extrabold text-[#D91B24] dark:text-rose-400 tabular-nums">
+                          {formatRupiah(financeRecap.totalExpense)}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          Dari {formatNumber(financeRecap.expenseCount)} catatan pengeluaran
+                        </p>
+                      </div>
+
+                      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-4 space-y-1">
+                        <p className="text-xs font-bold text-[#1E2D7D] dark:text-blue-300 inline-flex items-center gap-1.5">
+                          <Wallet className="h-4 w-4" />
+                          <span>Selisih / Laba Bersih</span>
+                        </p>
+                        <p
+                          className={`font-mono text-xl sm:text-2xl font-extrabold tabular-nums ${
+                            financeRecap.netBalance >= 0
+                              ? 'text-[#1E2D7D] dark:text-blue-300'
+                              : 'text-[#D91B24] dark:text-rose-400'
+                          }`}
+                        >
+                          {financeRecap.netBalance < 0 ? '-' : ''}
+                          {formatRupiah(Math.abs(financeRecap.netBalance))}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {financeRecap.netBalance >= 0 ? 'Arus kas surplus' : 'Pengeluaran melebihi pemasukan'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Bar Proporsi Pemasukan vs Pengeluaran */}
+                    <div className="space-y-1.5">
+                      <div className="h-2.5 w-full rounded-full bg-rose-100 dark:bg-rose-950/60 overflow-hidden flex">
+                        <div
+                          className="h-full bg-emerald-600 transition-all duration-300"
+                          style={{ width: `${financeRecap.incomeSharePct}%` }}
+                        />
+                        <div
+                          className="h-full bg-[#D91B24] transition-all duration-300"
+                          style={{ width: `${100 - financeRecap.incomeSharePct}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <span>Pemasukan: {financeRecap.incomeSharePct}%</span>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => switchTab('expenses')}
+                            className="font-bold text-[#D91B24] dark:text-rose-400 hover:underline cursor-pointer"
+                          >
+                            Riwayat Pengeluaran &rarr;
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => switchTab('reports')}
+                            className="font-bold text-[#1E2D7D] dark:text-blue-300 hover:underline cursor-pointer"
+                          >
+                            Laporan Penjualan &rarr;
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </section>
@@ -884,6 +1153,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   invoices={data.invoices}
                   session={session}
                   onRefresh={() => void fetchBootstrap(true)}
+                  onOptimisticPatch={patchData}
                   onOpenInvoice={(inv) => setSelectedInvoice(inv)}
                   onNotify={notify}
                   onRunBackground={runInBackground}
@@ -908,6 +1178,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   units={data.units}
                   session={session}
                   onRefresh={() => void fetchBootstrap(true)}
+                  onOptimisticPatch={patchData}
                   onNotify={notify}
                   onRunBackground={runInBackground}
                 />
@@ -937,6 +1208,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               )}
 
+              {(activeTab === 'expenses' || activeTab === 'expense_categories') && data && (
+                <ExpensesTab
+                  expenses={data.expenses || []}
+                  categories={
+                    data.expenseCategories && data.expenseCategories.length > 0
+                      ? data.expenseCategories
+                      : DEFAULT_EXPENSE_CATEGORIES
+                  }
+                  units={data.units || []}
+                  session={session}
+                  initialView={activeTab === 'expense_categories' ? 'categories' : 'records'}
+                  onOptimisticPatch={patchData}
+                  onRefresh={() => void fetchBootstrap(true)}
+                  onNotify={notify}
+                  onRunBackground={runInBackground}
+                />
+              )}
+
               {activeTab === 'livechat' && canAccessLiveChat && data && (
                 <LiveChatTab
                   session={session}
@@ -954,11 +1243,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   customers={data.customers || []}
                   leads={data.leads}
                   broadcastLogs={data.broadcastLogs}
+                  broadcastJobs={data.broadcastJobs || []}
                   settings={safeSettings}
                   session={session}
                   onRefresh={() => void fetchBootstrap(true)}
+                  onOptimisticPatch={patchData}
+                  onOpenHistory={() => switchTab('broadcast_history')}
                   onNotify={notify}
                   onRunBackground={runInBackground}
+                />
+              )}
+
+              {activeTab === 'broadcast_history' && data && (
+                <BroadcastHistoryTab
+                  jobs={data.broadcastJobs || []}
+                  legacyLogs={data.broadcastLogs || []}
+                  session={session}
+                  onJobsSync={(nextJobs) =>
+                    patchData((prev) => ({
+                      ...prev,
+                      broadcastJobs: nextJobs,
+                    }))
+                  }
+                  onOpenNewBroadcast={() => switchTab('broadcast')}
+                  onNotify={notify}
+                  onRefresh={() => void fetchBootstrap(true)}
                 />
               )}
 
@@ -995,19 +1304,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* NAVIGASI BAWAH PONSEL */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md pb-safe no-print">
         <div className="grid grid-cols-5 h-16 items-center">
-          {(canAccessLiveChat
-            ? ([
-                { id: 'overview', label: 'Dashboard', icon: Home },
-                { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
-                { id: 'livechat', label: 'Live Chat', icon: MessageCircle },
-                { id: 'invoices', label: 'Nota', icon: FileText },
-              ] as const)
-            : ([
-                { id: 'overview', label: 'Dashboard', icon: Home },
-                { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
-                { id: 'customers', label: 'Pelanggan', icon: UserCheck },
-                { id: 'invoices', label: 'Nota', icon: FileText },
-              ] as const)
+          {(
+            [
+              { id: 'overview', label: 'Dashboard', icon: Home },
+              { id: 'orders', label: 'Pesanan', icon: ShoppingBag },
+              { id: 'expenses', label: 'Pengeluaran', icon: Receipt },
+              { id: 'invoices', label: 'Nota', icon: FileText },
+            ] as const
           ).map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -1032,22 +1335,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <button
             type="button"
             onClick={() => setMobileMoreOpen(true)}
-            className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
-              (canAccessLiveChat
-                ? ['customers', 'products', 'taxonomy', 'reports', 'broadcast', 'history', 'admins', 'settings', 'code']
-                : ['products', 'taxonomy', 'reports', 'broadcast', 'history', 'admins', 'settings', 'code']
-              ).includes(activeTab)
+            className={`relative flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
+              ![`overview`, `orders`, `expenses`, `invoices`].includes(activeTab)
                 ? 'text-[#1E2D7D] dark:text-blue-400'
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           >
             <LayoutGrid className="h-5 w-5" />
+            {activeBroadcastCount > 0 && (
+              <span className="absolute top-1.5 right-4 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#D91B24] px-1 font-mono text-[9px] font-bold text-white tabular-nums">
+                {activeBroadcastCount}
+              </span>
+            )}
             <span className="mt-1 text-[10px] font-bold tracking-tight">Menu</span>
           </button>
         </div>
       </nav>
 
-      {/* LEMBAR MENU LAINNYA PONSEL (GESER DARI BAWAH) */}
+      {/* LEMBAR MENU LAINNYA PONSEL (TERKELOMPOK PER KATEGORI) */}
       <AnimatePresence>
         {mobileMoreOpen && (
           <motion.div
@@ -1078,120 +1383,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    switchTab('customers');
-                    setMobileMoreOpen(false);
-                  }}
-                  className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
-                >
-                  <UserCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                  <span>{isSuperAdmin ? 'Database' : 'Pelanggan & Calon'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    switchTab('products');
-                    setMobileMoreOpen(false);
-                  }}
-                  className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
-                >
-                  <Package className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
-                  <span>Barang Jualan</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    switchTab('taxonomy');
-                    setMobileMoreOpen(false);
-                  }}
-                  className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
-                >
-                  <Tags className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
-                  <span>Kategori &amp; Satuan</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    switchTab('reports');
-                    setMobileMoreOpen(false);
-                  }}
-                  className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
-                >
-                  <BarChart3 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                  <span>Laporan Penjualan</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    switchTab('broadcast');
-                    setMobileMoreOpen(false);
-                  }}
-                  className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
-                >
-                  <Megaphone className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                  <span>{isSuperAdmin ? 'Broadcast' : 'Pesan Massal'}</span>
-                </button>
-
-                {isSuperAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      switchTab('history');
-                      setMobileMoreOpen(false);
-                    }}
-                    className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
-                  >
-                    <History className="h-4 w-4 text-[#D91B24] dark:text-rose-400" />
-                    <span>Riwayat Aktivitas</span>
-                  </button>
-                )}
-
-                {canManageAdmins && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      switchTab('admins');
-                      setMobileMoreOpen(false);
-                    }}
-                    className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
-                  >
-                    <Users className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
-                    <span>Tim Admin</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    switchTab('settings');
-                    setMobileMoreOpen(false);
-                  }}
-                  className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
-                >
-                  <Settings className="h-4 w-4 text-[#D91B24]" />
-                  <span>Pengaturan</span>
-                </button>
-
-                {isSuperAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      switchTab('code');
-                      setMobileMoreOpen(false);
-                    }}
-                    className="flex items-center gap-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 text-left text-xs font-bold cursor-pointer"
-                  >
-                    <Code2 className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
-                    <span>Kode Code.gs</span>
-                  </button>
-                )}
+              <div className="space-y-4">
+                {navGroups.map((group) => (
+                  <div key={group.id} className="space-y-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                      {group.title}
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {group.items.map((item) => {
+                        const Icon = item.icon;
+                        const active = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              switchTab(item.id);
+                              setMobileMoreOpen(false);
+                            }}
+                            className={`flex items-center justify-between gap-2 rounded-2xl border p-3 text-left text-xs font-bold cursor-pointer transition-colors ${
+                              active
+                                ? 'border-[#1E2D7D] bg-[#1E2D7D] text-white'
+                                : 'border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <Icon
+                                className={`h-4 w-4 shrink-0 ${
+                                  active ? 'text-white' : 'text-[#1E2D7D] dark:text-blue-400'
+                                }`}
+                              />
+                              <span className="truncate">{item.label}</span>
+                            </span>
+                            {item.badge !== undefined && item.badge > 0 && (
+                              <span
+                                className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-extrabold tabular-nums ${
+                                  active ? 'bg-white text-[#1E2D7D]' : 'bg-[#D91B24] text-white'
+                                }`}
+                              >
+                                {item.badge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
 
               <div className="space-y-2 border-t border-slate-100 dark:border-slate-800 pt-3">

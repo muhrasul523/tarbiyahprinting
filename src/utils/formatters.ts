@@ -157,9 +157,56 @@ export function formatRupiah(amount: number): string {
   }).format(num);
 }
 
+/**
+ * Formats a numeric value or raw digit string as "Rp1.500.000" for live currency inputs
+ */
+export function formatRupiahInput(raw: string | number): string {
+  const digits = String(raw ?? '').replace(/[^\d]/g, '');
+  if (!digits) return '';
+  const num = Number(digits);
+  if (!Number.isFinite(num)) return '';
+  return `Rp${new Intl.NumberFormat('id-ID').format(num)}`;
+}
+
+export function parseRupiahInput(raw: string | number): number {
+  const digits = String(raw ?? '').replace(/[^\d]/g, '');
+  if (!digits) return 0;
+  const num = Number(digits);
+  return Number.isFinite(num) ? Math.max(0, Math.round(num)) : 0;
+}
+
 export function formatNumber(amount: number): string {
   const num = Number.isFinite(Number(amount)) ? Math.round(Number(amount)) : 0;
   return new Intl.NumberFormat('id-ID').format(num);
+}
+
+export function getTodayDateInput(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function formatMonthLabelId(ym: string): string {
+  if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym || '-';
+  const [yStr, mStr] = ym.split('-');
+  const d = new Date(Number(yStr), Number(mStr) - 1, 1);
+  if (Number.isNaN(d.getTime())) return ym;
+  return new Intl.DateTimeFormat('id-ID', {
+    month: 'long',
+    year: 'numeric',
+  }).format(d);
+}
+
+export function formatClockTimeId(dateOrIso?: Date | string): string {
+  if (!dateOrIso) return '-';
+  const d = dateOrIso instanceof Date ? dateOrIso : new Date(dateOrIso);
+  if (Number.isNaN(d.getTime())) return '-';
+  return new Intl.DateTimeFormat('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(d);
 }
 
 export function formatDateId(isoString?: string): string {

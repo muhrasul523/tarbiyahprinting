@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AdminBootstrapData,
   AuthSession,
   CatalogCategoryItem,
   CatalogUnitItem,
@@ -31,6 +32,7 @@ interface ProductsTabProps {
   units?: CatalogUnitItem[];
   session: AuthSession;
   onRefresh: () => void;
+  onOptimisticPatch?: (updater: (prev: AdminBootstrapData) => AdminBootstrapData) => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onRunBackground: RunInBackgroundFn;
 }
@@ -56,6 +58,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
   units,
   session,
   onRefresh,
+  onOptimisticPatch,
   onNotify,
   onRunBackground,
 }) => {
@@ -184,35 +187,98 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
       addons: cleanAddons,
     };
     const prodName = editing.name.trim();
+    const tempId = editing.id || `TEMP-PRD-${Date.now()}`;
+    const optimisticProd: Product = {
+      id: tempId,
+      code: editing.code || nextAutoCodePreview,
+      name: prodName,
+      category: editing.category || managedCategories[0]?.name || 'Souvenir Custom',
+      unit: editing.unit || managedUnits[0]?.name || 'pcs',
+      basePrice: Number(editing.basePrice || 0),
+      minOrder: Math.max(1, Number(editing.minOrder || 1)),
+      leadTime: editing.leadTime || '1-2 Hari Kerja',
+      description: editing.description || '',
+      variants: cleanVariants,
+      addons: cleanAddons,
+      imageKey: payload.imageKey,
+      imageUrl: editing.clearImage ? '' : editing.imageDataUrl || editing.imageUrl || '',
+      isActive: editing.isActive !== false,
+      sortOrder: Number(editing.sortOrder || products.length + 1),
+      updatedAt: new Date().toISOString(),
+    };
+
     setEditing(null);
+    if (onOptimisticPatch) {
+      onOptimisticPatch((prev) => {
+        const exists = prev.products.some((p) => p.id === tempId);
+        return {
+          ...prev,
+          products: exists
+            ? prev.products.map((p) => (p.id === tempId ? optimisticProd : p))
+            : [...prev.products, optimisticProd],
+        };
+      });
+    }
 
     void onRunBackground({
       label: `Menyimpan "${prodName}"${payload.imageDataUrl ? ' & mengunggah foto 1:1 ke Drive' : ''}...`,
       doneLabel: `Barang "${prodName}" berhasil disimpan`,
       task: () => api.saveProduct(session, payload),
-      onSuccess: () => onRefresh(),
-      onError: (err) => onNotify(err.message, 'error'),
+      onSuccess: (res) => {
+        const saved = res?.product;
+        if (onOptimisticPatch && saved) {
+          onOptimisticPatch((prev) => ({
+            ...prev,
+            products: prev.products.some((p) => p.id === tempId || p.id === saved.id)
+              ? prev.products.map((p) => (p.id === tempId || p.id === saved.id ? saved : p))
+              : [...prev.products, saved],
+          }));
+        }
+        onRefresh();
+      },
+      onError: (err) => {
+        onRefresh();
+        onNotify(err.message, 'error');
+      },
     });
   };
 
   const handleToggleActive = (prod: Product) => {
     const nextActive = !prod.isActive;
+    if (onOptimisticPatch) {
+      onOptimisticPatch((prev) => ({
+        ...prev,
+        products: prev.products.map((p) => (p.id === prod.id ? { ...p, isActive: nextActive } : p)),
+      }));
+    }
     void onRunBackground({
       label: `${nextActive ? 'Mengaktifkan' : 'Menonaktifkan'} "${prod.name}"...`,
       doneLabel: `"${prod.name}" berhasil ${nextActive ? 'diaktifkan' : 'dinonaktifkan'}`,
       task: () => api.saveProduct(session, { ...prod, isActive: nextActive }),
       onSuccess: () => onRefresh(),
-      onError: (err) => onNotify(err.message, 'error'),
+      onError: (err) => {
+        onRefresh();
+        onNotify(err.message, 'error');
+      },
     });
   };
 
   const handleDelete = (prod: Product) => {
+    if (onOptimisticPatch) {
+      onOptimisticPatch((prev) => ({
+        ...prev,
+        products: prev.products.filter((p) => p.id !== prod.id),
+      }));
+    }
     void onRunBackground({
       label: `Menghapus "${prod.name}"...`,
       doneLabel: `"${prod.name}" telah dihapus`,
       task: () => api.deleteProduct(session, prod.id),
       onSuccess: () => onRefresh(),
-      onError: (err) => onNotify(err.message, 'error'),
+      onError: (err) => {
+        onRefresh();
+        onNotify(err.message, 'error');
+      },
     });
   };
 

@@ -61,11 +61,11 @@ export function useBackgroundTasks() {
       setTasks((prev) =>
         prev.map((item) => {
           if (item.id !== id || item.status !== 'running') return item;
-          const nextStep = item.percent < 60 ? 11 : item.percent < 84 ? 5 : 2;
-          return { ...item, percent: Math.min(92, item.percent + nextStep) };
+          const nextStep = item.percent < 65 ? 16 : item.percent < 88 ? 6 : 2;
+          return { ...item, percent: Math.min(94, item.percent + nextStep) };
         })
       );
-    }, 240);
+    }, 180);
     timersRef.current.set(id, intervalId);
 
     try {
@@ -81,7 +81,7 @@ export function useBackgroundTasks() {
       );
       window.setTimeout(() => {
         setTasks((prev) => prev.filter((item) => item.id !== id));
-      }, 3600);
+      }, 2200);
       return result;
     } catch (err) {
       clearTimer(id);
@@ -96,7 +96,7 @@ export function useBackgroundTasks() {
       options.onError?.(errorObj);
       window.setTimeout(() => {
         setTasks((prev) => prev.filter((item) => item.id !== id));
-      }, 6500);
+      }, 5500);
       return undefined;
     }
   }, []);

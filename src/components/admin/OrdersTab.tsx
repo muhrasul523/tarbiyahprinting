@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AdminBootstrapData,
   AuthSession,
   DiscountType,
   Gender,
@@ -50,9 +51,42 @@ interface OrdersTabProps {
   invoices: Invoice[];
   session: AuthSession;
   onRefresh: () => void;
+  onOptimisticPatch?: (updater: (prev: AdminBootstrapData) => AdminBootstrapData) => void;
   onOpenInvoice: (invoice: Invoice) => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onRunBackground: RunInBackgroundFn;
+}
+
+function buildOrderInvoicePreview(order: Order): Invoice {
+  const isCompleted = normalizeOrderStatus(order.orderStatus) === 'SELESAI';
+  const calc = computeOrderPricing(order.items, order.discountType, order.discountValue, order.discount);
+  return {
+    id: `DRAFT-${order.id}`,
+    invoiceNumber: `NOTA-${order.orderCode.replace(/^TP-/i, '')}`,
+    orderId: order.id,
+    orderCode: order.orderCode,
+    version: 1,
+    customerName: order.customerName,
+    customerGender: order.customerGender,
+    customerWa: order.customerWa,
+    items: calc.items,
+    totalQty: calc.totalQty,
+    subtotal: calc.subtotal,
+    discountType: calc.discountType,
+    discountValue: calc.discountValue,
+    discount: calc.discount,
+    grandTotal: calc.grandTotal,
+    paidAmount: isCompleted ? calc.grandTotal : 0,
+    remainingAmount: isCompleted ? 0 : calc.grandTotal,
+    paymentStatus: isCompleted ? 'LUNAS' : 'BELUM_BAYAR',
+    issuedAt: order.createdAt || new Date().toISOString(),
+    issuedBy: 'Admin',
+    notes: order.notes || order.statusNote || '',
+    driveFileId: '',
+    driveFileUrl: '',
+    sentStatus: 'BELUM_DIKIRIM',
+    sentAt: '',
+  };
 }
 
 function toggleOrderItemAddon(
@@ -91,6 +125,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   invoices,
   session,
   onRefresh,
+  onOptimisticPatch,
   onOpenInvoice,
   onNotify,
   onRunBackground,
@@ -270,13 +305,74 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
       notes: cNotes.trim(),
     };
 
+    const tempId = `TEMP-ORD-${Date.now()}`;
+    const nowIso = new Date().toISOString();
+    const optimisticOrder: Order = {
+      id: tempId,
+      orderCode: `TP-${nowIso.slice(0, 10).replace(/-/g, '')}-BARU`,
+      customerName: payload.customerName,
+      customerGender: payload.customerGender,
+      customerWa: payload.customerWa,
+      customerAddress: payload.customerAddress,
+      items: pricing.items,
+      totalQty: pricing.totalQty,
+      subtotal: pricing.subtotal,
+      discountType: 'NONE',
+      discountValue: 0,
+      discount: 0,
+      grandTotal: pricing.grandTotal,
+      dpAmount: 0,
+      paidAmount: 0,
+      remainingAmount: pricing.grandTotal,
+      paymentStatus: 'BELUM_BAYAR',
+      orderStatus: 'PROGRES',
+      statusNote: 'Pesanan masuk dan sedang diproses.',
+      statusHistory: [
+        {
+          status: 'PROGRES',
+          at: nowIso,
+          by: session.user.name,
+          note: 'Pesanan masuk dan sedang diproses.',
+        },
+      ],
+      notes: payload.notes,
+      source: 'ADMIN',
+      createdBy: session.user.name,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
     setShowCreateModal(false);
+    if (onOptimisticPatch) {
+      onOptimisticPatch((prev) => ({
+        ...prev,
+        orders: [optimisticOrder, ...prev.orders],
+      }));
+    }
+
     void onRunBackground({
       label: `Mencatat pesanan ${payload.customerName}...`,
       doneLabel: `Pesanan ${payload.customerName} masuk daftar Progres`,
       task: () => api.createAdminOrder(session, payload),
-      onSuccess: () => onRefresh(),
-      onError: (err) => onNotify(err.message, 'error'),
+      onSuccess: (res) => {
+        const createdOrder = res?.order;
+        if (onOptimisticPatch && createdOrder) {
+          onOptimisticPatch((prev) => ({
+            ...prev,
+            orders: [createdOrder, ...prev.orders.filter((o) => o.id !== tempId && o.id !== createdOrder.id)],
+          }));
+        }
+        onRefresh();
+      },
+      onError: (err) => {
+        if (onOptimisticPatch) {
+          onOptimisticPatch((prev) => ({
+            ...prev,
+            orders: prev.orders.filter((o) => o.id !== tempId),
+          }));
+        }
+        onNotify(err.message, 'error');
+      },
     });
   };
 
@@ -300,6 +396,33 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     const alreadyCompleted = normalizeOrderStatus(target.orderStatus) === 'SELESAI';
 
     setCompleteModalOrder(null);
+    const nowIso = new Date().toISOString();
+    if (onOptimisticPatch) {
+      onOptimisticPatch((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) =>
+          o.id === target.id
+            ? {
+                ...o,
+                items: calc.items,
+                totalQty: calc.totalQty,
+                subtotal: calc.subtotal,
+                discountType: calc.discountType,
+                discountValue: calc.discountValue,
+                discount: calc.discount,
+                grandTotal: calc.grandTotal,
+                paidAmount: calc.grandTotal,
+                remainingAmount: 0,
+                paymentStatus: 'LUNAS',
+                orderStatus: 'SELESAI',
+                statusNote: noteText,
+                updatedAt: nowIso,
+              }
+            : o
+        ),
+      }));
+    }
+
     void onRunBackground({
       label: alreadyCompleted
         ? `Memperbarui diskon & nota ${target.orderCode}...`
@@ -317,12 +440,26 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
           notifyWa: shouldNotify,
         }),
       onSuccess: (res) => {
+        if (onOptimisticPatch) {
+          onOptimisticPatch((prev) => ({
+            ...prev,
+            orders: res.order
+              ? prev.orders.map((o) => (o.id === res.order.id ? res.order : o))
+              : prev.orders,
+            invoices: res.invoice
+              ? [res.invoice, ...prev.invoices.filter((inv) => inv.id !== res.invoice.id)]
+              : prev.invoices,
+          }));
+        }
         onRefresh();
         if (res.invoice) {
           onOpenInvoice(res.invoice);
         }
       },
-      onError: (err) => onNotify(err.message, 'error'),
+      onError: (err) => {
+        onRefresh();
+        onNotify(err.message, 'error');
+      },
     });
   };
 
@@ -344,6 +481,29 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
     const nextStatus = eOrderStatus;
 
     setEditModalOrder(null);
+    if (onOptimisticPatch) {
+      onOptimisticPatch((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) =>
+          o.id === target.id
+            ? {
+                ...o,
+                items: calc.items,
+                totalQty: calc.totalQty,
+                subtotal: calc.subtotal,
+                discount: calc.discount,
+                grandTotal: calc.grandTotal,
+                remainingAmount: nextStatus === 'SELESAI' ? 0 : calc.grandTotal,
+                notes: nextNotes,
+                statusNote: nextStatusNote,
+                orderStatus: nextStatus,
+                updatedAt: new Date().toISOString(),
+              }
+            : o
+        ),
+      }));
+    }
+
     void onRunBackground({
       label: `Menyimpan perubahan ${target.orderCode}...`,
       doneLabel: `Pesanan ${target.orderCode} berhasil diperbarui`,
@@ -355,18 +515,39 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
           statusNote: nextStatusNote,
           orderStatus: nextStatus,
         }),
-      onSuccess: () => onRefresh(),
-      onError: (err) => onNotify(err.message, 'error'),
+      onSuccess: (res) => {
+        const updated = res?.order;
+        if (onOptimisticPatch && updated) {
+          onOptimisticPatch((prev) => ({
+            ...prev,
+            orders: prev.orders.map((o) => (o.id === updated.id ? updated : o)),
+          }));
+        }
+        onRefresh();
+      },
+      onError: (err) => {
+        onRefresh();
+        onNotify(err.message, 'error');
+      },
     });
   };
 
   const handleDeleteOrder = (order: Order) => {
+    if (onOptimisticPatch) {
+      onOptimisticPatch((prev) => ({
+        ...prev,
+        orders: prev.orders.filter((o) => o.id !== order.id),
+      }));
+    }
     void onRunBackground({
       label: `Menghapus pesanan ${order.orderCode}...`,
       doneLabel: `Pesanan ${order.orderCode} dihapus (tercatat di Riwayat Aktivitas)`,
       task: () => api.deleteOrder(session, order.id),
       onSuccess: () => onRefresh(),
-      onError: (err) => onNotify(err.message, 'error'),
+      onError: (err) => {
+        onRefresh();
+        onNotify(err.message, 'error');
+      },
     });
   };
 
@@ -618,14 +799,18 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                           </button>
                         )}
 
-                        {isCompleted && latestInv && (
+                        {normStatus !== 'DIBATALKAN' && (
                           <button
                             type="button"
-                            onClick={() => onOpenInvoice(latestInv)}
-                            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#1E2D7D] px-3.5 text-xs font-bold text-white hover:bg-[#15205B] transition-colors whitespace-nowrap cursor-pointer"
+                            onClick={() => onOpenInvoice(latestInv || buildOrderInvoicePreview(order))}
+                            className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                              isCompleted
+                                ? 'bg-[#1E2D7D] text-white hover:bg-[#15205B]'
+                                : 'border border-[#1E2D7D]/30 bg-blue-50/70 dark:bg-blue-950/30 text-[#1E2D7D] dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-950/50'
+                            }`}
                           >
                             <FileText className="h-4 w-4" />
-                            <span>Lihat Nota</span>
+                            <span>{isCompleted ? 'Lihat Nota' : 'Nota (Belum Lunas)'}</span>
                           </button>
                         )}
 

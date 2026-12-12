@@ -32,6 +32,9 @@ var TP_CONFIG = {
     CUSTOMERS: 'Customers',
     LEADS: 'Leads',
     BROADCAST_LOGS: 'BroadcastLogs',
+    BROADCAST_JOBS: 'BroadcastJobs',
+    BROADCAST_QUEUE: 'BroadcastQueue',
+    EXPENSES: 'Expenses',
     ACTIVITY_HISTORY: 'ActivityHistory',
     WA_INBOX: 'WaInbox',
     WA_CHAT_META: 'WaChatMeta',
@@ -83,6 +86,21 @@ var TP_HEADERS = {
     'id', 'audience', 'target_count', 'success_count', 'failed_count',
     'template_preview', 'sent_by', 'sent_at'
   ],
+  BroadcastJobs: [
+    'id', 'title', 'audience', 'status', 'delay_seconds',
+    'total_count', 'sent_count', 'success_count', 'failed_count',
+    'template_preview', 'media_url', 'media_name', 'media_mimetype',
+    'started_at', 'estimated_finish_at', 'next_send_at', 'completed_at',
+    'created_by', 'updated_at', 'last_error'
+  ],
+  BroadcastQueue: [
+    'id', 'job_id', 'seq', 'recipient_name', 'wa_number',
+    'message', 'status', 'sent_at', 'info'
+  ],
+  Expenses: [
+    'id', 'date', 'category', 'detail', 'qty', 'unit',
+    'nominal', 'created_by', 'created_at', 'updated_at'
+  ],
   ActivityHistory: [
     'id', 'timestamp', 'actor_name', 'actor_role', 'actor_wa',
     'action', 'entity_type', 'entity_id', 'entity_label',
@@ -107,7 +125,7 @@ var TP_HEADERS = {
 
 var TEXT_COLUMNS = [
   'customer_wa', 'wa_number', 'actor_wa', 'phone', 'device_id', 'order_code', 'invoice_number',
-  'code', 'token', 'id', 'order_id', 'admin_id', 'ref_id', 'entity_id',
+  'code', 'token', 'id', 'order_id', 'job_id', 'admin_id', 'ref_id', 'entity_id', 'date',
   'password', 'password_hash', 'password_salt'
 ];
 
@@ -547,6 +565,26 @@ function doPost(e) {
         return jsonResponse_(handleSendBroadcastBatch_(data, session));
       case 'recordManualBroadcast':
         return jsonResponse_(handleRecordManualBroadcast_(data, session));
+      case 'createBroadcastJob':
+        return jsonResponse_(handleCreateBroadcastJob_(data, session));
+      case 'getBroadcastJobs':
+        return jsonResponse_(handleGetBroadcastJobs_(data));
+      case 'getBroadcastJobDetail':
+        return jsonResponse_(handleGetBroadcastJobDetail_(data));
+      case 'pauseBroadcastJob':
+        return jsonResponse_(handlePauseBroadcastJob_(data, session));
+      case 'resumeBroadcastJob':
+        return jsonResponse_(handleResumeBroadcastJob_(data, session));
+      case 'cancelBroadcastJob':
+        return jsonResponse_(handleCancelBroadcastJob_(data, session));
+      case 'deleteBroadcastJob':
+        return jsonResponse_(handleDeleteBroadcastJob_(data, session));
+      case 'saveExpense':
+        return jsonResponse_(handleSaveExpense_(data, session));
+      case 'deleteExpense':
+        return jsonResponse_(handleDeleteExpense_(data, session));
+      case 'saveExpenseCategories':
+        return jsonResponse_(handleSaveExpenseCategories_(data, session));
       case 'wapiValidateNumbers':
         return jsonResponse_(handleWapiValidateNumbers_(data));
       case 'getLiveChats':
@@ -1106,6 +1144,15 @@ function handleGetPublicBootstrap_() {
 }
 
 function handleGetAdminBootstrap_(session) {
+  var isSuper = session.role === 'SUPER_ADMIN';
+  var isOwner = session.role === 'OWNER';
+  var cacheKey = 'tp_admin_bs_' + session.role + '_' + getAdminBootstrapRev_();
+  var cachedPayload = readChunkedCache_(cacheKey);
+  if (cachedPayload) {
+    cachedPayload.user = session;
+    return cachedPayload;
+  }
+
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var orders = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ORDERS)).map(formatOrderOut_);
   var products = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.PRODUCTS)).map(formatProductOut_);
@@ -1113,7 +1160,17 @@ function handleGetAdminBootstrap_(session) {
   var customers = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.CUSTOMERS)).map(formatCustomerOut_);
   var leads = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.LEADS)).map(formatLeadOut_);
   var broadcastLogs = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_LOGS)).map(formatBroadcastLogOut_);
-  var activityHistory = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ACTIVITY_HISTORY)).map(formatActivityHistoryOut_);
+  var broadcastJobsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_JOBS);
+  var broadcastJobs = broadcastJobsSheet
+    ? readSheetAsObjects_(broadcastJobsSheet).map(formatBroadcastJobOut_)
+    : [];
+  var expensesSheet = ss.getSheetByName(TP_CONFIG.SHEETS.EXPENSES);
+  var expenses = expensesSheet
+    ? readSheetAsObjects_(expensesSheet).map(formatExpenseOut_)
+    : [];
+  var activityHistory = isSuper
+    ? readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ACTIVITY_HISTORY)).map(formatActivityHistoryOut_)
+    : [];
   var notifications = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.NOTIFICATIONS)).map(formatNotificationOut_);
   var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
 
@@ -1121,6 +1178,11 @@ function handleGetAdminBootstrap_(session) {
   invoices.sort(function (a, b) { return String(b.issuedAt).localeCompare(String(a.issuedAt)); });
   customers.sort(function (a, b) { return String(b.lastOrderAt || b.createdAt).localeCompare(String(a.lastOrderAt || a.createdAt)); });
   leads.sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
+  broadcastJobs.sort(function (a, b) { return String(b.startedAt || b.updatedAt).localeCompare(String(a.startedAt || a.updatedAt)); });
+  expenses.sort(function (a, b) {
+    var dCmp = String(b.date || '').localeCompare(String(a.date || ''));
+    return dCmp !== 0 ? dCmp : String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
   activityHistory.sort(function (a, b) { return String(b.timestamp).localeCompare(String(a.timestamp)); });
   notifications.sort(function (a, b) { return String(b.createdAt).localeCompare(String(a.createdAt)); });
   products.sort(function (a, b) { return a.sortOrder - b.sortOrder; });
@@ -1143,8 +1205,6 @@ function handleGetAdminBootstrap_(session) {
     liveChatEnabledForAdmin: isTruthy_(settingsMap.live_chat_enabled_for_admin)
   };
 
-  var isSuper = session.role === 'SUPER_ADMIN';
-  var isOwner = session.role === 'OWNER';
   var admins = [];
   if (isSuper) {
     settingsOut.driveFolderId = settingsMap.drive_folder_id || '';
@@ -1168,7 +1228,6 @@ function handleGetAdminBootstrap_(session) {
       .map(formatAdminOut_)
       .filter(function (a) { return a.role !== 'SUPER_ADMIN'; });
   } else {
-    // Admin biasa tetap memerlukan daftar nama CS/Admin aktif untuk fitur penugasan Live Chat (tanpa data sensitif)
     admins = readSheetAsObjects_(ss.getSheetByName(TP_CONFIG.SHEETS.ADMINS))
       .map(formatAdminOut_)
       .filter(function (a) { return a.isActive; })
@@ -1187,7 +1246,8 @@ function handleGetAdminBootstrap_(session) {
   }
 
   var taxonomyAdmin = readCatalogTaxonomy_(settingsMap, products);
-  return {
+  var expenseCategories = readExpenseCategories_(settingsMap, expenses);
+  var response = {
     ok: true,
     user: session,
     orders: orders,
@@ -1198,12 +1258,17 @@ function handleGetAdminBootstrap_(session) {
     customers: customers,
     leads: leads,
     broadcastLogs: broadcastLogs,
-    activityHistory: isSuper ? activityHistory.slice(0, 500) : [],
-    notifications: notifications.slice(0, 100),
+    broadcastJobs: broadcastJobs.slice(0, 100),
+    expenses: expenses,
+    expenseCategories: expenseCategories,
+    activityHistory: isSuper ? activityHistory.slice(0, 400) : [],
+    notifications: notifications.slice(0, 80),
     settings: settingsOut,
     admins: admins,
     fetchedAt: nowIso_()
   };
+  writeChunkedCache_(cacheKey, response, 90);
+  return response;
 }
 
 /* ========================================================================== *
@@ -3192,12 +3257,20 @@ function handleWapiConnectQr_(data) {
     device_key: cfg.deviceKey
   });
   if (!res.ok) throw new Error(res.message || 'Gagal meminta QR Code WapiSender.');
-  var d = (res.parsed && res.parsed.data) ? res.parsed.data : {};
+  var parsed = res.parsed || {};
+  var d = (parsed && parsed.data && typeof parsed.data === 'object') ? parsed.data : {};
+  var qrValue = String(
+    d.code || d.qr || d.qr_code || d.qrCode || d.qrcode || d.qr_image || d.image ||
+    parsed.code || parsed.qr || ''
+  ).trim();
+  var deviceStatus = String(d.status || parsed.device_status || '').toLowerCase();
+  var alreadyConnected = deviceStatus === 'connected' || deviceStatus === 'open' || deviceStatus === 'ready';
   return {
     ok: true,
-    code: String(d.code || d.qr || ''),
-    duration: Number(d.duration || 20000),
-    message: res.message
+    code: qrValue,
+    alreadyConnected: alreadyConnected,
+    duration: Number(d.duration || d.timeout || 25000),
+    message: res.message || (alreadyConnected ? 'Perangkat sudah terhubung ke WhatsApp.' : 'QR Code siap dipindai.')
   };
 }
 
@@ -4614,7 +4687,9 @@ function withLock_(fn) {
   var lock = LockService.getScriptLock();
   lock.waitLock(TP_CONFIG.LOCK_TIMEOUT_MS);
   try {
-    return fn();
+    var result = fn();
+    invalidateAdminBootstrapCache_();
+    return result;
   } finally {
     lock.releaseLock();
   }
@@ -4807,9 +4882,64 @@ function generateOrderCode_(ordersSheet) {
   return prefix + ('000' + count).slice(-3);
 }
 
+function getAdminBootstrapRev_() {
+  try {
+    var rev = CacheService.getScriptCache().get('tp_admin_bs_rev');
+    return rev || '1';
+  } catch (e) {
+    return '1';
+  }
+}
+
+function invalidateAdminBootstrapCache_() {
+  try {
+    var cache = CacheService.getScriptCache();
+    cache.put('tp_admin_bs_rev', String(new Date().getTime()), 21600);
+  } catch (e) {}
+}
+
+function readChunkedCache_(key) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var metaRaw = cache.get(key + '_m');
+    if (!metaRaw) return null;
+    var count = Number(metaRaw || 0);
+    if (!count || count < 1 || count > 20) return null;
+    var keys = [];
+    for (var i = 0; i < count; i++) keys.push(key + '_' + i);
+    var map = cache.getAll(keys);
+    var joined = '';
+    for (var j = 0; j < count; j++) {
+      var part = map[key + '_' + j];
+      if (part === undefined || part === null) return null;
+      joined += part;
+    }
+    return JSON.parse(joined);
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeChunkedCache_(key, obj, ttlSec) {
+  try {
+    var str = JSON.stringify(obj);
+    if (!str || str.length > 900000) return;
+    var chunkSize = 85000;
+    var chunks = {};
+    var count = Math.ceil(str.length / chunkSize);
+    if (count > 12) return;
+    for (var i = 0; i < count; i++) {
+      chunks[key + '_' + i] = str.slice(i * chunkSize, (i + 1) * chunkSize);
+    }
+    chunks[key + '_m'] = String(count);
+    CacheService.getScriptCache().putAll(chunks, ttlSec || 90);
+  } catch (e) {}
+}
+
 function clearPublicCache_() {
   try {
     CacheService.getScriptCache().remove('tp_public_bootstrap');
+    invalidateAdminBootstrapCache_();
   } catch (e) {}
 }
 
@@ -5500,6 +5630,893 @@ function handleRunBackupNow_(data, session) {
     retentionDays: data && data.retentionDays ? data.retentionDays : 14,
     session: session
   });
+}
+
+/* ========================================================================== *
+ * 12. MODUL PENGELUARAN & KATEGORI PENGELUARAN (DINAMIS & TERURUT)
+ * ========================================================================== */
+
+var DEFAULT_EXPENSE_CATEGORIES_ = [
+  { id: 'expcat-bahan', name: 'Bahan Baku & Kertas', order: 1 },
+  { id: 'expcat-tinta', name: 'Tinta & Toner', order: 2 },
+  { id: 'expcat-operasional', name: 'Operasional & Listrik', order: 3 },
+  { id: 'expcat-gaji', name: 'Gaji & Komisi', order: 4 },
+  { id: 'expcat-mesin', name: 'Perawatan Mesin', order: 5 },
+  { id: 'expcat-transport', name: 'Transportasi & Ongkir', order: 6 },
+  { id: 'expcat-lain', name: 'Lain-lain', order: 7 }
+];
+
+function readExpenseCategories_(settingsMap, expenses) {
+  var saved = safeJsonParse_(settingsMap.expense_categories_json, null);
+  var list = [];
+  if (Array.isArray(saved) && saved.length > 0) {
+    for (var i = 0; i < saved.length; i++) {
+      var item = saved[i] || {};
+      var name = String(item.name || '').trim();
+      if (!name) continue;
+      list.push({
+        id: String(item.id || ('expcat-' + (i + 1))),
+        name: name,
+        order: Number(item.order || (i + 1))
+      });
+    }
+  } else {
+    list = DEFAULT_EXPENSE_CATEGORIES_.map(function (c) {
+      return { id: c.id, name: c.name, order: c.order };
+    });
+  }
+
+  // Pastikan kategori yang sudah dipakai pada catatan pengeluaran tetap muncul
+  var seen = {};
+  for (var j = 0; j < list.length; j++) {
+    seen[list[j].name.toLowerCase()] = true;
+  }
+  if (Array.isArray(expenses)) {
+    for (var k = 0; k < expenses.length; k++) {
+      var catName = String(expenses[k].category || '').trim();
+      if (catName && !seen[catName.toLowerCase()]) {
+        seen[catName.toLowerCase()] = true;
+        list.push({
+          id: 'expcat-' + Utilities.getUuid().slice(0, 6).toLowerCase(),
+          name: catName,
+          order: list.length + 1
+        });
+      }
+    }
+  }
+
+  list.sort(function (a, b) { return a.order - b.order; });
+  for (var m = 0; m < list.length; m++) {
+    list[m].order = m + 1;
+  }
+  return list;
+}
+
+function formatExpenseOut_(row) {
+  return {
+    id: String(row.id || ''),
+    date: String(row.date || '').slice(0, 10),
+    category: String(row.category || 'Lain-lain'),
+    detail: String(row.detail || ''),
+    qty: Math.max(0, Number(row.qty || 1)),
+    unit: String(row.unit || 'pcs'),
+    nominal: Math.max(0, Math.round(Number(row.nominal || 0))),
+    createdBy: String(row.created_by || 'Admin'),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || '')
+  };
+}
+
+function handleSaveExpenseCategories_(data, session) {
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var settingsSheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.SETTINGS, TP_HEADERS.Settings);
+    var rawList = Array.isArray(data.categories) ? data.categories : [];
+    var cleaned = [];
+    var seen = {};
+
+    for (var i = 0; i < rawList.length; i++) {
+      var c = rawList[i] || {};
+      var name = String(c.name || '').trim();
+      if (!name) continue;
+      var lower = name.toLowerCase();
+      if (seen[lower]) continue;
+      seen[lower] = true;
+      cleaned.push({
+        id: String(c.id || ('expcat-' + Utilities.getUuid().slice(0, 6).toLowerCase())),
+        name: name,
+        order: cleaned.length + 1
+      });
+    }
+
+    if (cleaned.length === 0) {
+      throw new Error('Minimal harus ada satu kategori pengeluaran.');
+    }
+
+    upsertSetting_(settingsSheet, 'expense_categories_json', JSON.stringify(cleaned));
+    invalidateAdminBootstrapCache_();
+
+    logActivity_(
+      ss,
+      session,
+      'UPDATE',
+      'SETTINGS',
+      'EXPENSE_CATEGORIES',
+      'Kategori Pengeluaran',
+      'Memperbarui daftar & urutan kategori pengeluaran (' + cleaned.length + ' kategori).',
+      cleaned.map(function (x) { return x.name; }).join(', '),
+      null,
+      cleaned
+    );
+
+    return {
+      ok: true,
+      expenseCategories: cleaned
+    };
+  });
+}
+
+function handleSaveExpense_(data, session) {
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.EXPENSES, TP_HEADERS.Expenses);
+    var now = nowIso_();
+
+    var dateVal = String(data.date || '').trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateVal)) {
+      dateVal = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || 'Asia/Makassar', 'yyyy-MM-dd');
+    }
+    var category = String(data.category || '').trim();
+    if (!category) throw new Error('Kategori pengeluaran wajib dipilih.');
+
+    var detail = String(data.detail || '').trim();
+    var qty = Number(data.qty || 1);
+    if (!isFinite(qty) || qty <= 0) qty = 1;
+    var unit = String(data.unit || 'pcs').trim() || 'pcs';
+    var nominal = Math.max(0, Math.round(Number(data.nominal || 0)));
+    if (nominal <= 0) throw new Error('Nominal pengeluaran harus lebih dari Rp0.');
+
+    var rows = readSheetAsObjects_(sheet);
+    var existing = null;
+    var id = String(data.id || '').trim();
+    if (id) {
+      for (var i = 0; i < rows.length; i++) {
+        if (String(rows[i].id) === id) {
+          existing = rows[i];
+          break;
+        }
+      }
+    }
+
+    var record = {
+      id: existing ? String(existing.id) : ('EXP-' + Utilities.getUuid().slice(0, 8).toUpperCase()),
+      date: dateVal,
+      category: category,
+      detail: detail,
+      qty: qty,
+      unit: unit,
+      nominal: nominal,
+      created_by: existing ? String(existing.created_by || session.name) : session.name,
+      created_at: existing ? String(existing.created_at || now) : now,
+      updated_at: now
+    };
+
+    if (existing) {
+      updateRowByKey_(sheet, 'id', record.id, record);
+    } else {
+      appendRowByHeaderMap_(sheet, record);
+    }
+    invalidateAdminBootstrapCache_();
+
+    var out = formatExpenseOut_(record);
+    logActivity_(
+      ss,
+      session,
+      existing ? 'UPDATE' : 'CREATE',
+      'EXPENSE',
+      out.id,
+      out.category + ' (' + out.date + ')',
+      (existing ? 'Memperbarui' : 'Mencatat') + ' pengeluaran ' + out.category + ' sebesar Rp ' + formatNumberId_(out.nominal) + '.',
+      (out.detail ? out.detail + ' · ' : '') + out.qty + ' ' + out.unit,
+      existing ? formatExpenseOut_(existing) : null,
+      out
+    );
+
+    return { ok: true, expense: out };
+  });
+}
+
+function handleDeleteExpense_(data, session) {
+  return withLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.EXPENSES, TP_HEADERS.Expenses);
+    var id = String(data.id || '').trim();
+    if (!id) throw new Error('ID pengeluaran tidak ditemukan.');
+
+    var rows = readSheetAsObjects_(sheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === id) {
+        target = rows[i];
+        break;
+      }
+    }
+    if (!target) throw new Error('Data pengeluaran sudah tidak tersedia.');
+
+    deleteRowByKey_(sheet, 'id', id);
+    invalidateAdminBootstrapCache_();
+
+    logActivity_(
+      ss,
+      session,
+      'DELETE',
+      'EXPENSE',
+      id,
+      String(target.category || 'Pengeluaran') + ' (' + String(target.date || '') + ')',
+      'Menghapus catatan pengeluaran ' + String(target.category || '') + ' Rp ' + formatNumberId_(target.nominal) + '.',
+      String(target.detail || '-'),
+      formatExpenseOut_(target),
+      null
+    );
+
+    return { ok: true };
+  });
+}
+
+/* ========================================================================== *
+ * 13. ANTREAN BROADCAST SERVER-SIDE PERSISTEN (TETAP JALAN WALAU TAB DITUTUP)
+ * ========================================================================== */
+
+function formatBroadcastJobOut_(row) {
+  return {
+    id: String(row.id || ''),
+    title: String(row.title || 'Broadcast WhatsApp'),
+    audience: String(row.audience || 'CUSTOMER') === 'PROSPECT' ? 'PROSPECT' : 'CUSTOMER',
+    status: String(row.status || 'COMPLETED').toUpperCase(),
+    delaySeconds: Math.max(1, Number(row.delay_seconds || 10)),
+    totalCount: Math.max(0, Number(row.total_count || 0)),
+    sentCount: Math.max(0, Number(row.sent_count || 0)),
+    successCount: Math.max(0, Number(row.success_count || 0)),
+    failedCount: Math.max(0, Number(row.failed_count || 0)),
+    templatePreview: String(row.template_preview || ''),
+    mediaUrl: String(row.media_url || ''),
+    mediaName: String(row.media_name || ''),
+    mediaMimetype: String(row.media_mimetype || ''),
+    startedAt: String(row.started_at || ''),
+    estimatedFinishAt: String(row.estimated_finish_at || ''),
+    nextSendAt: String(row.next_send_at || ''),
+    completedAt: String(row.completed_at || ''),
+    createdBy: String(row.created_by || 'Admin'),
+    updatedAt: String(row.updated_at || ''),
+    lastError: String(row.last_error || '')
+  };
+}
+
+function formatBroadcastQueueItemOut_(row) {
+  return {
+    id: String(row.id || ''),
+    jobId: String(row.job_id || ''),
+    seq: Number(row.seq || 0),
+    recipientName: String(row.recipient_name || ''),
+    waNumber: normalizeWa_(row.wa_number || ''),
+    message: String(row.message || ''),
+    status: String(row.status || 'PENDING').toUpperCase(),
+    sentAt: String(row.sent_at || ''),
+    info: String(row.info || '')
+  };
+}
+
+function ensureBroadcastTrigger_() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'processBroadcastQueueTrigger') {
+      return true;
+    }
+  }
+  ScriptApp.newTrigger('processBroadcastQueueTrigger')
+    .timeBased()
+    .everyMinutes(1)
+    .create();
+  return true;
+}
+
+function cleanupBroadcastTriggerIfIdle_(ss) {
+  var jobsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_JOBS);
+  var hasRunning = false;
+  if (jobsSheet) {
+    var jobs = readSheetAsObjects_(jobsSheet);
+    for (var i = 0; i < jobs.length; i++) {
+      if (String(jobs[i].status || '').toUpperCase() === 'RUNNING') {
+        hasRunning = true;
+        break;
+      }
+    }
+  }
+  if (!hasRunning) {
+    var triggers = ScriptApp.getProjectTriggers();
+    for (var t = 0; t < triggers.length; t++) {
+      if (triggers[t].getHandlerFunction() === 'processBroadcastQueueTrigger') {
+        try {
+          ScriptApp.deleteTrigger(triggers[t]);
+        } catch (e) {}
+      }
+    }
+  }
+}
+
+function handleCreateBroadcastJob_(data, session) {
+  var createdJob = null;
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+
+  var recipients = Array.isArray(data.recipients) ? data.recipients : [];
+  if (recipients.length === 0) {
+    throw new Error('Daftar penerima broadcast kosong.');
+  }
+
+  var audience = String(data.audience || 'CUSTOMER').toUpperCase() === 'PROSPECT' ? 'PROSPECT' : 'CUSTOMER';
+  var delaySeconds = Math.min(3600, Math.max(3, Math.round(Number(data.delaySeconds || 10))));
+  var title = String(data.title || '').trim() ||
+    ('Broadcast ' + (audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan') + ' (' + recipients.length + ' kontak)');
+  var templatePreview = String(data.templatePreview || (recipients[0] && recipients[0].message) || '').slice(0, 320);
+
+  // Jika ada lampiran base64, unggah sekali saja ke Google Drive agar seluruh antrean memakai 1 tautan stabil
+  var mediaUrl = String(data.mediaUrl || '').trim();
+  var mediaName = String(data.mediaFilename || data.mediaName || '').trim();
+  var mediaMimetype = String(data.mediaMimetype || '').trim();
+  if (!mediaUrl && data.mediaBase64) {
+    mediaUrl = saveBase64MediaToDrive_(settingsMap, data.mediaBase64, mediaMimetype || 'application/octet-stream', mediaName || 'lampiran_broadcast');
+  }
+
+  withLock_(function () {
+    var jobsSheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.BROADCAST_JOBS, TP_HEADERS.BroadcastJobs);
+    var queueSheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.BROADCAST_QUEUE, TP_HEADERS.BroadcastQueue);
+
+    var nowMs = new Date().getTime();
+    var nowIso = new Date(nowMs).toISOString();
+    var totalDurationMs = Math.max(0, recipients.length - 1) * delaySeconds * 1000;
+    var estFinishIso = new Date(nowMs + totalDurationMs).toISOString();
+    var jobId = 'BCJ-' + Utilities.getUuid().slice(0, 8).toUpperCase();
+
+    var jobRow = {
+      id: jobId,
+      title: title,
+      audience: audience,
+      status: 'RUNNING',
+      delay_seconds: delaySeconds,
+      total_count: recipients.length,
+      sent_count: 0,
+      success_count: 0,
+      failed_count: 0,
+      template_preview: templatePreview,
+      media_url: mediaUrl,
+      media_name: mediaName,
+      media_mimetype: mediaMimetype,
+      started_at: nowIso,
+      estimated_finish_at: estFinishIso,
+      next_send_at: nowIso,
+      completed_at: '',
+      created_by: session.name,
+      updated_at: nowIso,
+      last_error: ''
+    };
+    appendRowByHeaderMap_(jobsSheet, jobRow);
+
+    // Tulis seluruh penerima ke sheet BroadcastQueue secara batch (jauh lebih cepat daripada per baris)
+    var qHeaders = queueSheet.getRange(1, 1, 1, queueSheet.getLastColumn()).getValues()[0].map(function (h) {
+      return String(h).trim();
+    });
+    var rowsToWrite = [];
+    for (var i = 0; i < recipients.length; i++) {
+      var r = recipients[i] || {};
+      var wa = normalizeWa_(r.waNumber || '');
+      var itemObj = {
+        id: 'BCQ-' + jobId.slice(4) + '-' + ('0000' + (i + 1)).slice(-4),
+        job_id: jobId,
+        seq: i + 1,
+        recipient_name: String(r.name || wa),
+        wa_number: wa,
+        message: String(r.message || '').trim(),
+        status: 'PENDING',
+        sent_at: '',
+        info: ''
+      };
+      var rowArr = [];
+      for (var c = 0; c < qHeaders.length; c++) {
+        var val = itemObj[qHeaders[c]];
+        rowArr.push(val === undefined || val === null ? '' : val);
+      }
+      rowsToWrite.push(rowArr);
+    }
+    if (rowsToWrite.length > 0) {
+      var startRow = queueSheet.getLastRow() + 1;
+      queueSheet.getRange(startRow, 1, rowsToWrite.length, qHeaders.length).setValues(rowsToWrite);
+    }
+
+    ensureBroadcastTrigger_();
+    invalidateAdminBootstrapCache_();
+    createdJob = formatBroadcastJobOut_(jobRow);
+
+    logActivity_(
+      ss,
+      session,
+      'BROADCAST',
+      'BROADCAST',
+      jobId,
+      title,
+      'Memulai antrean broadcast server-side untuk ' + recipients.length + ' kontak (jeda ' + delaySeconds + ' detik).',
+      'Perkiraan selesai: ' + estFinishIso,
+      null,
+      createdJob
+    );
+  });
+
+  // Langsung kirim 1 penerima pertama agar pengguna langsung melihat progres bergerak dalam 1-2 detik
+  try {
+    processBroadcastQueueStep_(1, createdJob ? createdJob.id : '');
+    var freshJobsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_JOBS);
+    if (freshJobsSheet && createdJob) {
+      var allJobs = readSheetAsObjects_(freshJobsSheet);
+      for (var k = 0; k < allJobs.length; k++) {
+        if (String(allJobs[k].id) === createdJob.id) {
+          createdJob = formatBroadcastJobOut_(allJobs[k]);
+          break;
+        }
+      }
+    }
+  } catch (e) {}
+
+  return {
+    ok: true,
+    job: createdJob
+  };
+}
+
+function handleGetBroadcastJobs_(data) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var jobsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_JOBS);
+  var jobs = jobsSheet ? readSheetAsObjects_(jobsSheet).map(formatBroadcastJobOut_) : [];
+  jobs.sort(function (a, b) {
+    return String(b.startedAt || b.updatedAt).localeCompare(String(a.startedAt || a.updatedAt));
+  });
+  return {
+    ok: true,
+    jobs: jobs.slice(0, Number((data && data.limit) || 100))
+  };
+}
+
+function handleGetBroadcastJobDetail_(data) {
+  var jobId = String((data && data.jobId) || '').trim();
+  if (!jobId) throw new Error('ID Broadcast tidak ditemukan.');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var jobsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_JOBS);
+  var queueSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_QUEUE);
+  var job = null;
+  if (jobsSheet) {
+    var rows = readSheetAsObjects_(jobsSheet);
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === jobId) {
+        job = formatBroadcastJobOut_(rows[i]);
+        break;
+      }
+    }
+  }
+  if (!job) throw new Error('Riwayat broadcast tidak ditemukan.');
+  var items = [];
+  if (queueSheet) {
+    var qRows = readSheetAsObjects_(queueSheet);
+    for (var j = 0; j < qRows.length; j++) {
+      if (String(qRows[j].job_id) === jobId) {
+        items.push(formatBroadcastQueueItemOut_(qRows[j]));
+      }
+    }
+    items.sort(function (a, b) { return a.seq - b.seq; });
+  }
+  job.items = items;
+  return { ok: true, job: job, items: items };
+}
+
+function handlePauseBroadcastJob_(data, session) {
+  return withLock_(function () {
+    var jobId = String(data.jobId || '').trim();
+    if (!jobId) throw new Error('ID Broadcast wajib diisi.');
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var jobsSheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.BROADCAST_JOBS, TP_HEADERS.BroadcastJobs);
+    var rows = readSheetAsObjects_(jobsSheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === jobId) {
+        target = rows[i];
+        break;
+      }
+    }
+    if (!target) throw new Error('Data broadcast tidak ditemukan.');
+    if (String(target.status).toUpperCase() !== 'RUNNING') {
+      return { ok: true, job: formatBroadcastJobOut_(target) };
+    }
+    var nowIso = nowIso_();
+    updateRowByKey_(jobsSheet, 'id', jobId, {
+      status: 'PAUSED',
+      updated_at: nowIso
+    });
+    target.status = 'PAUSED';
+    target.updated_at = nowIso;
+    cleanupBroadcastTriggerIfIdle_(ss);
+    invalidateAdminBootstrapCache_();
+    logActivity_(
+      ss,
+      session,
+      'BROADCAST',
+      'BROADCAST',
+      jobId,
+      String(target.title || jobId),
+      'Menjeda (Pause) pengiriman broadcast pada ' + target.sent_count + '/' + target.total_count + ' kontak.',
+      'Status: RUNNING → PAUSED',
+      null,
+      null
+    );
+    return { ok: true, job: formatBroadcastJobOut_(target) };
+  });
+}
+
+function handleResumeBroadcastJob_(data, session) {
+  var updatedJob = null;
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  withLock_(function () {
+    var jobId = String(data.jobId || '').trim();
+    if (!jobId) throw new Error('ID Broadcast wajib diisi.');
+    var jobsSheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.BROADCAST_JOBS, TP_HEADERS.BroadcastJobs);
+    var rows = readSheetAsObjects_(jobsSheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === jobId) {
+        target = rows[i];
+        break;
+      }
+    }
+    if (!target) throw new Error('Data broadcast tidak ditemukan.');
+    if (String(target.status).toUpperCase() !== 'PAUSED') {
+      updatedJob = formatBroadcastJobOut_(target);
+      return;
+    }
+    var nowMs = new Date().getTime();
+    var nowIso = new Date(nowMs).toISOString();
+    var remaining = Math.max(0, Number(target.total_count || 0) - Number(target.sent_count || 0));
+    var delaySec = Math.max(3, Number(target.delay_seconds || 10));
+    var estFinishIso = new Date(nowMs + Math.max(0, remaining - 1) * delaySec * 1000).toISOString();
+
+    updateRowByKey_(jobsSheet, 'id', jobId, {
+      status: 'RUNNING',
+      next_send_at: nowIso,
+      estimated_finish_at: estFinishIso,
+      updated_at: nowIso
+    });
+    target.status = 'RUNNING';
+    target.next_send_at = nowIso;
+    target.estimated_finish_at = estFinishIso;
+    target.updated_at = nowIso;
+    ensureBroadcastTrigger_();
+    invalidateAdminBootstrapCache_();
+    updatedJob = formatBroadcastJobOut_(target);
+
+    logActivity_(
+      ss,
+      session,
+      'BROADCAST',
+      'BROADCAST',
+      jobId,
+      String(target.title || jobId),
+      'Melanjutkan (Resume) pengiriman broadcast (' + remaining + ' kontak tersisa).',
+      'Status: PAUSED → RUNNING',
+      null,
+      null
+    );
+  });
+
+  // Langsung proses 1 pesan agar progres bergerak cepat
+  try {
+    if (updatedJob && updatedJob.status === 'RUNNING') {
+      processBroadcastQueueStep_(1, updatedJob.id);
+    }
+  } catch (e) {}
+
+  return { ok: true, job: updatedJob };
+}
+
+function handleCancelBroadcastJob_(data, session) {
+  return withLock_(function () {
+    var jobId = String(data.jobId || '').trim();
+    if (!jobId) throw new Error('ID Broadcast wajib diisi.');
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var jobsSheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.BROADCAST_JOBS, TP_HEADERS.BroadcastJobs);
+    var queueSheet = ensureSheetWithHeaders_(ss, TP_CONFIG.SHEETS.BROADCAST_QUEUE, TP_HEADERS.BroadcastQueue);
+    var rows = readSheetAsObjects_(jobsSheet);
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].id) === jobId) {
+        target = rows[i];
+        break;
+      }
+    }
+    if (!target) throw new Error('Data broadcast tidak ditemukan.');
+
+    var nowIso = nowIso_();
+    updateRowByKey_(jobsSheet, 'id', jobId, {
+      status: 'CANCELLED',
+      completed_at: nowIso,
+      updated_at: nowIso
+    });
+
+    // Tandai seluruh sisa item PENDING menjadi CANCELLED
+    var qData = queueSheet.getDataRange().getValues();
+    if (qData.length > 1) {
+      var qHeaders = qData[0].map(function (h) { return String(h).trim(); });
+      var jobCol = qHeaders.indexOf('job_id');
+      var stCol = qHeaders.indexOf('status');
+      var infoCol = qHeaders.indexOf('info');
+      var changed = false;
+      for (var r = 1; r < qData.length; r++) {
+        if (String(qData[r][jobCol]) === jobId && String(qData[r][stCol]).toUpperCase() === 'PENDING') {
+          qData[r][stCol] = 'CANCELLED';
+          if (infoCol !== -1) qData[r][infoCol] = 'Dibatalkan oleh ' + session.name;
+          changed = true;
+        }
+      }
+      if (changed) {
+        queueSheet.getRange(1, 1, qData.length, qHeaders.length).setValues(qData);
+      }
+    }
+
+    target.status = 'CANCELLED';
+    target.completed_at = nowIso;
+    target.updated_at = nowIso;
+
+    cleanupBroadcastTriggerIfIdle_(ss);
+    invalidateAdminBootstrapCache_();
+
+    logActivity_(
+      ss,
+      session,
+      'BROADCAST',
+      'BROADCAST',
+      jobId,
+      String(target.title || jobId),
+      'Membatalkan pengiriman broadcast (' + target.sent_count + '/' + target.total_count + ' sudah terkirim).',
+      'Status: CANCELLED',
+      null,
+      null
+    );
+
+    return { ok: true, job: formatBroadcastJobOut_(target) };
+  });
+}
+
+function handleDeleteBroadcastJob_(data, session) {
+  return withLock_(function () {
+    var jobId = String(data.jobId || '').trim();
+    if (!jobId) throw new Error('ID Broadcast wajib diisi.');
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var jobsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_JOBS);
+    var queueSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_QUEUE);
+    if (jobsSheet) {
+      deleteRowByKey_(jobsSheet, 'id', jobId);
+    }
+    if (queueSheet) {
+      var qData = queueSheet.getDataRange().getValues();
+      if (qData.length > 1) {
+        var headers = qData[0].map(function (h) { return String(h).trim(); });
+        var jobCol = headers.indexOf('job_id');
+        for (var r = qData.length - 1; r >= 1; r--) {
+          if (String(qData[r][jobCol]) === jobId) {
+            queueSheet.deleteRow(r + 1);
+          }
+        }
+      }
+    }
+    cleanupBroadcastTriggerIfIdle_(ss);
+    invalidateAdminBootstrapCache_();
+    logActivity_(
+      ss,
+      session,
+      'DELETE',
+      'BROADCAST',
+      jobId,
+      jobId,
+      'Menghapus arsip riwayat broadcast ' + jobId + '.',
+      '',
+      null,
+      null
+    );
+    return { ok: true };
+  });
+}
+
+/**
+ * Fungsi Trigger Berjalan Otomatis Setiap 1 Menit di Server Google Apps Script.
+ * Tetap berjalan 100% walaupun tab browser sudah ditutup.
+ */
+function processBroadcastQueueTrigger() {
+  processBroadcastQueueStep_(25, '');
+}
+
+function processBroadcastQueueStep_(maxItemsThisRun, onlyJobId) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(8000)) return;
+
+  try {
+    var startExecMs = new Date().getTime();
+    var maxExecMs = 42000; // Batas aman per panggilan 1 menit agar tidak tumpang tindih
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var jobsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_JOBS);
+    var queueSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_QUEUE);
+    if (!jobsSheet || !queueSheet) {
+      cleanupBroadcastTriggerIfIdle_(ss);
+      return;
+    }
+
+    var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
+    var processedTotal = 0;
+    var limit = Math.max(1, Number(maxItemsThisRun || 20));
+
+    while (processedTotal < limit && (new Date().getTime() - startExecMs) < maxExecMs) {
+      var jobs = readSheetAsObjects_(jobsSheet);
+      var activeJob = null;
+      var nowMs = new Date().getTime();
+
+      for (var i = 0; i < jobs.length; i++) {
+        var jRow = jobs[i];
+        if (onlyJobId && String(jRow.id) !== onlyJobId) continue;
+        if (String(jRow.status || '').toUpperCase() !== 'RUNNING') continue;
+        var nextMs = jRow.next_send_at ? new Date(jRow.next_send_at).getTime() : 0;
+        if (!nextMs || isNaN(nextMs) || nextMs <= nowMs + 1500) {
+          activeJob = jRow;
+          break;
+        }
+      }
+
+      if (!activeJob) break;
+
+      var qRows = readSheetAsObjects_(queueSheet);
+      var pendingItem = null;
+      var remainingAfterThis = 0;
+      for (var q = 0; q < qRows.length; q++) {
+        if (String(qRows[q].job_id) === String(activeJob.id) && String(qRows[q].status).toUpperCase() === 'PENDING') {
+          if (!pendingItem) {
+            pendingItem = qRows[q];
+          } else {
+            remainingAfterThis++;
+          }
+        }
+      }
+
+      if (!pendingItem) {
+        // Semua item selesai
+        finalizeBroadcastJob_(ss, jobsSheet, activeJob);
+        continue;
+      }
+
+      // Kirim 1 pesan ke WapiSender / Gateway
+      var wa = normalizeWa_(pendingItem.wa_number || '');
+      var msg = String(pendingItem.message || '').trim();
+      var mediaUrl = String(activeJob.media_url || '').trim();
+      var mediaOpts = mediaUrl ? {
+        filename: String(activeJob.media_name || ''),
+        mimetype: String(activeJob.media_mimetype || '')
+      } : {};
+
+      var sendRes = dispatchWhatsAppViaGateway_(settingsMap, wa, msg, mediaUrl, mediaOpts);
+      var sentIso = nowIso_();
+      var sentMs = new Date().getTime();
+
+      updateRowByKey_(queueSheet, 'id', String(pendingItem.id), {
+        status: sendRes.ok ? 'SENT' : 'FAILED',
+        sent_at: sentIso,
+        info: sendRes.ok ? (sendRes.info || 'Terkirim') : (sendRes.error || 'Gagal kirim')
+      });
+
+      if (sendRes.ok && wa) {
+        incrementBroadcastCountForWa_(ss, wa, sentIso);
+      }
+
+      // Baca ulang status job saat ini untuk menghormati Pause/Cancel yang mungkin ditekan admin saat pengiriman berlangsung
+      var freshJobs = readSheetAsObjects_(jobsSheet);
+      var freshJob = activeJob;
+      for (var f = 0; f < freshJobs.length; f++) {
+        if (String(freshJobs[f].id) === String(activeJob.id)) {
+          freshJob = freshJobs[f];
+          break;
+        }
+      }
+
+      var newSentCount = Number(freshJob.sent_count || 0) + 1;
+      var newSuccessCount = Number(freshJob.success_count || 0) + (sendRes.ok ? 1 : 0);
+      var newFailedCount = Number(freshJob.failed_count || 0) + (sendRes.ok ? 0 : 1);
+      var delaySec = Math.max(3, Number(freshJob.delay_seconds || 10));
+      var currentStatus = String(freshJob.status || 'RUNNING').toUpperCase();
+
+      if (remainingAfterThis <= 0) {
+        var donePatch = {
+          sent_count: newSentCount,
+          success_count: newSuccessCount,
+          failed_count: newFailedCount,
+          status: currentStatus === 'CANCELLED' ? 'CANCELLED' : 'COMPLETED',
+          completed_at: sentIso,
+          updated_at: sentIso,
+          last_error: sendRes.ok ? String(freshJob.last_error || '') : String(sendRes.error || '')
+        };
+        updateRowByKey_(jobsSheet, 'id', String(activeJob.id), donePatch);
+        if (donePatch.status === 'COMPLETED') {
+          recordCompletedJobSummary_(ss, freshJob, newSuccessCount, newFailedCount, sentIso);
+        }
+      } else {
+        var nextSendIso = new Date(sentMs + delaySec * 1000).toISOString();
+        var estFinishIso = new Date(sentMs + remainingAfterThis * delaySec * 1000).toISOString();
+        updateRowByKey_(jobsSheet, 'id', String(activeJob.id), {
+          sent_count: newSentCount,
+          success_count: newSuccessCount,
+          failed_count: newFailedCount,
+          next_send_at: nextSendIso,
+          estimated_finish_at: estFinishIso,
+          updated_at: sentIso,
+          last_error: sendRes.ok ? String(freshJob.last_error || '') : String(sendRes.error || '')
+        });
+      }
+
+      invalidateAdminBootstrapCache_();
+      processedTotal++;
+
+      // Jika jeda singkat (<= 20 detik) dan masih ada sisa item & waktu eksekusi, tunggu sebentar lalu lanjut di siklus yang sama
+      if (
+        processedTotal < limit &&
+        remainingAfterThis > 0 &&
+        currentStatus === 'RUNNING' &&
+        delaySec <= 20 &&
+        (new Date().getTime() - startExecMs) + (delaySec * 1000) < maxExecMs
+      ) {
+        Utilities.sleep(delaySec * 1000);
+      } else if (onlyJobId) {
+        break;
+      }
+    }
+
+    cleanupBroadcastTriggerIfIdle_(ss);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function finalizeBroadcastJob_(ss, jobsSheet, jobRow) {
+  var nowIso = nowIso_();
+  updateRowByKey_(jobsSheet, 'id', String(jobRow.id), {
+    status: 'COMPLETED',
+    completed_at: nowIso,
+    updated_at: nowIso
+  });
+  recordCompletedJobSummary_(ss, jobRow, Number(jobRow.success_count || 0), Number(jobRow.failed_count || 0), nowIso);
+  invalidateAdminBootstrapCache_();
+}
+
+function recordCompletedJobSummary_(ss, jobRow, successCount, failedCount, nowIso) {
+  var logsSheet = ss.getSheetByName(TP_CONFIG.SHEETS.BROADCAST_LOGS);
+  if (logsSheet) {
+    appendRowByHeaderMap_(logsSheet, {
+      id: String(jobRow.id || ('BC-' + Utilities.getUuid().slice(0, 6).toUpperCase())),
+      audience: String(jobRow.audience || 'CUSTOMER'),
+      target_count: Number(jobRow.total_count || 0),
+      success_count: successCount,
+      failed_count: failedCount,
+      template_preview: String(jobRow.template_preview || '').slice(0, 240),
+      sent_by: String(jobRow.created_by || 'Admin'),
+      sent_at: nowIso
+    });
+  }
+  addNotification_(
+    ss,
+    'BROADCAST',
+    'Broadcast Selesai: ' + String(jobRow.title || 'Pesan Massal'),
+    'Berhasil: ' + successCount + ', Gagal: ' + failedCount + ' dari ' + Number(jobRow.total_count || 0) + ' kontak.',
+    String(jobRow.id || '')
+  );
 }
 
 function jsonResponse_(obj) {

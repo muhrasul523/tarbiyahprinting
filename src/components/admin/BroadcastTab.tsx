@@ -1,29 +1,46 @@
-import React, { useDeferredValue, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  AlertTriangle,
+  CheckCircle2,
   Clock,
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileSpreadsheet,
   FileText,
+  History,
   Paperclip,
+  Pause,
+  Play,
   Plus,
   Search,
   Send,
   ShieldCheck,
+  Square,
   Trash2,
   Upload,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
-import type { AppSettings, AuthSession, BroadcastLog, Customer, Gender, Lead, Order } from '../../types';
+import type {
+  AdminBootstrapData,
+  AppSettings,
+  AuthSession,
+  BroadcastJob,
+  BroadcastLog,
+  Customer,
+  Gender,
+  Lead,
+  Order,
+} from '../../types';
 import {
   buildWaMeUrl,
+  formatClockTimeId,
   formatDateTimeId,
   formatGenderLabel,
+  formatNumber,
   formatRupiah,
   formatWaDisplay,
   normalizeWa,
@@ -45,9 +62,12 @@ interface BroadcastTabProps {
   customers: Customer[];
   leads: Lead[];
   broadcastLogs: BroadcastLog[];
+  broadcastJobs?: BroadcastJob[];
   settings: AppSettings;
   session: AuthSession;
   onRefresh: () => void;
+  onOptimisticPatch?: (updater: (prev: AdminBootstrapData) => AdminBootstrapData) => void;
+  onOpenHistory?: () => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onRunBackground: RunInBackgroundFn;
 }
@@ -116,13 +136,6 @@ function formatDurationLabel(totalSeconds: number): string {
   return parts.join(' ');
 }
 
-function formatCountdownClock(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds));
-  const mins = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
-}
-
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -134,9 +147,12 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
   customers,
   leads,
   broadcastLogs,
+  broadcastJobs = [],
   settings,
   session,
   onRefresh,
+  onOptimisticPatch,
+  onOpenHistory,
   onNotify,
   onRunBackground,
 }) => {
@@ -157,10 +173,11 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [showConfirm, setShowConfirm] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [countdownSeconds, setCountdownSeconds] = useState(0);
-  const [progress, setProgress] = useState({ current: 0, total: 0, success: 0, failed: 0 });
-  const abortRef = useRef(false);
+  const [campaignTitle, setCampaignTitle] = useState('');
+  const [previewClockMs, setPreviewClockMs] = useState(() => Date.now());
+  const [submittingJob, setSubmittingJob] = useState(false);
+  const [busyJobAction, setBusyJobAction] = useState(false);
+
   const [checkingWa, setCheckingWa] = useState(false);
   const [waVerifiedMap, setWaVerifiedMap] = useState<Record<string, boolean>>({});
 
@@ -171,6 +188,34 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
     }
     return Math.max(1, Number(delayPreset) || 60);
   }, [delayPreset, customDelayValue, customDelayUnit]);
+
+  // Perbarui jam mulai & perkiraan selesai setiap detik saat modal pratinjau terbuka
+  useEffect(() => {
+    if (!showConfirm) return;
+    setPreviewClockMs(Date.now());
+    const timer = window.setInterval(() => setPreviewClockMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [showConfirm]);
+
+  const activeJobs = useMemo(
+    () => broadcastJobs.filter((j) => j.status === 'RUNNING' || j.status === 'PAUSED'),
+    [broadcastJobs]
+  );
+  const hasRunningJob = useMemo(() => activeJobs.some((j) => j.status === 'RUNNING'), [activeJobs]);
+
+  // Auto-poll progres antrean aktif saat user masih berada di halaman Broadcast
+  useEffect(() => {
+    if (!hasRunningJob || !onOptimisticPatch) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api.getBroadcastJobs(session);
+        onOptimisticPatch((prev) => ({ ...prev, broadcastJobs: res.jobs || [] }));
+      } catch {
+        // Biarkan polling berikutnya mencoba lagi
+      }
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [hasRunningJob, onOptimisticPatch, session]);
 
   const [showLeadModal, setShowLeadModal] = useState(false);
   const [leadTab, setLeadTab] = useState<'single' | 'bulk'>('single');
@@ -399,6 +444,22 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
     }
   };
 
+  const handleOpenPreviewModal = () => {
+    if (selectedTargets.length === 0) {
+      onNotify('Pilih minimal satu kontak penerima terlebih dahulu.', 'error');
+      return;
+    }
+    const hasText = templates.some((t) => t.trim().length > 0);
+    if (!hasText && !attachment) {
+      onNotify('Isi teks pesan atau lampirkan berkas terlebih dahulu.', 'error');
+      return;
+    }
+    const defaultTitle = `${audience === 'CUSTOMER' ? 'Broadcast Pelanggan' : 'Broadcast Calon Pelanggan'} (${selectedTargets.length} kontak)`;
+    setCampaignTitle(defaultTitle);
+    setPreviewClockMs(Date.now());
+    setShowConfirm(true);
+  };
+
   const handleStartBroadcast = async () => {
     if (selectedTargets.length === 0) {
       onNotify('Pilih minimal satu kontak penerima terlebih dahulu.', 'error');
@@ -410,64 +471,74 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
       return;
     }
 
-    setShowConfirm(false);
-    setSending(true);
-    setCountdownSeconds(0);
-    abortRef.current = false;
+    setSubmittingJob(true);
+    try {
+      const recipients = selectedTargets.map((target, idx) => ({
+        name: target.name,
+        waNumber: target.waNumber,
+        message: renderMessageFor(target, idx),
+      }));
 
-    let successCount = 0;
-    let failedCount = 0;
-    setProgress({ current: 0, total: selectedTargets.length, success: 0, failed: 0 });
-
-    for (let i = 0; i < selectedTargets.length; i++) {
-      if (abortRef.current) break;
-      const target = selectedTargets[i];
-      const msg = renderMessageFor(target, i);
-      const res = await api.sendWhatsApp(session, {
-        targetWa: target.waNumber,
-        message: msg,
+      const res = await api.createBroadcastJob(session, {
+        title:
+          campaignTitle.trim() ||
+          `${audience === 'CUSTOMER' ? 'Broadcast Pelanggan' : 'Broadcast Calon Pelanggan'} (${recipients.length} kontak)`,
+        audience,
+        delaySeconds: effectiveDelaySeconds,
+        templatePreview: `${attachment ? `[Lampiran: ${attachment.filename}] ` : ''}${templates[0] || ''}`,
         mediaBase64: attachment?.base64,
         mediaFilename: attachment?.filename,
         mediaMimetype: attachment?.mimetype,
-        isBroadcast: true,
+        recipients,
       });
 
-      if (res.ok) {
-        successCount++;
-      } else {
-        failedCount++;
-        if (res.gatewayNotConfigured) {
-          onNotify(res.error || 'Pengiriman otomatis belum diaktifkan.', 'error');
-          setProgress({ current: i + 1, total: selectedTargets.length, success: successCount, failed: failedCount });
-          break;
-        }
+      setShowConfirm(false);
+      if (onOptimisticPatch && res.job) {
+        onOptimisticPatch((prev) => ({
+          ...prev,
+          broadcastJobs: [res.job, ...(prev.broadcastJobs || []).filter((j) => j.id !== res.job.id)],
+        }));
       }
-      setProgress({ current: i + 1, total: selectedTargets.length, success: successCount, failed: failedCount });
-
-      if (i < selectedTargets.length - 1 && !abortRef.current) {
-        const waitTotal = Math.max(1, effectiveDelaySeconds);
-        for (let remain = waitTotal; remain > 0; remain--) {
-          if (abortRef.current) break;
-          setCountdownSeconds(remain);
-          await new Promise((r) => setTimeout(r, 1000));
-        }
-        setCountdownSeconds(0);
+      onNotify(
+        `Broadcast "${res.job.title}" dimulai di server (${recipients.length} penerima). Aman walau tab ditutup!`
+      );
+      if (onOpenHistory) {
+        onOpenHistory();
       }
+      onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal memulai antrean broadcast.', 'error');
+    } finally {
+      setSubmittingJob(false);
     }
+  };
 
-    await api.logBroadcastLocal(session, {
-      audience,
-      targetCount: selectedTargets.length,
-      successCount,
-      failedCount,
-      templatePreview: `${attachment ? `[Lampiran: ${attachment.filename}] ` : ''}${templates[0] || ''}`,
-    });
-
-    setCountdownSeconds(0);
-    setSending(false);
-    onRefresh();
-    if (successCount > 0) {
-      onNotify(`Pengiriman selesai: ${successCount} terkirim, ${failedCount} gagal.`);
+  const handleQuickJobAction = async (job: BroadcastJob, action: 'pause' | 'resume' | 'cancel') => {
+    setBusyJobAction(true);
+    try {
+      const res =
+        action === 'pause'
+          ? await api.pauseBroadcastJob(session, job.id)
+          : action === 'resume'
+          ? await api.resumeBroadcastJob(session, job.id)
+          : await api.cancelBroadcastJob(session, job.id);
+      if (onOptimisticPatch && res.job) {
+        onOptimisticPatch((prev) => ({
+          ...prev,
+          broadcastJobs: (prev.broadcastJobs || []).map((j) => (j.id === job.id ? res.job : j)),
+        }));
+      }
+      onNotify(
+        action === 'pause'
+          ? `Broadcast "${job.title}" dijeda.`
+          : action === 'resume'
+          ? `Broadcast "${job.title}" dilanjutkan.`
+          : `Broadcast "${job.title}" dibatalkan.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal mengubah status broadcast.', 'error');
+    } finally {
+      setBusyJobAction(false);
     }
   };
 
@@ -598,7 +669,9 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
     });
   };
 
-  const progressPercent = progress.total ? Math.round((progress.current / progress.total) * 100) : 0;
+  const estimatedTotalSeconds = Math.max(0, (Math.max(1, selectedTargets.length) - 1) * effectiveDelaySeconds);
+  const previewStartDate = new Date(previewClockMs);
+  const previewEndDate = new Date(previewClockMs + estimatedTotalSeconds * 1000);
 
   return (
     <div className="space-y-5">
@@ -608,33 +681,123 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
             {isSuperAdmin ? 'Broadcast Customer & Calon Customer' : 'Pesan Massal Pelanggan & Calon Pelanggan'}
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Kirim pesan teks maupun lampiran gambar, PDF, atau dokumen dengan jeda aman. Setiap pengiriman otomatis menambah hitungan pesan massal pada kontak tersebut.
+            Kirim pesan teks maupun lampiran gambar, PDF, atau dokumen dengan jeda aman. Antrean berjalan di server sehingga tetap terkirim walau tab ditutup.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-2xl bg-slate-200/70 dark:bg-slate-800 self-start">
-          <button
-            type="button"
-            onClick={() => switchAudience('CUSTOMER')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
-              audience === 'CUSTOMER' ? 'bg-[#1E2D7D] text-white' : 'text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            <span>Pelanggan ({customerTargets.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchAudience('PROSPECT')}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
-              audience === 'PROSPECT' ? 'bg-[#D91B24] text-white' : 'text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            <UserPlus className="h-3.5 w-3.5" />
-            <span>Calon Pelanggan ({prospectTargets.length})</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2 self-start">
+          {onOpenHistory && (
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            >
+              <History className="h-3.5 w-3.5" />
+              <span>Riwayat &amp; Progres</span>
+              {activeJobs.length > 0 && (
+                <span className="rounded-md bg-[#D91B24] px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                  {activeJobs.length}
+                </span>
+              )}
+            </button>
+          )}
+
+          <div className="flex items-center gap-1 p-1 rounded-2xl bg-slate-200/70 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => switchAudience('CUSTOMER')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                audience === 'CUSTOMER' ? 'bg-[#1E2D7D] text-white' : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>Pelanggan ({customerTargets.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchAudience('PROSPECT')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                audience === 'PROSPECT' ? 'bg-[#D91B24] text-white' : 'text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              <span>Calon Pelanggan ({prospectTargets.length})</span>
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Banner Progres Broadcast Aktif di Server */}
+      {activeJobs.length > 0 && (
+        <div className="rounded-2xl border border-[#1E2D7D]/25 dark:border-blue-800/70 bg-blue-50/70 dark:bg-blue-950/35 p-4 space-y-3">
+          {activeJobs.map((job) => {
+            const pct = job.totalCount > 0 ? Math.min(100, Math.round((job.sentCount / job.totalCount) * 100)) : 0;
+            return (
+              <div key={job.id} className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span
+                      className={`rounded-lg px-2 py-0.5 text-[10px] font-extrabold ${
+                        job.status === 'RUNNING'
+                          ? 'bg-[#1E2D7D] text-white'
+                          : 'bg-amber-500 text-white'
+                      }`}
+                    >
+                      {job.status === 'RUNNING' ? 'SEDANG BERJALAN DI SERVER' : 'DIJEDA'}
+                    </span>
+                    <span className="font-extrabold text-slate-900 dark:text-white">{job.title}</span>
+                    <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+                      {job.sentCount}/{job.totalCount} ({pct}%)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {job.status === 'RUNNING' ? (
+                      <button
+                        type="button"
+                        disabled={busyJobAction}
+                        onClick={() => void handleQuickJobAction(job, 'pause')}
+                        className="h-8 inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 text-[11px] font-bold text-white hover:bg-amber-600 cursor-pointer"
+                      >
+                        <Pause className="h-3 w-3" />
+                        <span>Pause</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busyJobAction}
+                        onClick={() => void handleQuickJobAction(job, 'resume')}
+                        className="h-8 inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                      >
+                        <Play className="h-3 w-3" />
+                        <span>Lanjutkan</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busyJobAction}
+                      onClick={() => void handleQuickJobAction(job, 'cancel')}
+                      className="h-8 inline-flex items-center gap-1 rounded-lg bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 px-2.5 text-[11px] font-bold text-[#D91B24] cursor-pointer"
+                    >
+                      <Square className="h-3 w-3" />
+                      <span>Batalkan</span>
+                    </button>
+                    {onOpenHistory && (
+                      <button
+                        type="button"
+                        onClick={onOpenHistory}
+                        className="h-8 inline-flex items-center gap-1 rounded-lg bg-[#1E2D7D] px-2.5 text-[11px] font-bold text-white cursor-pointer"
+                      >
+                        <span>Lihat Detail</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <PercentBar percent={pct} compact />
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <div className="lg:col-span-7 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
@@ -993,77 +1156,72 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
               </p>
             </div>
 
-            {sending ? (
-              <div className="rounded-2xl bg-[#1E2D7D]/10 dark:bg-blue-950/50 p-4 space-y-3">
-                <div className="flex items-center justify-between text-xs font-bold text-[#1E2D7D] dark:text-blue-200">
-                  <span className="inline-flex items-center gap-2">
-                    <TypingDots className="text-[#1E2D7D] dark:text-blue-300" />
-                    <TextShimmer>
-                      Mengirim {progress.current} dari {progress.total}
-                    </TextShimmer>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      abortRef.current = true;
-                    }}
-                    className="text-[#D91B24] underline cursor-pointer"
-                  >
-                    Hentikan
-                  </button>
-                </div>
-                <PercentBar percent={progressPercent} />
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
-                  <span>
-                    Berhasil: {progress.success} · Gagal: {progress.failed}
-                  </span>
-                  {countdownSeconds > 0 && (
-                    <span className="font-mono font-bold text-[#1E2D7D] dark:text-blue-300">
-                      Jeda berikutnya: {formatCountdownClock(countdownSeconds)}
-                    </span>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={selectedTargets.length === 0}
-                onClick={() => setShowConfirm(true)}
-                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[#D91B24] px-5 py-3 text-sm font-bold text-white hover:bg-[#B5151D] disabled:opacity-50 transition-colors cursor-pointer"
-              >
-                <Send className="h-4 w-4" />
-                <span>Kirim Pesan Massal ({selectedTargets.length})</span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={selectedTargets.length === 0 || submittingJob}
+              onClick={handleOpenPreviewModal}
+              className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[#D91B24] px-5 py-3 text-sm font-bold text-white hover:bg-[#B5151D] disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <Eye className="h-4 w-4" />
+              <span>Pratinjau &amp; Kirim Broadcast ({selectedTargets.length})</span>
+            </button>
           </div>
 
-          {broadcastLogs.length > 0 && (
+          {(broadcastJobs.length > 0 || broadcastLogs.length > 0) && (
             <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Riwayat Pengiriman Terbaru</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Riwayat Pengiriman Terbaru</h3>
+                {onOpenHistory && (
+                  <button
+                    type="button"
+                    onClick={onOpenHistory}
+                    className="text-xs font-bold text-[#1E2D7D] dark:text-blue-300 hover:underline cursor-pointer"
+                  >
+                    Lihat Semua &rarr;
+                  </button>
+                )}
+              </div>
               <div className="space-y-2.5">
-                {broadcastLogs.slice(0, 5).map((log) => (
+                {broadcastJobs.slice(0, 4).map((job) => (
                   <div
-                    key={log.id}
+                    key={job.id}
                     className="text-xs border-b last:border-b-0 border-slate-100 dark:border-slate-800 pb-2.5 last:pb-0"
                   >
-                    <div className="flex justify-between font-semibold text-slate-800 dark:text-slate-200">
-                      <span>{log.audience === 'CUSTOMER' ? 'Pesan Massal Pelanggan' : 'Pesan Massal Calon Pelanggan'}</span>
-                      <span className="tabular-nums text-emerald-600">
-                        {log.successCount}/{log.targetCount} terkirim
+                    <div className="flex justify-between gap-2 font-semibold text-slate-800 dark:text-slate-200">
+                      <span className="truncate">{job.title}</span>
+                      <span className="tabular-nums text-emerald-600 shrink-0">
+                        {job.successCount}/{job.totalCount} terkirim
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      {log.sentBy} · {formatDateTimeId(log.sentAt)}
+                      {job.createdBy} · {formatDateTimeId(job.startedAt)} · {job.status}
                     </p>
                   </div>
                 ))}
+                {broadcastJobs.length === 0 &&
+                  broadcastLogs.slice(0, 4).map((log) => (
+                    <div
+                      key={log.id}
+                      className="text-xs border-b last:border-b-0 border-slate-100 dark:border-slate-800 pb-2.5 last:pb-0"
+                    >
+                      <div className="flex justify-between font-semibold text-slate-800 dark:text-slate-200">
+                        <span>{log.audience === 'CUSTOMER' ? 'Broadcast Pelanggan' : 'Broadcast Calon Pelanggan'}</span>
+                        <span className="tabular-nums text-emerald-600">
+                          {log.successCount}/{log.targetCount} terkirim
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {log.sentBy} · {formatDateTimeId(log.sentAt)}
+                      </p>
+                    </div>
+                  ))}
               </div>
             </div>
           )}
         </div>
       </div>
 
-      {/* Modal Konfirmasi */}
+      {/* Modal Pratinjau & Jadwal Broadcast Lengkap */}
       <AnimatePresence>
         {showConfirm && (
           <motion.div
@@ -1071,81 +1229,179 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/65 backdrop-blur-xs p-3 sm:p-5"
           >
             <motion.div
               initial={{ opacity: 0, y: 24, scale: 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 20, scale: 0.97 }}
               transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-              className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4"
+              className="w-full max-w-2xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden my-3"
             >
-              <div className="flex items-start gap-3">
-                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 shrink-0">
-                  <AlertTriangle className="h-5 w-5" />
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-5 sm:px-6 py-4">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-[#1E2D7D] dark:text-blue-300 shrink-0">
+                    <Eye className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                      Pratinjau &amp; Jadwal Broadcast
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Periksa isi pesan, jeda pengiriman, jumlah penerima, serta waktu mulai &amp; perkiraan selesai.
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                    Konfirmasi Pengiriman Pesan
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                    Pastikan isi pesan dan daftar tujuan sudah tepat sebelum pengiriman dimulai.
-                  </p>
-                </div>
-              </div>
-
-              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 text-xs space-y-1.5 tabular-nums">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Tujuan</span>
-                  <span className="font-bold text-slate-900 dark:text-white">
-                    {audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan'}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Total Penerima</span>
-                  <span className="font-bold text-[#1E2D7D] dark:text-blue-300">{selectedTargets.length} nomor WA</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Variasi Pesan</span>
-                  <span className="font-bold text-slate-900 dark:text-white">
-                    {templates.filter((t) => t.trim()).length} variasi
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Lampiran Berkas</span>
-                  <span className="font-bold text-slate-900 dark:text-white truncate max-w-[200px]">
-                    {attachment ? attachment.filename : 'Hanya teks'}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Jeda Antar Pesan</span>
-                  <span className="font-bold text-slate-900 dark:text-white">
-                    {formatDurationLabel(effectiveDelaySeconds)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Perkiraan Waktu</span>
-                  <span className="font-bold text-slate-900 dark:text-white">
-                    ± {formatDurationLabel(Math.max(1, (selectedTargets.length - 1) * effectiveDelaySeconds))}
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => setShowConfirm(false)}
-                  className="flex-1 h-11 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
+                  className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  Batal
+                  <X className="h-5 w-5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleStartBroadcast()}
-                  className="flex-1 h-11 rounded-xl bg-[#D91B24] text-sm font-bold text-white hover:bg-[#B5151D] cursor-pointer"
-                >
-                  Mulai Kirim Sekarang
-                </button>
+              </div>
+
+              <div className="p-5 sm:p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+                {/* Judul Kampanye */}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Judul / Nama Broadcast (Untuk Riwayat)
+                  </label>
+                  <input
+                    type="text"
+                    value={campaignTitle}
+                    onChange={(e) => setCampaignTitle(e.target.value)}
+                    placeholder="Contoh: Promo Cetak Spanduk Bulan Ini"
+                    className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm font-semibold"
+                  />
+                </div>
+
+                {/* Metrik Jadwal & Durasi */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 tabular-nums">
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Total Penerima</p>
+                    <p className="mt-0.5 font-mono text-base font-extrabold text-[#1E2D7D] dark:text-blue-300">
+                      {formatNumber(selectedTargets.length)} kontak
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Jeda Antar Pesan</p>
+                    <p className="mt-0.5 font-mono text-base font-extrabold text-slate-900 dark:text-white">
+                      {formatDurationLabel(effectiveDelaySeconds)}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Waktu Mulai</p>
+                    <p className="mt-0.5 font-mono text-base font-extrabold text-emerald-700 dark:text-emerald-400">
+                      {formatClockTimeId(previewStartDate)}
+                    </p>
+                    <p className="text-[10px] text-slate-400">{formatDateTimeId(previewStartDate.toISOString())}</p>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Perkiraan Selesai</p>
+                    <p className="mt-0.5 font-mono text-base font-extrabold text-[#D91B24] dark:text-rose-400">
+                      {formatClockTimeId(previewEndDate)}
+                    </p>
+                    <p className="text-[10px] text-slate-400">
+                      Durasi ± {formatDurationLabel(Math.max(1, estimatedTotalSeconds))}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Pratinjau Pesan WhatsApp */}
+                <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/25 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-extrabold text-emerald-800 dark:text-emerald-300">
+                      Pratinjau Pesan (Contoh Penerima #1: {previewTarget.name})
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      {templates.filter((t) => t.trim()).length} variasi pesan bergilir
+                    </span>
+                  </div>
+
+                  {attachment && (
+                    <div className="flex items-center gap-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 p-2.5">
+                      {attachment.isImage ? (
+                        <img
+                          src={attachment.base64}
+                          alt={attachment.filename}
+                          className="h-14 w-14 rounded-lg object-cover border border-slate-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="h-12 w-12 rounded-lg bg-rose-50 dark:bg-rose-950/50 flex items-center justify-center shrink-0">
+                          <FileText className="h-5 w-5 text-[#D91B24]" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{attachment.filename}</p>
+                        <p className="text-[11px] text-slate-500">{formatFileSize(attachment.size)}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-line leading-relaxed">
+                    {renderMessageFor(previewTarget, 0) || '(Lampiran berkas tanpa teks tambahan)'}
+                  </div>
+                </div>
+
+                {/* Daftar Ringkas Penerima */}
+                <div className="space-y-1.5">
+                  <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Daftar Penerima ({audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan'}):
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {selectedTargets.slice(0, 6).map((t) => (
+                      <span
+                        key={t.key}
+                        className="rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-300"
+                      >
+                        {t.name} ({formatWaDisplay(t.waNumber)})
+                      </span>
+                    ))}
+                    {selectedTargets.length > 6 && (
+                      <span className="rounded-lg bg-blue-50 dark:bg-blue-950/60 px-2.5 py-1 text-[11px] font-bold text-[#1E2D7D] dark:text-blue-300 tabular-nums">
+                        +{selectedTargets.length - 6} kontak lainnya
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Jaminan Berjalan di Server */}
+                <div className="rounded-2xl bg-blue-50/70 dark:bg-blue-950/35 border border-blue-200/80 dark:border-blue-800/70 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#1E2D7D] dark:text-blue-200">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <p className="leading-relaxed">
+                    Broadcast akan masuk ke antrean server otomatis. <strong>Walaupun tab browser ditutup</strong>, pengiriman tetap berjalan sampai selesai dan dapat dipantau, dijeda (<strong>Pause</strong>), atau dibatalkan kapan saja di menu <strong>Riwayat Broadcast</strong>.
+                  </p>
+                </div>
+
+                <div className="flex gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={submittingJob}
+                    onClick={() => setShowConfirm(false)}
+                    className="flex-1 h-11 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-semibold cursor-pointer"
+                  >
+                    Kembali
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submittingJob}
+                    onClick={() => void handleStartBroadcast()}
+                    className="flex-1 h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[#D91B24] text-sm font-bold text-white hover:bg-[#B5151D] disabled:opacity-60 cursor-pointer"
+                  >
+                    {submittingJob ? (
+                      <>
+                        <TypingDots dotClassName="bg-white" />
+                        <TextShimmer light>Menjadwalkan...</TextShimmer>
+                      </>
+                    ) : (
+                      <>
+                        <Send className="h-4 w-4" />
+                        <span>Mulai Kirim Sekarang</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             </motion.div>
           </motion.div>

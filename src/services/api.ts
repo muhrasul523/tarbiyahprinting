@@ -6,11 +6,15 @@ import type {
   AppSettings,
   AuthSession,
   BackupStatusResponse,
+  BroadcastJob,
   BroadcastLog,
+  BroadcastQueueItem,
   CatalogCategoryItem,
   CatalogUnitItem,
   Customer,
   DiscountType,
+  ExpenseCategoryItem,
+  ExpenseRecord,
   Gender,
   Invoice,
   Lead,
@@ -65,6 +69,16 @@ export const DEFAULT_UNITS: CatalogUnitItem[] = [
   { id: 'unit-paket', name: 'paket', order: 7 },
 ];
 
+export const DEFAULT_EXPENSE_CATEGORIES: ExpenseCategoryItem[] = [
+  { id: 'expcat-bahan', name: 'Bahan Baku & Kertas', order: 1 },
+  { id: 'expcat-tinta', name: 'Tinta & Toner', order: 2 },
+  { id: 'expcat-operasional', name: 'Operasional & Listrik', order: 3 },
+  { id: 'expcat-gaji', name: 'Gaji & Komisi', order: 4 },
+  { id: 'expcat-mesin', name: 'Perawatan Mesin', order: 5 },
+  { id: 'expcat-transport', name: 'Transportasi & Ongkir', order: 6 },
+  { id: 'expcat-lain', name: 'Lain-lain', order: 7 },
+];
+
 export const DEFAULT_GAS_WEBAPP_URL =
   'https://script.google.com/macros/s/AKfycbw0_TJTboQaRvEwR4hkYYZ0C9Azh95Ry5c3Yphmmz2H4ChFBQjJ-k4ubYaQAPPpKGiEkw/exec';
 
@@ -92,6 +106,10 @@ interface LocalDatabase {
   customers: Customer[];
   leads: Lead[];
   broadcastLogs: BroadcastLog[];
+  broadcastJobs: BroadcastJob[];
+  broadcastQueue: BroadcastQueueItem[];
+  expenses: ExpenseRecord[];
+  expenseCategories: ExpenseCategoryItem[];
   activityHistory: ActivityHistoryRecord[];
   notifications: AppNotification[];
   liveChats: LiveChatMessage[];
@@ -177,6 +195,14 @@ export function getCachedAdminBootstrap(): AdminBootstrapData | null {
     return raw ? (JSON.parse(raw) as AdminBootstrapData) : null;
   } catch {
     return null;
+  }
+}
+
+export function saveCachedAdminBootstrap(data: AdminBootstrapData): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.ADMIN_CACHE, JSON.stringify(data));
+  } catch {
+    // Abaikan jika penyimpanan browser penuh
   }
 }
 
@@ -1204,6 +1230,123 @@ function buildInitialLocalDb(): LocalDatabase {
     },
   ];
 
+  const ymdOffset = (daysAgo: number) => {
+    const d = new Date(now.getTime() - daysAgo * 86400000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const expenses: ExpenseRecord[] = [
+    {
+      id: 'EXP-DEMO01',
+      date: ymdOffset(1),
+      category: 'Bahan Baku & Kertas',
+      detail: 'Roll Flexi Korea 340gr 3.2m × 50m',
+      qty: 2,
+      unit: 'roll',
+      nominal: 1450000,
+      createdBy: 'Admin Operasional 1',
+      createdAt: h(20),
+      updatedAt: h(20),
+    },
+    {
+      id: 'EXP-DEMO02',
+      date: ymdOffset(3),
+      category: 'Tinta & Toner',
+      detail: 'Tinta Outdoor CMYK 1 Liter (Set 4 Warna)',
+      qty: 4,
+      unit: 'liter',
+      nominal: 680000,
+      createdBy: 'Pemilik Tarbiyah Printing',
+      createdAt: h(68),
+      updatedAt: h(68),
+    },
+    {
+      id: 'EXP-DEMO03',
+      date: ymdOffset(7),
+      category: 'Operasional & Listrik',
+      detail: 'Token Listrik Workshop & Internet',
+      qty: 1,
+      unit: 'paket',
+      nominal: 550000,
+      createdBy: 'Pemilik Tarbiyah Printing',
+      createdAt: h(168),
+      updatedAt: h(168),
+    },
+    {
+      id: 'EXP-DEMO04',
+      date: ymdOffset(18),
+      category: 'Bahan Baku & Kertas',
+      detail: 'Mug Keramik Polos Coating Sublim (Dus isi 36)',
+      qty: 3,
+      unit: 'dus',
+      nominal: 975000,
+      createdBy: 'Admin Operasional 2',
+      createdAt: h(24 * 18),
+      updatedAt: h(24 * 18),
+    },
+  ];
+
+  const broadcastJobs: BroadcastJob[] = [
+    {
+      id: 'BCJ-DEMO01',
+      title: 'Promo Cetak Spanduk & Souvenir Pekan Ini',
+      audience: 'CUSTOMER',
+      status: 'COMPLETED',
+      delaySeconds: 15,
+      totalCount: 3,
+      sentCount: 3,
+      successCount: 3,
+      failedCount: 0,
+      templatePreview:
+        "Assalamu'alaikum Bapak/Ibu {{nama}}, promo cetak spanduk, brosur, dan souvenir custom Tarbiyah Printing minggu ini siap melayani kebutuhan acara Anda.",
+      mediaUrl: '',
+      mediaName: '',
+      mediaMimetype: '',
+      startedAt: h(24),
+      estimatedFinishAt: h(23.95),
+      nextSendAt: '',
+      completedAt: h(23.95),
+      createdBy: 'Admin Operasional 1',
+      updatedAt: h(23.95),
+    },
+  ];
+
+  const broadcastQueue: BroadcastQueueItem[] = [
+    {
+      id: 'BCQ-DEMO01-0001',
+      jobId: 'BCJ-DEMO01',
+      seq: 1,
+      recipientName: 'Ust. Ahmad Fauzan (SIT Al-Bina)',
+      waNumber: '6281342110099',
+      message: "Assalamu'alaikum Bapak Ust. Ahmad Fauzan (SIT Al-Bina), promo cetak spanduk, brosur, dan souvenir custom Tarbiyah Printing minggu ini siap melayani kebutuhan acara Anda.",
+      status: 'SENT',
+      sentAt: h(24),
+      info: 'Terkirim via WapiSender',
+    },
+    {
+      id: 'BCQ-DEMO01-0002',
+      jobId: 'BCJ-DEMO01',
+      seq: 2,
+      recipientName: 'Ibu Nurul Hidayah',
+      waNumber: '6285299881122',
+      message: "Assalamu'alaikum Ibu Nurul Hidayah, promo cetak spanduk, brosur, dan souvenir custom Tarbiyah Printing minggu ini siap melayani kebutuhan acara Anda.",
+      status: 'SENT',
+      sentAt: h(23.98),
+      info: 'Terkirim via WapiSender',
+    },
+    {
+      id: 'BCQ-DEMO01-0003',
+      jobId: 'BCJ-DEMO01',
+      seq: 3,
+      recipientName: 'Bapak Rahmatullah (Panitia Seminar)',
+      waNumber: '6282187654321',
+      message: "Assalamu'alaikum Bapak Rahmatullah (Panitia Seminar), promo cetak spanduk, brosur, dan souvenir custom Tarbiyah Printing minggu ini siap melayani kebutuhan acara Anda.",
+      status: 'SENT',
+      sentAt: h(23.95),
+      info: 'Terkirim via WapiSender',
+    },
+  ];
+
   return {
     products,
     categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
@@ -1215,6 +1358,10 @@ function buildInitialLocalDb(): LocalDatabase {
     customers,
     leads,
     broadcastLogs,
+    broadcastJobs,
+    broadcastQueue,
+    expenses,
+    expenseCategories: DEFAULT_EXPENSE_CATEGORIES.map((c) => ({ ...c })),
     activityHistory,
     notifications,
     liveChats,
@@ -1240,6 +1387,13 @@ function readLocalDb(): LocalDatabase {
           Array.isArray(parsed.units) && parsed.units.length > 0
             ? parsed.units
             : fallback.units,
+        expenses: Array.isArray(parsed.expenses) ? parsed.expenses : fallback.expenses,
+        expenseCategories:
+          Array.isArray(parsed.expenseCategories) && parsed.expenseCategories.length > 0
+            ? parsed.expenseCategories
+            : fallback.expenseCategories,
+        broadcastJobs: Array.isArray(parsed.broadcastJobs) ? parsed.broadcastJobs : fallback.broadcastJobs,
+        broadcastQueue: Array.isArray(parsed.broadcastQueue) ? parsed.broadcastQueue : fallback.broadcastQueue,
         adminPasswords: parsed.adminPasswords || {},
         customers: Array.isArray(parsed.customers) ? parsed.customers : fallback.customers,
         activityHistory: Array.isArray(parsed.activityHistory) ? parsed.activityHistory : fallback.activityHistory,
@@ -1655,11 +1809,32 @@ function normalizeAdminBootstrapPayload(raw: AdminBootstrapData): AdminBootstrap
       ? [...raw.units].sort((a, b) => a.order - b.order)
       : DEFAULT_UNITS.map((u) => ({ ...u }));
 
+  const expenseCategories =
+    Array.isArray(raw.expenseCategories) && raw.expenseCategories.length > 0
+      ? [...raw.expenseCategories].sort((a, b) => a.order - b.order)
+      : DEFAULT_EXPENSE_CATEGORIES.map((c) => ({ ...c }));
+
+  const expenses = Array.isArray(raw.expenses)
+    ? [...raw.expenses].sort((a, b) => {
+        const d = String(b.date || '').localeCompare(String(a.date || ''));
+        return d !== 0 ? d : String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      })
+    : [];
+
+  const broadcastJobs = Array.isArray(raw.broadcastJobs)
+    ? [...raw.broadcastJobs].sort((a, b) =>
+        String(b.startedAt || b.updatedAt).localeCompare(String(a.startedAt || a.updatedAt))
+      )
+    : [];
+
   return {
     ...raw,
     orders,
     categories,
     units,
+    expenses,
+    expenseCategories,
+    broadcastJobs,
     customers,
     leads,
     admins,
@@ -2066,6 +2241,14 @@ export const api = {
       customers: [...db.customers].sort((a, b) => (b.lastOrderAt || b.createdAt).localeCompare(a.lastOrderAt || a.createdAt)),
       leads: [...db.leads].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       broadcastLogs: [...db.broadcastLogs].sort((a, b) => b.sentAt.localeCompare(a.sentAt)),
+      broadcastJobs: [...(db.broadcastJobs || [])].sort((a, b) =>
+        String(b.startedAt || b.updatedAt).localeCompare(String(a.startedAt || a.updatedAt))
+      ),
+      expenses: [...(db.expenses || [])].sort((a, b) => {
+        const d = String(b.date || '').localeCompare(String(a.date || ''));
+        return d !== 0 ? d : String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      }),
+      expenseCategories: [...(db.expenseCategories || DEFAULT_EXPENSE_CATEGORIES)].sort((a, b) => a.order - b.order),
       activityHistory: isSuper
         ? [...db.activityHistory].sort((a, b) => b.timestamp.localeCompare(a.timestamp))
         : [],
@@ -3099,11 +3282,11 @@ export const api = {
   async wapiConnectQr(
     session: AuthSession,
     overrides?: { waGatewayUrl?: string; waGatewayToken?: string; waDeviceKey?: string }
-  ): Promise<{ ok: boolean; code: string; duration: number; message?: string }> {
+  ): Promise<{ ok: boolean; code: string; alreadyConnected?: boolean; duration: number; message?: string }> {
     if (session.mode !== 'GAS' || !isGasConnected()) {
       throw new Error('Hubungkan layanan GAS Web App terlebih dahulu untuk memuat QR Code WapiSender.');
     }
-    return callGas<{ ok: boolean; code: string; duration: number; message?: string }>(
+    return callGas<{ ok: boolean; code: string; alreadyConnected?: boolean; duration: number; message?: string }>(
       'wapiConnectQr',
       overrides || {},
       session.token
@@ -3822,7 +4005,423 @@ export const api = {
       return { ok: false, error: err instanceof Error ? err.message : 'Gagal terhubung' };
     }
   },
+
+  /* ---------- PENGELUARAN & KATEGORI PENGELUARAN ---------- */
+
+  async saveExpense(
+    session: AuthSession,
+    payload: {
+      id?: string;
+      date: string;
+      category: string;
+      detail?: string;
+      qty: number;
+      unit: string;
+      nominal: number;
+    }
+  ): Promise<{ expense: ExpenseRecord }> {
+    if (!payload.category.trim()) throw new Error('Kategori pengeluaran wajib dipilih.');
+    const nominal = Math.max(0, Math.round(Number(payload.nominal || 0)));
+    if (nominal <= 0) throw new Error('Nominal pengeluaran harus lebih dari Rp0.');
+
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ expense: ExpenseRecord }>(
+        'saveExpense',
+        {
+          id: payload.id || '',
+          date: payload.date,
+          category: payload.category.trim(),
+          detail: (payload.detail || '').trim(),
+          qty: Math.max(0.01, Number(payload.qty || 1)),
+          unit: (payload.unit || 'pcs').trim() || 'pcs',
+          nominal,
+        },
+        session.token
+      );
+    }
+
+    const db = readLocalDb();
+    const nowIso = new Date().toISOString();
+    const existing = payload.id ? db.expenses.find((e) => e.id === payload.id) : undefined;
+    const saved: ExpenseRecord = {
+      id: existing?.id || `EXP-${Date.now().toString(36).toUpperCase()}`,
+      date: payload.date.slice(0, 10),
+      category: payload.category.trim(),
+      detail: (payload.detail || '').trim(),
+      qty: Math.max(0.01, Number(payload.qty || 1)),
+      unit: (payload.unit || 'pcs').trim() || 'pcs',
+      nominal,
+      createdBy: existing?.createdBy || session.user.name,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+    db.expenses = existing
+      ? db.expenses.map((e) => (e.id === saved.id ? saved : e))
+      : [saved, ...db.expenses];
+    pushLocalHistory(
+      db,
+      session.user,
+      existing ? 'UPDATE' : 'CREATE',
+      'EXPENSE',
+      saved.id,
+      `${saved.category} (${saved.date})`,
+      `${existing ? 'Memperbarui' : 'Mencatat'} pengeluaran ${saved.category} sebesar Rp ${saved.nominal.toLocaleString('id-ID')}.`,
+      `${saved.detail ? `${saved.detail} · ` : ''}${saved.qty} ${saved.unit}`,
+      existing || null,
+      saved
+    );
+    writeLocalDb(db);
+    return { expense: saved };
+  },
+
+  async deleteExpense(session: AuthSession, id: string): Promise<void> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      await callGas('deleteExpense', { id }, session.token);
+      return;
+    }
+    const db = readLocalDb();
+    const target = db.expenses.find((e) => e.id === id);
+    db.expenses = db.expenses.filter((e) => e.id !== id);
+    if (target) {
+      pushLocalHistory(
+        db,
+        session.user,
+        'DELETE',
+        'EXPENSE',
+        target.id,
+        `${target.category} (${target.date})`,
+        `Menghapus catatan pengeluaran ${target.category} Rp ${target.nominal.toLocaleString('id-ID')}.`,
+        target.detail || '-',
+        target,
+        null
+      );
+    }
+    writeLocalDb(db);
+  },
+
+  async saveExpenseCategories(
+    session: AuthSession,
+    categories: ExpenseCategoryItem[]
+  ): Promise<{ expenseCategories: ExpenseCategoryItem[] }> {
+    const cleaned: ExpenseCategoryItem[] = [];
+    const seen = new Set<string>();
+    categories.forEach((c, idx) => {
+      const name = String(c.name || '').trim();
+      if (!name || seen.has(name.toLowerCase())) return;
+      seen.add(name.toLowerCase());
+      cleaned.push({
+        id: c.id || `expcat-${Date.now().toString(36)}-${idx + 1}`,
+        name,
+        order: cleaned.length + 1,
+      });
+    });
+    if (cleaned.length === 0) throw new Error('Minimal harus ada satu kategori pengeluaran.');
+
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ expenseCategories: ExpenseCategoryItem[] }>(
+        'saveExpenseCategories',
+        { categories: cleaned },
+        session.token
+      );
+    }
+
+    const db = readLocalDb();
+    db.expenseCategories = cleaned;
+    writeLocalDb(db);
+    return { expenseCategories: cleaned };
+  },
+
+  /* ---------- ANTREAN BROADCAST PERSISTEN (SERVER-SIDE GAS + FALLBACK LOKAL) ---------- */
+
+  async createBroadcastJob(
+    session: AuthSession,
+    payload: {
+      title?: string;
+      audience: 'CUSTOMER' | 'PROSPECT';
+      delaySeconds: number;
+      templatePreview: string;
+      mediaBase64?: string;
+      mediaFilename?: string;
+      mediaMimetype?: string;
+      mediaUrl?: string;
+      recipients: Array<{ name: string; waNumber: string; message: string }>;
+    }
+  ): Promise<{ ok: boolean; job: BroadcastJob }> {
+    if (!payload.recipients.length) throw new Error('Daftar penerima broadcast kosong.');
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ ok: boolean; job: BroadcastJob }>(
+        'createBroadcastJob',
+        payload as unknown as Record<string, unknown>,
+        session.token
+      );
+    }
+
+    const db = readLocalDb();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const delaySec = Math.max(3, Math.round(payload.delaySeconds || 10));
+    const estFinishIso = new Date(nowMs + Math.max(0, payload.recipients.length - 1) * delaySec * 1000).toISOString();
+    const jobId = `BCJ-${Date.now().toString(36).toUpperCase()}`;
+
+    const job: BroadcastJob = {
+      id: jobId,
+      title:
+        payload.title?.trim() ||
+        `Broadcast ${payload.audience === 'CUSTOMER' ? 'Pelanggan' : 'Calon Pelanggan'} (${payload.recipients.length} kontak)`,
+      audience: payload.audience,
+      status: 'RUNNING',
+      delaySeconds: delaySec,
+      totalCount: payload.recipients.length,
+      sentCount: 0,
+      successCount: 0,
+      failedCount: 0,
+      templatePreview: payload.templatePreview.slice(0, 320),
+      mediaUrl: payload.mediaUrl || '',
+      mediaName: payload.mediaFilename || '',
+      mediaMimetype: payload.mediaMimetype || '',
+      startedAt: nowIso,
+      estimatedFinishAt: estFinishIso,
+      nextSendAt: nowIso,
+      completedAt: '',
+      createdBy: session.user.name,
+      updatedAt: nowIso,
+    };
+
+    const qItems: BroadcastQueueItem[] = payload.recipients.map((r, idx) => ({
+      id: `BCQ-${jobId.slice(4)}-${String(idx + 1).padStart(4, '0')}`,
+      jobId,
+      seq: idx + 1,
+      recipientName: r.name || normalizeWa(r.waNumber),
+      waNumber: normalizeWa(r.waNumber),
+      message: r.message,
+      status: 'PENDING',
+      sentAt: '',
+      info: '',
+    }));
+
+    db.broadcastJobs = [job, ...(db.broadcastJobs || [])];
+    db.broadcastQueue = [...qItems, ...(db.broadcastQueue || [])];
+    writeLocalDb(db);
+    // Proses item #1 langsung di mode lokal
+    tickLocalBroadcastJobs();
+    const refreshed = readLocalDb().broadcastJobs.find((j) => j.id === jobId) || job;
+    return { ok: true, job: refreshed };
+  },
+
+  async getBroadcastJobs(session: AuthSession): Promise<{ ok: boolean; jobs: BroadcastJob[] }> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ ok: boolean; jobs: BroadcastJob[] }>('getBroadcastJobs', {}, session.token);
+    }
+    tickLocalBroadcastJobs();
+    const db = readLocalDb();
+    const jobs = [...(db.broadcastJobs || [])].sort((a, b) =>
+      String(b.startedAt || b.updatedAt).localeCompare(String(a.startedAt || a.updatedAt))
+    );
+    return { ok: true, jobs };
+  },
+
+  async getBroadcastJobDetail(
+    session: AuthSession,
+    jobId: string
+  ): Promise<{ ok: boolean; job: BroadcastJob; items: BroadcastQueueItem[] }> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ ok: boolean; job: BroadcastJob; items: BroadcastQueueItem[] }>(
+        'getBroadcastJobDetail',
+        { jobId },
+        session.token
+      );
+    }
+    tickLocalBroadcastJobs();
+    const db = readLocalDb();
+    const job = (db.broadcastJobs || []).find((j) => j.id === jobId);
+    if (!job) throw new Error('Riwayat broadcast tidak ditemukan.');
+    const items = (db.broadcastQueue || [])
+      .filter((it) => it.jobId === jobId)
+      .sort((a, b) => a.seq - b.seq);
+    return { ok: true, job: { ...job, items }, items };
+  },
+
+  async pauseBroadcastJob(session: AuthSession, jobId: string): Promise<{ ok: boolean; job: BroadcastJob }> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ ok: boolean; job: BroadcastJob }>('pauseBroadcastJob', { jobId }, session.token);
+    }
+    const db = readLocalDb();
+    const nowIso = new Date().toISOString();
+    let updated: BroadcastJob | null = null;
+    db.broadcastJobs = (db.broadcastJobs || []).map((j) => {
+      if (j.id === jobId && j.status === 'RUNNING') {
+        updated = { ...j, status: 'PAUSED', updatedAt: nowIso };
+        return updated;
+      }
+      if (j.id === jobId) updated = j;
+      return j;
+    });
+    if (!updated) throw new Error('Broadcast tidak ditemukan.');
+    writeLocalDb(db);
+    return { ok: true, job: updated };
+  },
+
+  async resumeBroadcastJob(session: AuthSession, jobId: string): Promise<{ ok: boolean; job: BroadcastJob }> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ ok: boolean; job: BroadcastJob }>('resumeBroadcastJob', { jobId }, session.token);
+    }
+    const db = readLocalDb();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    let updated: BroadcastJob | null = null;
+    db.broadcastJobs = (db.broadcastJobs || []).map((j) => {
+      if (j.id === jobId && j.status === 'PAUSED') {
+        const rem = Math.max(0, j.totalCount - j.sentCount);
+        updated = {
+          ...j,
+          status: 'RUNNING',
+          nextSendAt: nowIso,
+          estimatedFinishAt: new Date(nowMs + Math.max(0, rem - 1) * j.delaySeconds * 1000).toISOString(),
+          updatedAt: nowIso,
+        };
+        return updated;
+      }
+      if (j.id === jobId) updated = j;
+      return j;
+    });
+    if (!updated) throw new Error('Broadcast tidak ditemukan.');
+    writeLocalDb(db);
+    tickLocalBroadcastJobs();
+    const fresh = readLocalDb().broadcastJobs.find((j) => j.id === jobId) || updated;
+    return { ok: true, job: fresh };
+  },
+
+  async cancelBroadcastJob(session: AuthSession, jobId: string): Promise<{ ok: boolean; job: BroadcastJob }> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      return callGas<{ ok: boolean; job: BroadcastJob }>('cancelBroadcastJob', { jobId }, session.token);
+    }
+    const db = readLocalDb();
+    const nowIso = new Date().toISOString();
+    let updated: BroadcastJob | null = null;
+    db.broadcastJobs = (db.broadcastJobs || []).map((j) => {
+      if (j.id === jobId) {
+        updated = { ...j, status: 'CANCELLED', completedAt: nowIso, updatedAt: nowIso };
+        return updated;
+      }
+      return j;
+    });
+    db.broadcastQueue = (db.broadcastQueue || []).map((it) =>
+      it.jobId === jobId && it.status === 'PENDING'
+        ? { ...it, status: 'CANCELLED', info: `Dibatalkan oleh ${session.user.name}` }
+        : it
+    );
+    if (!updated) throw new Error('Broadcast tidak ditemukan.');
+    writeLocalDb(db);
+    return { ok: true, job: updated };
+  },
+
+  async deleteBroadcastJob(session: AuthSession, jobId: string): Promise<void> {
+    if (session.mode === 'GAS' && isGasConnected()) {
+      await callGas('deleteBroadcastJob', { jobId }, session.token);
+      return;
+    }
+    const db = readLocalDb();
+    db.broadcastJobs = (db.broadcastJobs || []).filter((j) => j.id !== jobId);
+    db.broadcastQueue = (db.broadcastQueue || []).filter((it) => it.jobId !== jobId);
+    writeLocalDb(db);
+  },
 };
+
+/**
+ * Mode Lokal: memajukan antrean broadcast berdasarkan timestamp `nextSendAt`,
+ * sehingga meskipun tab sempat ditutup dan dibuka lagi, progres tetap konsisten.
+ */
+function tickLocalBroadcastJobs(): void {
+  const db = readLocalDb();
+  const nowMs = Date.now();
+  let changed = false;
+
+  db.broadcastJobs = (db.broadcastJobs || []).map((job) => {
+    if (job.status !== 'RUNNING') return job;
+    const delayMs = Math.max(3, job.delaySeconds || 10) * 1000;
+    let nextMs = job.nextSendAt ? new Date(job.nextSendAt).getTime() : nowMs;
+    if (Number.isNaN(nextMs)) nextMs = nowMs;
+
+    const pendingItems = (db.broadcastQueue || [])
+      .filter((it) => it.jobId === job.id && it.status === 'PENDING')
+      .sort((a, b) => a.seq - b.seq);
+
+    if (pendingItems.length === 0) {
+      changed = true;
+      const doneIso = new Date(nowMs).toISOString();
+      return { ...job, status: 'COMPLETED', completedAt: doneIso, updatedAt: doneIso };
+    }
+
+    let sent = job.sentCount;
+    let success = job.successCount;
+    let processedIds = new Set<string>();
+    const sentTimestamps = new Map<string, string>();
+
+    for (const item of pendingItems) {
+      if (nextMs <= nowMs) {
+        const atIso = new Date(Math.min(nowMs, nextMs)).toISOString();
+        processedIds.add(item.id);
+        sentTimestamps.set(item.id, atIso);
+        incrementLocalBroadcastForWa(db, item.waNumber);
+        sent += 1;
+        success += 1;
+        nextMs += delayMs;
+        changed = true;
+      } else {
+        break;
+      }
+    }
+
+    if (processedIds.size === 0) return job;
+
+    db.broadcastQueue = (db.broadcastQueue || []).map((it) =>
+      processedIds.has(it.id)
+        ? {
+            ...it,
+            status: 'SENT',
+            sentAt: sentTimestamps.get(it.id) || new Date(nowMs).toISOString(),
+            info: 'Terkirim (Simulasi Lokal)',
+          }
+        : it
+    );
+
+    const remaining = Math.max(0, job.totalCount - sent);
+    const updatedIso = new Date(nowMs).toISOString();
+    if (remaining <= 0) {
+      db.broadcastLogs.unshift({
+        id: job.id,
+        audience: job.audience,
+        targetCount: job.totalCount,
+        successCount: success,
+        failedCount: job.failedCount,
+        templatePreview: job.templatePreview,
+        sentBy: job.createdBy,
+        sentAt: updatedIso,
+      });
+      return {
+        ...job,
+        sentCount: sent,
+        successCount: success,
+        status: 'COMPLETED',
+        completedAt: updatedIso,
+        updatedAt: updatedIso,
+      };
+    }
+
+    return {
+      ...job,
+      sentCount: sent,
+      successCount: success,
+      nextSendAt: new Date(nextMs).toISOString(),
+      estimatedFinishAt: new Date(nextMs + Math.max(0, remaining - 1) * delayMs).toISOString(),
+      updatedAt: updatedIso,
+    };
+  });
+
+  if (changed) {
+    writeLocalDb(db);
+  }
+}
 
 function createLocalOrder(
   payload: {

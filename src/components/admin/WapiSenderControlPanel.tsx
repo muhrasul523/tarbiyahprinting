@@ -1,14 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   CheckCircle2,
+  Clock,
   Copy,
+  KeyRound,
   MessageSquare,
   PhoneCall,
+  QrCode,
   RefreshCw,
   Save,
   Send,
   ShieldCheck,
   Smartphone,
+  Unlink,
   Wallet,
   Webhook,
   XCircle,
@@ -41,8 +46,25 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
   onSaveNow,
   onNotify,
 }) => {
+  const isSuperAdmin = session.user.role === 'SUPER_ADMIN';
+
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusData, setStatusData] = useState<WapiDeviceStatusResponse | null>(null);
+
+  // Tautkan WhatsApp (Khusus Super Admin: Scan QR Code / Pairing Code)
+  const [connectMode, setConnectMode] = useState<'qr' | 'pair'>('qr');
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrImageUrl, setQrImageUrl] = useState('');
+  const [qrExpiresAt, setQrExpiresAt] = useState(0);
+  const [qrRemainSec, setQrRemainSec] = useState(0);
+
+  const [pairPhone, setPairPhone] = useState('');
+  const [pairLoading, setPairLoading] = useState(false);
+  const [pairCode, setPairCode] = useState('');
+  const [copiedPair, setCopiedPair] = useState(false);
+
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
 
   const [testPhone, setTestPhone] = useState('');
   const [testMessage, setTestMessage] = useState('');
@@ -57,6 +79,53 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
     waGatewayToken: waGatewayToken.trim(),
     waDeviceKey: waDeviceKey.trim(),
   });
+
+  const deviceStatusRaw = String(statusData?.device?.status || '').toLowerCase();
+  const isConnected = deviceStatusRaw === 'connected' || deviceStatusRaw === 'open' || deviceStatusRaw === 'ready';
+
+  // Hitung mundur masa berlaku QR Code
+  useEffect(() => {
+    if (!qrImageUrl || !qrExpiresAt) {
+      setQrRemainSec(0);
+      return;
+    }
+    const updateRemain = () => {
+      const diff = Math.max(0, Math.ceil((qrExpiresAt - Date.now()) / 1000));
+      setQrRemainSec(diff);
+    };
+    updateRemain();
+    const timer = window.setInterval(updateRemain, 1000);
+    return () => window.clearInterval(timer);
+  }, [qrImageUrl, qrExpiresAt]);
+
+  // Auto-cek koneksi setiap 4 detik saat QR sedang ditampilkan agar langsung terdeteksi setelah scan
+  useEffect(() => {
+    if (!qrImageUrl || isConnected) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await api.wapiDeviceStatus(session, buildOverrides());
+        if (cancelled) return;
+        setStatusData(res);
+        const st = String(res.device?.status || '').toLowerCase();
+        if (st === 'connected' || st === 'open' || st === 'ready') {
+          setQrImageUrl('');
+          setQrExpiresAt(0);
+          setPairCode('');
+          onNotify(
+            `WhatsApp berhasil terhubung (${res.device?.phone ? `+${res.device.phone}` : res.device?.name || 'Aktif'})!`
+          );
+        }
+      } catch {
+        // Biarkan polling berikutnya mencoba lagi tanpa mengganggu
+      }
+    };
+    const interval = window.setInterval(() => void poll(), 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [qrImageUrl, isConnected, session, waGatewayUrl, waGatewayToken, waDeviceKey]);
 
   const handleCopyWebhook = async () => {
     if (!gasUrl) return;
@@ -79,8 +148,11 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
     try {
       const res = await api.wapiDeviceStatus(session, buildOverrides());
       setStatusData(res);
-      if (res.device?.status?.toLowerCase() === 'connected') {
-        onNotify(`Perangkat WapiSender terhubung (${res.device.phone || res.device.name || 'Aktif'}).`);
+      const st = String(res.device?.status || '').toLowerCase();
+      if (st === 'connected' || st === 'open' || st === 'ready') {
+        setQrImageUrl('');
+        setQrExpiresAt(0);
+        onNotify(`Perangkat WapiSender terhubung (${res.device?.phone || res.device?.name || 'Aktif'}).`);
       } else if (res.deviceError && !res.profile) {
         onNotify(res.deviceError, 'error');
       } else {
@@ -90,6 +162,107 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
       onNotify(err instanceof Error ? err.message : 'Gagal memeriksa status WapiSender.', 'error');
     } finally {
       setStatusLoading(false);
+    }
+  };
+
+  const handleFetchQr = async () => {
+    if (!waGatewayToken.trim() || !waDeviceKey.trim()) {
+      onNotify('Isi API Key dan Device Key WapiSender terlebih dahulu.', 'error');
+      return;
+    }
+    setQrLoading(true);
+    setPairCode('');
+    try {
+      const res = await api.wapiConnectQr(session, buildOverrides());
+      if (res.alreadyConnected) {
+        setQrImageUrl('');
+        setQrExpiresAt(0);
+        onNotify('Perangkat WhatsApp Anda sudah terhubung ke WapiSender.');
+        void handleCheckStatus();
+        return;
+      }
+      const raw = String(res.code || '').trim();
+      if (!raw) {
+        onNotify(res.message || 'Kode QR belum tersedia dari WapiSender. Coba periksa status perangkat.', 'error');
+        return;
+      }
+      if (raw.startsWith('data:image/') || /^https?:\/\//i.test(raw)) {
+        setQrImageUrl(raw);
+      } else {
+        const dataUrl = await QRCode.toDataURL(raw, {
+          width: 260,
+          margin: 2,
+          color: { dark: '#0F172A', light: '#FFFFFF' },
+        });
+        setQrImageUrl(dataUrl);
+      }
+      const durationMs = Number(res.duration) > 1000 ? Number(res.duration) : 45000;
+      setQrExpiresAt(Date.now() + durationMs);
+      onNotify('QR Code siap dipindai menggunakan WhatsApp di HP Admin.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal mengambil QR Code WapiSender.', 'error');
+    } finally {
+      setQrLoading(false);
+    }
+  };
+
+  const handleFetchPairCode = async () => {
+    if (!waGatewayToken.trim() || !waDeviceKey.trim()) {
+      onNotify('Isi API Key dan Device Key WapiSender terlebih dahulu.', 'error');
+      return;
+    }
+    const cleanPhone = sanitizeWaInput(pairPhone);
+    if (!cleanPhone || cleanPhone.length < 10) {
+      onNotify('Masukkan nomor WhatsApp HP yang ingin ditautkan (contoh: 6281234567890).', 'error');
+      return;
+    }
+    setPairLoading(true);
+    setPairCode('');
+    try {
+      const res = await api.wapiPairCode(session, cleanPhone, buildOverrides());
+      if (res.code) {
+        setPairCode(res.code);
+        onNotify('Kode Pairing berhasil dibuat. Masukkan di menu Tautkan dengan Nomor Telepon di WhatsApp.');
+      } else {
+        onNotify(res.message || 'Kode Pairing belum diterima dari WapiSender.', 'error');
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal membuat Pairing Code WapiSender.', 'error');
+    } finally {
+      setPairLoading(false);
+    }
+  };
+
+  const handleCopyPairCode = async () => {
+    if (!pairCode) return;
+    try {
+      await navigator.clipboard.writeText(pairCode);
+      setCopiedPair(true);
+      window.setTimeout(() => setCopiedPair(false), 1800);
+      onNotify('Kode Pairing berhasil disalin.');
+    } catch {
+      onNotify('Gagal menyalin Kode Pairing.', 'error');
+    }
+  };
+
+  const handleDisconnect = async () => {
+    if (!waGatewayToken.trim() || !waDeviceKey.trim()) {
+      onNotify('API Key dan Device Key WapiSender belum diisi.', 'error');
+      return;
+    }
+    setDisconnecting(true);
+    setConfirmDisconnect(false);
+    try {
+      await api.wapiDisconnect(session, buildOverrides());
+      setQrImageUrl('');
+      setQrExpiresAt(0);
+      setPairCode('');
+      onNotify('Perangkat WhatsApp berhasil diputuskan dari WapiSender. Anda bisa menautkan ulang lewat QR Code.');
+      await handleCheckStatus();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal memutuskan koneksi perangkat.', 'error');
+    } finally {
+      setDisconnecting(false);
     }
   };
 
@@ -145,9 +318,6 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
     }
   };
 
-  const deviceStatusRaw = String(statusData?.device?.status || '').toLowerCase();
-  const isConnected = deviceStatusRaw === 'connected' || deviceStatusRaw === 'open' || deviceStatusRaw === 'ready';
-
   return (
     <div className="rounded-2xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 sm:p-5 space-y-5">
       {/* Header Status Perangkat */}
@@ -156,7 +326,7 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-800 dark:text-emerald-300">
               <Smartphone className="h-4 w-4" />
-              <span>Status Koneksi &amp; Pengujian WapiSender</span>
+              <span>Panel Kontrol Perangkat WapiSender</span>
             </span>
             {statusData?.device && (
               <span
@@ -172,7 +342,7 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
             )}
           </div>
           <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
-            Penautan perangkat WhatsApp dikelola langsung di dashboard WapiSender. Gunakan tombol di bawah untuk menyimpan kredensial, memeriksa status, dan menguji pengiriman.
+            Kelola koneksi WhatsApp langsung dari sini: simpan kredensial, pindai QR Code WapiSender, cek status perangkat, dan uji pengiriman.
           </p>
         </div>
 
@@ -195,6 +365,39 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
               </>
             )}
           </button>
+
+          {isSuperAdmin && (
+            confirmDisconnect ? (
+              <div className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-2.5 h-10">
+                <span className="text-[11px] font-bold text-rose-700 dark:text-rose-300">Putuskan WA?</span>
+                <button
+                  type="button"
+                  disabled={disconnecting}
+                  onClick={() => void handleDisconnect()}
+                  className="rounded-lg bg-[#D91B24] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#B5151D] cursor-pointer"
+                >
+                  Ya
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDisconnect(false)}
+                  className="rounded-lg bg-white dark:bg-slate-800 px-2 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={disconnecting}
+                onClick={() => setConfirmDisconnect(true)}
+                className="h-10 inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-white dark:bg-slate-900 px-3 text-xs font-bold text-[#D91B24] dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-50 cursor-pointer"
+              >
+                <Unlink className="h-3.5 w-3.5" />
+                <span>{disconnecting ? 'Memutus...' : 'Putuskan'}</span>
+              </button>
+            )
+          )}
 
           <button
             type="button"
@@ -274,6 +477,204 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
               </p>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Tautkan WhatsApp (Scan QR Code / Pairing Code) — Khusus Super Admin */}
+      {isSuperAdmin && (
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div>
+              <p className="text-xs font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                <QrCode className="h-4 w-4 text-[#1E2D7D] dark:text-blue-400" />
+                <span>Tautkan WhatsApp ke WapiSender (Scan Barcode / Pairing)</span>
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Pindai QR Code langsung dari panel ini untuk menghubungkan nomor WhatsApp ke perangkat WapiSender{' '}
+                <code className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                  {waDeviceKey || '(isi Device Key)'}
+                </code>
+                .
+              </p>
+            </div>
+
+            <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1 self-start shrink-0">
+              <button
+                type="button"
+                onClick={() => setConnectMode('qr')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                  connectMode === 'qr'
+                    ? 'bg-[#1E2D7D] text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                <span>Scan QR Code</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setConnectMode('pair')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                  connectMode === 'pair'
+                    ? 'bg-[#1E2D7D] text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>Pairing Code</span>
+              </button>
+            </div>
+          </div>
+
+          {connectMode === 'qr' ? (
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+              <div className="md:col-span-5 flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 p-4 min-h-[220px]">
+                {isConnected ? (
+                  <div className="text-center space-y-2 py-4">
+                    <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+                      <CheckCircle2 className="h-6 w-6" />
+                    </div>
+                    <p className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
+                      WhatsApp Sudah Terhubung
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+                      {statusData?.device?.phone ? `+${statusData.device.phone}` : statusData?.device?.name || waDeviceKey}
+                    </p>
+                  </div>
+                ) : qrImageUrl ? (
+                  <div className="flex flex-col items-center space-y-2.5">
+                    <div className="rounded-2xl bg-white p-2.5 shadow-sm border border-slate-200">
+                      <img
+                        src={qrImageUrl}
+                        alt="QR Code WhatsApp WapiSender"
+                        className="h-48 w-48 object-contain"
+                      />
+                    </div>
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                      <Clock className="h-3.5 w-3.5 text-[#1E2D7D] dark:text-blue-400" />
+                      {qrRemainSec > 0 ? (
+                        <span>Menunggu pindai · Berlaku {qrRemainSec} detik lagi</span>
+                      ) : (
+                        <span className="text-amber-600 dark:text-amber-400">
+                          QR mungkin kedaluwarsa, klik Muat Ulang QR
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-center space-y-2 py-4">
+                    <QrCode className="h-10 w-10 mx-auto text-slate-400" />
+                    <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      Klik tombol <strong>Tampilkan QR Code</strong> untuk memindai barcode WhatsApp.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="md:col-span-7 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={qrLoading}
+                    onClick={() => void handleFetchQr()}
+                    className="h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] disabled:opacity-60 cursor-pointer"
+                  >
+                    {qrLoading ? (
+                      <>
+                        <TypingDots dotClassName="bg-white" />
+                        <TextShimmer light>Meminta QR Code...</TextShimmer>
+                      </>
+                    ) : (
+                      <>
+                        <QrCode className="h-4 w-4" />
+                        <span>{qrImageUrl ? 'Muat Ulang QR Code' : 'Tampilkan QR Code'}</span>
+                      </>
+                    )}
+                  </button>
+
+                  {qrImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCheckStatus()}
+                      className="h-11 inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>Verifikasi Terhubung</span>
+                    </button>
+                  )}
+                </div>
+
+                <ol className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 list-decimal pl-4 leading-relaxed">
+                  <li>
+                    Buka aplikasi <strong>WhatsApp</strong> di HP Admin.
+                  </li>
+                  <li>
+                    Ketuk menu <strong>Perangkat Tertaut</strong> &rarr; <strong>Tautkan Perangkat</strong>.
+                  </li>
+                  <li>
+                    Arahkan kamera ke QR Code di samping. Status akan otomatis berubah menjadi{' '}
+                    <strong className="text-emerald-700 dark:text-emerald-400">Terhubung</strong> dalam beberapa detik setelah berhasil dipindai.
+                  </li>
+                </ol>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  value={pairPhone}
+                  onChange={(e) => setPairPhone(sanitizeWaInput(e.target.value))}
+                  placeholder="Nomor WA HP yang akan ditautkan (contoh: 6281234567890)"
+                  className="flex-1 h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 font-mono text-xs tabular-nums"
+                />
+                <button
+                  type="button"
+                  disabled={pairLoading}
+                  onClick={() => void handleFetchPairCode()}
+                  className="h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  {pairLoading ? (
+                    <>
+                      <TypingDots dotClassName="bg-white" />
+                      <TextShimmer light>Membuat Kode...</TextShimmer>
+                    </>
+                  ) : (
+                    <>
+                      <KeyRound className="h-4 w-4" />
+                      <span>Minta Pairing Code</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {pairCode && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 px-4 py-3">
+                  <div>
+                    <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                      Kode Pairing WhatsApp Anda:
+                    </p>
+                    <p className="mt-0.5 font-mono text-2xl font-extrabold tracking-widest text-slate-900 dark:text-white tabular-nums">
+                      {pairCode}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyPairCode()}
+                    className="h-10 inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 px-3.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                  >
+                    {copiedPair ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedPair ? 'Tersalin' : 'Salin Kode'}</span>
+                  </button>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Di WhatsApp HP: buka <strong>Perangkat Tertaut &rarr; Tautkan Perangkat &rarr; Tautkan dengan nomor telepon</strong>, lalu masukkan 8 digit kode pairing di atas.
+              </p>
+            </div>
+          )}
         </div>
       )}
 

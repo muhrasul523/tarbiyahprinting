@@ -442,6 +442,65 @@ export interface PublicBootstrapData {
   fetchedAt: string;
 }
 
+export interface ExpenseCategoryItem {
+  id: string;
+  name: string;
+  order: number;
+}
+
+export interface ExpenseRecord {
+  id: string;
+  date: string; // YYYY-MM-DD
+  category: string;
+  detail: string;
+  qty: number;
+  unit: string;
+  nominal: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type BroadcastJobStatus = 'RUNNING' | 'PAUSED' | 'COMPLETED' | 'CANCELLED' | 'FAILED';
+
+export type BroadcastQueueItemStatus = 'PENDING' | 'SENT' | 'FAILED' | 'CANCELLED';
+
+export interface BroadcastQueueItem {
+  id: string;
+  jobId: string;
+  seq: number;
+  recipientName: string;
+  waNumber: string;
+  message: string;
+  status: BroadcastQueueItemStatus;
+  sentAt: string;
+  info: string;
+}
+
+export interface BroadcastJob {
+  id: string;
+  title: string;
+  audience: 'CUSTOMER' | 'PROSPECT';
+  status: BroadcastJobStatus;
+  delaySeconds: number;
+  totalCount: number;
+  sentCount: number;
+  successCount: number;
+  failedCount: number;
+  templatePreview: string;
+  mediaUrl?: string;
+  mediaName?: string;
+  mediaMimetype?: string;
+  startedAt: string;
+  estimatedFinishAt: string;
+  nextSendAt: string;
+  completedAt: string;
+  createdBy: string;
+  updatedAt: string;
+  lastError?: string;
+  items?: BroadcastQueueItem[];
+}
+
 export interface AdminBootstrapData {
   user: SessionUser;
   orders: Order[];
@@ -452,9 +511,13 @@ export interface AdminBootstrapData {
   customers: Customer[];
   leads: Lead[];
   broadcastLogs: BroadcastLog[];
+  broadcastJobs?: BroadcastJob[];
+  expenses?: ExpenseRecord[];
+  expenseCategories?: ExpenseCategoryItem[];
   activityHistory: ActivityHistoryRecord[];
   notifications: AppNotification[];
   settings: AppSettings;
   admins: AdminUser[];
   fetchedAt: string;
 }
+
