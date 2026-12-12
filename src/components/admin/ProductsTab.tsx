@@ -62,6 +62,7 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
   onNotify,
   onRunBackground,
 }) => {
+  const isSuperAdmin = session.user.role === 'SUPER_ADMIN';
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [categoryFilter, setCategoryFilter] = useState('Semua');
@@ -292,7 +293,9 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
         <div>
           <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Barang Jualan &amp; Patokan Harga</h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            ID barang terisi otomatis, kategori &amp; satuan pilihan ganda, dan foto produk rasio 1:1 tersimpan di Google Drive.
+            {isSuperAdmin
+              ? 'ID barang terisi otomatis, kategori & satuan pilihan ganda, dan foto produk rasio 1:1 tersimpan di Google Drive.'
+              : 'ID barang terisi otomatis, kategori & satuan pilihan ganda, serta foto produk rapi rasio 1:1.'}
           </p>
         </div>
         <button
@@ -683,7 +686,9 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
                 {/* Baris 4: Foto Produk 1:1 (Google Drive) */}
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
                   <p className="text-xs font-bold text-slate-700 dark:text-slate-300 mb-2.5">
-                    Foto Produk (Wajib Rasio 1:1 · Tersimpan di Google Drive)
+                    {isSuperAdmin
+                      ? 'Foto Produk (Wajib Rasio 1:1 · Tersimpan di Google Drive)'
+                      : 'Foto Produk (Wajib Rasio 1:1)'}
                   </p>
                   <div className="flex flex-col sm:flex-row sm:items-center gap-4">
                     <div className="h-24 w-24 aspect-square rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shrink-0">
@@ -729,7 +734,15 @@ export const ProductsTab: React.FC<ProductsTabProps> = ({
                         )}
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Saat memilih gambar, bingkai crop otomatis diatur <strong>1:1</strong>. Foto diunggah ke Google Drive ketika Anda menekan Simpan.
+                        {isSuperAdmin ? (
+                          <>
+                            Saat memilih gambar, bingkai crop otomatis diatur <strong>1:1</strong>. Foto diunggah ke Google Drive ketika Anda menekan Simpan.
+                          </>
+                        ) : (
+                          <>
+                            Saat memilih gambar, bingkai potongan otomatis diatur <strong>1:1</strong>. Foto otomatis tersimpan ketika Anda menekan Simpan.
+                          </>
+                        )}
                       </p>
                     </div>
                   </div>

@@ -179,7 +179,7 @@ export const SquareImageCropModal: React.FC<SquareImageCropModalProps> = ({
 
         <div className="p-5 space-y-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Geser gambar dan atur perbesaran agar foto produk pas di bingkai kotak <strong>1:1</strong>. Foto akan disimpan ke Google Drive.
+            Geser gambar dan atur perbesaran agar foto produk pas di bingkai kotak <strong>1:1</strong>. Foto akan otomatis tersimpan setelah Anda konfirmasi.
           </p>
 
           {loadError ? (

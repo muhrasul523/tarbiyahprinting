@@ -6,6 +6,7 @@ export type WaConnectionState = 'checking' | 'connected' | 'disconnected' | 'unc
 interface WhatsAppStatusBannerProps {
   status: WaConnectionState;
   deviceLabel?: string;
+  isSuperAdmin?: boolean;
   onOpenConnect: () => void;
   onRecheck?: () => void;
 }
@@ -13,6 +14,7 @@ interface WhatsAppStatusBannerProps {
 export const WhatsAppStatusBanner: React.FC<WhatsAppStatusBannerProps> = ({
   status,
   deviceLabel,
+  isSuperAdmin = false,
   onOpenConnect,
   onRecheck,
 }) => {
@@ -28,12 +30,18 @@ export const WhatsAppStatusBanner: React.FC<WhatsAppStatusBannerProps> = ({
         </div>
         <div className="min-w-0">
           <p className="text-xs sm:text-sm font-extrabold text-amber-900 dark:text-amber-200">
-            {isUnconfigured ? 'WhatsApp Gateway Belum Dikonfigurasi' : 'WhatsApp Belum Tersambung'}
+            {isUnconfigured
+              ? isSuperAdmin
+                ? 'WhatsApp Gateway Belum Dikonfigurasi'
+                : 'Layanan WhatsApp Belum Aktif'
+              : 'WhatsApp Belum Tersambung'}
           </p>
           <p className="mt-0.5 text-[11px] sm:text-xs text-amber-800/90 dark:text-amber-300/90 leading-relaxed">
             {isUnconfigured
-              ? 'Super Admin belum mengisi API Key & Device Key WapiSender. Broadcast otomatis & Live Chat memerlukan koneksi WhatsApp aktif.'
-              : `Perangkat WhatsApp${deviceLabel ? ` (${deviceLabel})` : ''} saat ini terputus. Hubungkan terlebih dahulu via Scan QR Code atau Pairing Code agar Broadcast & Live Chat berjalan lancar.`}
+              ? isSuperAdmin
+                ? 'Super Admin belum mengisi API Key & Device Key WapiSender. Broadcast otomatis & Live Chat memerlukan koneksi WhatsApp aktif.'
+                : 'Koneksi WhatsApp belum diaktifkan oleh Super Admin. Hubungi Super Admin agar fitur pesan otomatis dapat digunakan.'
+              : `Perangkat WhatsApp${deviceLabel ? ` (${deviceLabel})` : ''} saat ini belum tersambung. Hubungkan terlebih dahulu via Scan QR Code atau Pairing Code agar fitur WhatsApp berjalan lancar.`}
           </p>
         </div>
       </div>

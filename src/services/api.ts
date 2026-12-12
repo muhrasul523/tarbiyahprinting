@@ -3274,7 +3274,11 @@ export const api = {
     overrides?: { waGatewayUrl?: string; waGatewayToken?: string; waDeviceKey?: string }
   ): Promise<WapiDeviceStatusResponse> {
     if (session.mode !== 'GAS' || !isGasConnected()) {
-      throw new Error('Hubungkan layanan GAS Web App terlebih dahulu agar WapiSender dapat diakses secara aman melalui server.');
+      throw new Error(
+        session.user.role === 'SUPER_ADMIN'
+          ? 'Hubungkan layanan GAS Web App terlebih dahulu agar WapiSender dapat diakses secara aman melalui server.'
+          : 'Layanan WhatsApp otomatis belum aktif saat ini.'
+      );
     }
     return callGas<WapiDeviceStatusResponse>('wapiDeviceStatus', overrides || {}, session.token);
   },
@@ -3288,10 +3292,23 @@ export const api = {
     qrType?: 'text' | 'image';
     alreadyConnected?: boolean;
     duration: number;
+    qrDebug?: {
+      host?: string;
+      path?: string;
+      isInternalUrl?: boolean;
+      httpStatus?: number;
+      contentType?: string;
+      fetchError?: string;
+      dataKeys?: string[];
+    } | null;
     message?: string;
   }> {
     if (session.mode !== 'GAS' || !isGasConnected()) {
-      throw new Error('Hubungkan layanan GAS Web App terlebih dahulu untuk memuat QR Code WapiSender.');
+      throw new Error(
+        session.user.role === 'SUPER_ADMIN'
+          ? 'Hubungkan layanan GAS Web App terlebih dahulu untuk memuat QR Code WapiSender.'
+          : 'Layanan WhatsApp otomatis belum aktif saat ini.'
+      );
     }
     return callGas<{
       ok: boolean;
@@ -3299,6 +3316,15 @@ export const api = {
       qrType?: 'text' | 'image';
       alreadyConnected?: boolean;
       duration: number;
+      qrDebug?: {
+        host?: string;
+        path?: string;
+        isInternalUrl?: boolean;
+        httpStatus?: number;
+        contentType?: string;
+        fetchError?: string;
+        dataKeys?: string[];
+      } | null;
       message?: string;
     }>(
       'wapiConnectQr',
@@ -3313,7 +3339,11 @@ export const api = {
     overrides?: { waGatewayUrl?: string; waGatewayToken?: string; waDeviceKey?: string }
   ): Promise<{ ok: boolean; code: string; phone: string; message?: string }> {
     if (session.mode !== 'GAS' || !isGasConnected()) {
-      throw new Error('Hubungkan layanan GAS Web App terlebih dahulu untuk meminta Pairing Code WapiSender.');
+      throw new Error(
+        session.user.role === 'SUPER_ADMIN'
+          ? 'Hubungkan layanan GAS Web App terlebih dahulu untuk meminta Pairing Code WapiSender.'
+          : 'Layanan WhatsApp otomatis belum aktif saat ini.'
+      );
     }
     const waCheck = validateIndonesianMobile(phone);
     if (!waCheck.valid) throw new Error(waCheck.error || 'Format nomor WhatsApp perangkat tidak valid.');
@@ -3329,7 +3359,11 @@ export const api = {
     overrides?: { waGatewayUrl?: string; waGatewayToken?: string; waDeviceKey?: string }
   ): Promise<{ ok: boolean; message?: string }> {
     if (session.mode !== 'GAS' || !isGasConnected()) {
-      throw new Error('Hubungkan layanan GAS Web App terlebih dahulu untuk memutuskan perangkat WapiSender.');
+      throw new Error(
+        session.user.role === 'SUPER_ADMIN'
+          ? 'Hubungkan layanan GAS Web App terlebih dahulu untuk memutuskan perangkat WapiSender.'
+          : 'Layanan WhatsApp otomatis belum aktif saat ini.'
+      );
     }
     return callGas<{ ok: boolean; message?: string }>('wapiDisconnect', overrides || {}, session.token);
   },

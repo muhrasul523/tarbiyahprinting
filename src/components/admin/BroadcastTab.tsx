@@ -500,7 +500,9 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
         }));
       }
       onNotify(
-        `Broadcast "${res.job.title}" dimulai di server (${recipients.length} penerima). Aman walau tab ditutup!`
+        isSuperAdmin
+          ? `Broadcast "${res.job.title}" dimulai di server (${recipients.length} penerima). Aman walau tab ditutup!`
+          : `Pengiriman "${res.job.title}" telah dimulai (${recipients.length} penerima). Tetap berjalan otomatis walau halaman ditutup!`
       );
       if (onOpenHistory) {
         onOpenHistory();
@@ -681,7 +683,9 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
             {isSuperAdmin ? 'Broadcast Customer & Calon Customer' : 'Pesan Massal Pelanggan & Calon Pelanggan'}
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Kirim pesan teks maupun lampiran gambar, PDF, atau dokumen dengan jeda aman. Antrean berjalan di server sehingga tetap terkirim walau tab ditutup.
+            {isSuperAdmin
+              ? 'Kirim pesan teks maupun lampiran gambar, PDF, atau dokumen dengan jeda aman. Antrean berjalan di server sehingga tetap terkirim walau tab ditutup.'
+              : 'Kirim pesan teks maupun lampiran gambar, PDF, atau dokumen dengan jeda aman. Pengiriman berjalan otomatis di latar belakang walau halaman ditutup.'}
           </p>
         </div>
 
@@ -1370,7 +1374,15 @@ export const BroadcastTab: React.FC<BroadcastTabProps> = ({
                 <div className="rounded-2xl bg-blue-50/70 dark:bg-blue-950/35 border border-blue-200/80 dark:border-blue-800/70 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#1E2D7D] dark:text-blue-200">
                   <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
                   <p className="leading-relaxed">
-                    Broadcast akan masuk ke antrean server otomatis. <strong>Walaupun tab browser ditutup</strong>, pengiriman tetap berjalan sampai selesai dan dapat dipantau, dijeda (<strong>Pause</strong>), atau dibatalkan kapan saja di menu <strong>Riwayat Broadcast</strong>.
+                    {isSuperAdmin ? (
+                      <>
+                        Broadcast akan masuk ke antrean server otomatis. <strong>Walaupun tab browser ditutup</strong>, pengiriman tetap berjalan sampai selesai dan dapat dipantau, dijeda (<strong>Pause</strong>), atau dibatalkan kapan saja di menu <strong>Riwayat Broadcast</strong>.
+                      </>
+                    ) : (
+                      <>
+                        Pesan akan masuk ke antrean otomatis. <strong>Walaupun halaman ditutup</strong>, pengiriman tetap berjalan sampai selesai dan dapat dipantau, dijeda (<strong>Pause</strong>), atau dibatalkan kapan saja di menu <strong>Riwayat Broadcast</strong>.
+                      </>
+                    )}
                   </p>
                 </div>
 

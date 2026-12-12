@@ -40,20 +40,75 @@ function encodeSvgToDataUrl(svgText: string): string {
   return `data:image/svg+xml;base64,${btoa(binary)}`;
 }
 
+export interface WapiQrDebugInfo {
+  host?: string;
+  path?: string;
+  isInternalUrl?: boolean;
+  httpStatus?: number;
+  contentType?: string;
+  fetchError?: string;
+  dataKeys?: string[];
+}
+
+function formatQrFailureMessage(
+  reason: 'empty' | 'render' | 'invalid_img' | 'blocked_url' | 'unknown',
+  isSuperAdmin: boolean,
+  qrDebug?: WapiQrDebugInfo | null
+): string {
+  if (!isSuperAdmin) {
+    if (reason === 'empty') {
+      return 'QR Code belum tersedia saat ini. Silakan klik Muat Ulang QR atau gunakan tab Pairing Code.';
+    }
+    return 'QR Code sedang tidak dapat dimuat saat ini. Silakan klik Muat Ulang QR atau gunakan tab Pairing Code untuk menautkan WhatsApp.';
+  }
+
+  // Pesan diagnostik faktual khusus Super Admin
+  if (qrDebug?.isInternalUrl) {
+    return `Server WapiSender mengirim URL QR lokal internal (${qrDebug.host || 'localhost'}) yang tidak dapat diakses publik. Gunakan tab Pairing Code (terbukti langsung terhubung) atau scan langsung dari dashboard WapiSender.`;
+  }
+  if (qrDebug && (qrDebug.httpStatus || qrDebug.fetchError)) {
+    const detail = qrDebug.httpStatus
+      ? `HTTP ${qrDebug.httpStatus}${qrDebug.contentType ? ` · ${qrDebug.contentType}` : ''}`
+      : qrDebug.fetchError;
+    return `Gambar QR dari ${qrDebug.host || 'WapiSender'} gagal diambil (${detail}). Gunakan tab Pairing Code atau klik Muat Ulang QR.`;
+  }
+  if (reason === 'empty') {
+    const keysHint =
+      qrDebug?.dataKeys && qrDebug.dataKeys.length > 0 ? ` (field: ${qrDebug.dataKeys.join(', ')})` : '';
+    return `Kode QR belum tersedia dari WapiSender${keysHint}. Silakan klik Muat Ulang QR atau gunakan tab Pairing Code.`;
+  }
+  if (reason === 'blocked_url') {
+    return 'URL gambar QR dari WapiSender tidak dapat dimuat langsung (diblokir CORS/Hotlink atau sudah kedaluwarsa). Silakan gunakan tab Pairing Code atau scan dari dashboard WapiSender.';
+  }
+  if (reason === 'invalid_img') {
+    return 'Gambar QR dari WapiSender tidak valid atau kedaluwarsa. Klik Muat Ulang QR atau gunakan tab Pairing Code.';
+  }
+  if (reason === 'render') {
+    return 'Gagal merender kode QR. Silakan klik Muat Ulang QR atau gunakan tab Pairing Code.';
+  }
+  return 'Format QR Code dari WapiSender tidak dikenali. Silakan gunakan tab Pairing Code.';
+}
+
 /**
- * Mengubah payload QR dari WapiSender (teks QR mentah, data URI, base64 tanpa prefix,
+ * Mengubah payload QR WhatsApp (teks QR mentah, data URI, base64 tanpa prefix,
  * SVG, maupun URL gambar) menjadi Data URL gambar yang terjamin valid & dapat ditampilkan di <img>.
  */
 export async function resolveQrImageDataUrl(
   rawCode: string,
-  qrType?: 'text' | 'image'
+  qrType?: 'text' | 'image',
+  options?: { isSuperAdmin?: boolean; qrDebug?: WapiQrDebugInfo | null }
 ): Promise<{ dataUrl: string; error?: string }> {
+  const isSuperAdmin = Boolean(options?.isSuperAdmin);
+  const qrDebug = options?.qrDebug || null;
   const cleaned = String(rawCode || '')
     .trim()
     .replace(/\\\//g, '/');
 
   if (!cleaned) {
-    return { dataUrl: '', error: 'Kode QR belum tersedia dari WapiSender.' };
+    return {
+      dataUrl: '',
+      error: formatQrFailureMessage('empty', isSuperAdmin, qrDebug),
+    };
   }
 
   // 1. Jika backend menandai sebagai teks QR mentah, langsung render lokal via QRCode canvas
@@ -62,7 +117,10 @@ export async function resolveQrImageDataUrl(
       const dataUrl = await renderQrCanvasDataUrl(cleaned);
       return { dataUrl };
     } catch {
-      return { dataUrl: '', error: 'Gagal merender kode QR dari teks WapiSender.' };
+      return {
+        dataUrl: '',
+        error: formatQrFailureMessage('render', isSuperAdmin, qrDebug),
+      };
     }
   }
 
@@ -113,7 +171,7 @@ export async function resolveQrImageDataUrl(
     if (ok) return { dataUrl: candidateImg };
     return {
       dataUrl: '',
-      error: 'Gambar QR dari WapiSender tidak valid atau kedaluwarsa. Klik Muat Ulang QR atau gunakan Pairing Code.',
+      error: formatQrFailureMessage('invalid_img', isSuperAdmin, qrDebug),
     };
   }
 
@@ -121,8 +179,12 @@ export async function resolveQrImageDataUrl(
   if (/^https?:\/\//i.test(cleaned)) {
     try {
       const parsedUrl = new URL(cleaned);
-      const qrDataParam = parsedUrl.searchParams.get('data') || parsedUrl.searchParams.get('chl');
-      if (qrDataParam && qrDataParam.length < 1500) {
+      const qrDataParam =
+        parsedUrl.searchParams.get('data') ||
+        parsedUrl.searchParams.get('chl') ||
+        parsedUrl.searchParams.get('qr') ||
+        parsedUrl.searchParams.get('text');
+      if (qrDataParam && qrDataParam.length < 1500 && !/^https?:\/\//i.test(qrDataParam)) {
         const dataUrl = await renderQrCanvasDataUrl(qrDataParam);
         return { dataUrl };
       }
@@ -134,8 +196,7 @@ export async function resolveQrImageDataUrl(
     if (ok) return { dataUrl: cleaned };
     return {
       dataUrl: '',
-      error:
-        'Gambar QR dari URL WapiSender diblokir browser. Pastikan Code.gs terbaru sudah di-deploy (New version), lalu klik Muat Ulang QR atau gunakan tab Pairing Code.',
+      error: formatQrFailureMessage('blocked_url', isSuperAdmin, qrDebug),
     };
   }
 
@@ -146,7 +207,7 @@ export async function resolveQrImageDataUrl(
   } catch {
     return {
       dataUrl: '',
-      error: 'Format QR Code dari WapiSender tidak dikenali. Silakan gunakan tab Pairing Code.',
+      error: formatQrFailureMessage('unknown', isSuperAdmin, qrDebug),
     };
   }
 }

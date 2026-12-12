@@ -1317,6 +1317,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <WhatsAppStatusBanner
                     status={waConnectionState}
                     deviceLabel={waStatusData?.device?.name || waStatusData?.device?.unique_id}
+                    isSuperAdmin={isSuperAdmin}
                     onOpenConnect={() => switchTab('whatsapp_connect')}
                     onRecheck={() => void checkWaConnection()}
                   />

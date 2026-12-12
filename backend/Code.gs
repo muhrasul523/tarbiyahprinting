@@ -3276,7 +3276,7 @@ function handleWapiDeviceStatus_(data, session) {
     throw new Error(
       isSuper
         ? 'API Key WapiSender wajib diisi terlebih dahulu.'
-        : 'Koneksi WapiSender belum dikonfigurasi oleh Super Admin di menu Pengaturan.'
+        : 'Koneksi WhatsApp belum diaktifkan oleh Super Admin.'
     );
   }
 
@@ -3285,7 +3285,11 @@ function handleWapiDeviceStatus_(data, session) {
     : { ok: false, message: '', parsed: null };
   var deviceRes = cfg.deviceKey
     ? callWapiApi_(cfg.baseUrl, '/device/info', { api_key: cfg.apiKey, device_key: cfg.deviceKey })
-    : { ok: false, message: 'Device Key belum diisi.', parsed: null };
+    : {
+        ok: false,
+        message: isSuper ? 'Device Key belum diisi.' : 'Koneksi WhatsApp belum diaktifkan oleh Super Admin.',
+        parsed: null
+      };
 
   var rawDevice = (deviceRes.ok && deviceRes.parsed && deviceRes.parsed.data) ? deviceRes.parsed.data : null;
   var liveConnected = isWapiDeviceConnectedRaw_(rawDevice);
@@ -3337,20 +3341,61 @@ function handleWapiDeviceStatus_(data, session) {
     profile: (isSuper && profileRes.ok && profileRes.parsed && profileRes.parsed.data) ? profileRes.parsed.data : null,
     profileError: isSuper ? (profileRes.ok ? '' : profileRes.message) : '',
     device: safeDevice,
-    deviceError: (deviceRes.ok || liveConnected) ? '' : deviceRes.message
+    deviceError: (deviceRes.ok || liveConnected)
+      ? ''
+      : (isSuper ? deviceRes.message : 'Status koneksi WhatsApp belum tersambung.')
   };
+}
+
+function isWaQrTokenString_(s) {
+  if (typeof s !== 'string') return false;
+  var t = s.trim();
+  if (t.length < 20 || t.length > 1500) return false;
+  if (/^https?:\/\//i.test(t) || t.indexOf('data:') === 0) return false;
+  return (t.indexOf('2@') === 0 || t.indexOf('1@') === 0) && t.split(',').length >= 3;
+}
+
+function findRawWaQrToken_(obj, depth) {
+  if (!obj || depth > 4) return '';
+  if (typeof obj === 'string') {
+    var trimmed = obj.trim();
+    if (isWaQrTokenString_(trimmed)) return trimmed;
+    var embedded = trimmed.match(/([12]@[A-Za-z0-9+\/=_\-]+,[A-Za-z0-9+\/=_\-]+,[A-Za-z0-9+\/=_\-]+(?:,[A-Za-z0-9+\/=_\-]+)*)/);
+    if (embedded && embedded[1]) return embedded[1];
+    return '';
+  }
+  if (typeof obj !== 'object') return '';
+  if (Array.isArray(obj)) {
+    for (var i = 0; i < obj.length; i++) {
+      var foundArr = findRawWaQrToken_(obj[i], depth + 1);
+      if (foundArr) return foundArr;
+    }
+    return '';
+  }
+  var keys = Object.keys(obj);
+  for (var k = 0; k < keys.length; k++) {
+    var foundObj = findRawWaQrToken_(obj[keys[k]], depth + 1);
+    if (foundObj) return foundObj;
+  }
+  return '';
 }
 
 function resolveQrCandidateFromObject_(obj) {
   if (!obj) return { value: '', isRawText: false };
   if (typeof obj === 'string') {
     var trimmed = obj.trim();
-    return { value: trimmed, isRawText: false };
+    return { value: trimmed, isRawText: isWaQrTokenString_(trimmed) };
   }
   if (typeof obj !== 'object') return { value: '', isRawText: false };
 
+  // Prioritas 0: cari token QR mentah WhatsApp (2@... / 1@...) di seluruh field objek
+  var rawWaToken = findRawWaQrToken_(obj, 0);
+  if (rawWaToken) {
+    return { value: rawWaToken, isRawText: true };
+  }
+
   // Prioritas 1: field teks QR mentah (paling tajam jika dirender langsung di browser)
-  var rawTextKeys = ['qr_raw', 'raw_qr', 'qr_string', 'qrString', 'qr_text', 'qrText', 'code', 'qr', 'qr_code', 'qrCode', 'qrcode'];
+  var rawTextKeys = ['qr_raw', 'raw_qr', 'qr_string', 'qrString', 'qr_text', 'qrText', 'raw', 'string', 'code', 'qr', 'qr_code', 'qrCode', 'qrcode'];
   for (var i = 0; i < rawTextKeys.length; i++) {
     var v = obj[rawTextKeys[i]];
     if (typeof v === 'string') {
@@ -3390,36 +3435,112 @@ function resolveQrCandidateFromObject_(obj) {
   return { value: '', isRawText: false };
 }
 
+function isInternalHost_(host) {
+  var h = String(host || '').toLowerCase().trim();
+  if (!h) return false;
+  return (
+    h === 'localhost' ||
+    h === '0.0.0.0' ||
+    h === '::1' ||
+    h.indexOf('127.') === 0 ||
+    h.indexOf('10.') === 0 ||
+    h.indexOf('192.168.') === 0 ||
+    h.indexOf('169.254.') === 0 ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
+  );
+}
+
+function tryExtractQrFromHttpResponse_(imgResp, sourceUrl, cfg) {
+  var imgCode = imgResp.getResponseCode();
+  var blob = imgResp.getBlob();
+  var contentType = String(blob.getContentType() || '').toLowerCase();
+  var cleanMime = contentType.split(';')[0].trim();
+
+  if (imgCode < 200 || imgCode >= 300) {
+    return { ok: false, httpStatus: imgCode, contentType: cleanMime };
+  }
+
+  var bytes = blob.getBytes();
+  var isPng = bytes.length > 8 && (bytes[0] & 255) === 137 && (bytes[1] & 255) === 80 && (bytes[2] & 255) === 78 && (bytes[3] & 255) === 71;
+  var isJpg = bytes.length > 4 && (bytes[0] & 255) === 255 && (bytes[1] & 255) === 216;
+  var isGif = bytes.length > 6 && (bytes[0] & 255) === 71 && (bytes[1] & 255) === 73 && (bytes[2] & 255) === 70;
+  var isWebp = bytes.length > 12 && (bytes[0] & 255) === 82 && (bytes[1] & 255) === 73 && (bytes[2] & 255) === 70 && (bytes[3] & 255) === 70;
+
+  if (isPng || isJpg || isGif || isWebp || (cleanMime.indexOf('image/') === 0 && cleanMime !== 'image/svg+xml' && bytes.length > 100)) {
+    var finalMime = isPng
+      ? 'image/png'
+      : (isJpg ? 'image/jpeg' : (isGif ? 'image/gif' : (isWebp ? 'image/webp' : (cleanMime || 'image/png'))));
+    return {
+      ok: true,
+      code: 'data:' + finalMime + ';base64,' + Utilities.base64Encode(bytes),
+      qrType: 'image'
+    };
+  }
+
+  var textBody = String(imgResp.getContentText() || '').trim();
+  if (textBody.indexOf('<svg') === 0 || textBody.indexOf('<?xml') === 0) {
+    return {
+      ok: true,
+      code: 'data:image/svg+xml;base64,' + Utilities.base64Encode(Utilities.newBlob(textBody, 'image/svg+xml').getBytes()),
+      qrType: 'image'
+    };
+  }
+
+  var inlineDataImg = textBody.match(/data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);base64,[A-Za-z0-9+\/=\r\n]+/i);
+  if (inlineDataImg && inlineDataImg[0]) {
+    var compactUri = inlineDataImg[0].replace(/\s+/g, '');
+    return { ok: true, code: compactUri, qrType: 'image' };
+  }
+
+  var embeddedToken = findRawWaQrToken_(textBody, 0);
+  if (embeddedToken) {
+    return { ok: true, code: embeddedToken, qrType: 'text' };
+  }
+
+  var nestedJson = safeJsonParse_(textBody, null);
+  if (nestedJson) {
+    var innerCand = resolveQrCandidateFromObject_(nestedJson.data || nestedJson);
+    if (innerCand.value && innerCand.value !== sourceUrl) {
+      var innerNorm = normalizeWapiQrPayload_(innerCand.value, innerCand.isRawText, cfg);
+      if (innerNorm.code) {
+        return { ok: true, code: innerNorm.code, qrType: innerNorm.qrType };
+      }
+    }
+  }
+
+  return { ok: false, httpStatus: imgCode, contentType: cleanMime || 'unknown' };
+}
+
 function normalizeWapiQrPayload_(rawValue, isRawText, cfg) {
   var val = String(rawValue || '').trim().replace(/\\\//g, '/');
-  if (!val) return { code: '', qrType: 'text' };
+  if (!val) return { code: '', qrType: 'text', qrDebug: null };
 
   if (isRawText) {
-    return { code: val, qrType: 'text' };
+    return { code: val, qrType: 'text', qrDebug: null };
   }
 
   // Raw inline SVG XML
   if (val.indexOf('<svg') === 0 || val.indexOf('<?xml') === 0) {
     var svgB64 = Utilities.base64Encode(Utilities.newBlob(val, 'image/svg+xml').getBytes());
-    return { code: 'data:image/svg+xml;base64,' + svgB64, qrType: 'image' };
+    return { code: 'data:image/svg+xml;base64,' + svgB64, qrType: 'image', qrDebug: null };
   }
 
   // Raw base64 gambar tanpa prefix data:image/...
   var compactNoSpace = val.replace(/\s+/g, '');
   if (compactNoSpace.indexOf('iVBORw0KGgo') === 0) {
-    return { code: 'data:image/png;base64,' + compactNoSpace, qrType: 'image' };
+    return { code: 'data:image/png;base64,' + compactNoSpace, qrType: 'image', qrDebug: null };
   }
   if (compactNoSpace.indexOf('/9j/') === 0) {
-    return { code: 'data:image/jpeg;base64,' + compactNoSpace, qrType: 'image' };
+    return { code: 'data:image/jpeg;base64,' + compactNoSpace, qrType: 'image', qrDebug: null };
   }
   if (compactNoSpace.indexOf('PHN2Zy') === 0 || compactNoSpace.indexOf('PD94bWw') === 0) {
-    return { code: 'data:image/svg+xml;base64,' + compactNoSpace, qrType: 'image' };
+    return { code: 'data:image/svg+xml;base64,' + compactNoSpace, qrType: 'image', qrDebug: null };
   }
   if (compactNoSpace.indexOf('R0lGOD') === 0) {
-    return { code: 'data:image/gif;base64,' + compactNoSpace, qrType: 'image' };
+    return { code: 'data:image/gif;base64,' + compactNoSpace, qrType: 'image', qrDebug: null };
   }
   if (compactNoSpace.indexOf('UklGR') === 0) {
-    return { code: 'data:image/webp;base64,' + compactNoSpace, qrType: 'image' };
+    return { code: 'data:image/webp;base64,' + compactNoSpace, qrType: 'image', qrDebug: null };
   }
 
   // Data URI gambar
@@ -3430,102 +3551,116 @@ function normalizeWapiQrPayload_(rawValue, isRawText, cfg) {
       var body = val.slice(commaIdx + 1).trim();
       // Beberapa gateway secara tidak sengaja menempelkan teks QR mentah setelah prefix base64
       if (body.indexOf('2@') === 0 || body.indexOf('1@') === 0) {
-        return { code: body, qrType: 'text' };
+        return { code: body, qrType: 'text', qrDebug: null };
       }
       if (header.toLowerCase().indexOf('svg+xml') !== -1 && header.toLowerCase().indexOf(';base64') === -1) {
         var decodedSvg = body.indexOf('<svg') === 0 ? body : decodeURIComponent(body);
         var encodedSvg = Utilities.base64Encode(Utilities.newBlob(decodedSvg, 'image/svg+xml').getBytes());
-        return { code: 'data:image/svg+xml;base64,' + encodedSvg, qrType: 'image' };
+        return { code: 'data:image/svg+xml;base64,' + encodedSvg, qrType: 'image', qrDebug: null };
       }
       var cleanBody = body.replace(/\s+/g, '');
-      return { code: header + ',' + cleanBody, qrType: 'image' };
+      return { code: header + ',' + cleanBody, qrType: 'image', qrDebug: null };
     }
-    return { code: val, qrType: 'image' };
+    return { code: val, qrType: 'image', qrDebug: null };
   }
 
+  var baseOriginMatch = cfg && cfg.baseUrl ? String(cfg.baseUrl).match(/^(https?:\/\/[^\/]+)/i) : null;
+  var baseOrigin = (baseOriginMatch && baseOriginMatch[1]) ? baseOriginMatch[1] : 'https://wapisender.id';
+
   // Path relatif dari host WapiSender (misal /storage/qr/xxx.png atau /statics/qrcode/xxx.png)
-  if (val.indexOf('/') === 0 && cfg && cfg.baseUrl) {
-    var originMatch = String(cfg.baseUrl).match(/^(https?:\/\/[^\/]+)/i);
-    if (originMatch && originMatch[1]) {
-      val = originMatch[1] + val;
-    }
+  if (val.indexOf('/') === 0) {
+    val = baseOrigin + val;
   }
 
   // URL HTTP/HTTPS: ekstrak query ?data=... jika generator QR, atau ambil gambarnya server-side via UrlFetchApp
   if (/^https?:\/\//i.test(val)) {
-    var dataParamMatch = val.match(/[?&]data=([^&#]+)/i);
+    var dataParamMatch = val.match(/[?&](?:data|chl|qr|text)=([^&#]+)/i);
     if (dataParamMatch && dataParamMatch[1]) {
       try {
         var extracted = decodeURIComponent(dataParamMatch[1].replace(/\+/g, ' '));
-        if (extracted && extracted.length < 1500) {
-          return { code: extracted, qrType: 'text' };
+        if (extracted && extracted.length < 1500 && !/^https?:\/\//i.test(extracted)) {
+          return { code: extracted, qrType: 'text', qrDebug: null };
         }
       } catch (e) {
         // Lanjut ambil langsung lewat UrlFetchApp
       }
     }
 
-    try {
-      var fetchHeaders = {};
-      if (cfg && cfg.apiKey) {
-        fetchHeaders['Authorization'] = 'Bearer ' + cfg.apiKey;
-        fetchHeaders['X-API-Key'] = cfg.apiKey;
+    var urlParts = val.match(/^(https?):\/\/([^\/:?#]+)(?::\d+)?(\/[^?#]*)?/i);
+    var urlHost = urlParts ? urlParts[2] : '';
+    var urlPath = (urlParts && urlParts[3]) ? urlParts[3] : '/';
+    var isInternal = isInternalHost_(urlHost);
+
+    var candidateUrls = [];
+    if (isInternal) {
+      // Beberapa engine Go-WhatsApp mengembalikan http://localhost:xxxx/statics/qrcode/...
+      // Coba akses path yang sama melalui host publik WapiSender
+      candidateUrls.push(baseOrigin + urlPath);
+      if (urlPath.indexOf('/api/') !== 0) {
+        candidateUrls.push(baseOrigin + '/api' + urlPath);
       }
-      var imgResp = UrlFetchApp.fetch(val, {
-        method: 'get',
-        headers: fetchHeaders,
-        followRedirects: true,
-        muteHttpExceptions: true
-      });
-      var imgCode = imgResp.getResponseCode();
-      if (imgCode < 200 || imgCode >= 300) {
-        // Coba ulang tanpa header Authorization (untuk URL publik S3/CDN yang menolak Bearer)
-        imgResp = UrlFetchApp.fetch(val, {
-          method: 'get',
-          followRedirects: true,
-          muteHttpExceptions: true
-        });
-        imgCode = imgResp.getResponseCode();
+    } else {
+      candidateUrls.push(val);
+      if (/^http:\/\//i.test(val)) {
+        candidateUrls.push(val.replace(/^http:\/\//i, 'https://'));
       }
-      if (imgCode >= 200 && imgCode < 300) {
-        var blob = imgResp.getBlob();
-        var contentType = String(blob.getContentType() || '').toLowerCase();
-        var bytes = blob.getBytes();
-        var isPng = bytes.length > 8 && (bytes[0] & 255) === 137 && (bytes[1] & 255) === 80 && (bytes[2] & 255) === 78 && (bytes[3] & 255) === 71;
-        var isJpg = bytes.length > 4 && (bytes[0] & 255) === 255 && (bytes[1] & 255) === 216;
-        var isWebp = bytes.length > 12 && (bytes[0] & 255) === 82 && (bytes[1] & 255) === 73 && (bytes[2] & 255) === 70 && (bytes[3] & 255) === 70;
-        if (contentType.indexOf('image/') === 0 || isPng || isJpg || isWebp) {
-          var finalMime = isPng ? 'image/png' : (isJpg ? 'image/jpeg' : (isWebp ? 'image/webp' : (contentType.split(';')[0] || 'image/png')));
-          return {
-            code: 'data:' + finalMime + ';base64,' + Utilities.base64Encode(bytes),
-            qrType: 'image'
-          };
-        }
-        var textBody = String(imgResp.getContentText() || '').trim();
-        if (textBody.indexOf('<svg') === 0 || textBody.indexOf('<?xml') === 0) {
-          return {
-            code: 'data:image/svg+xml;base64,' + Utilities.base64Encode(Utilities.newBlob(textBody, 'image/svg+xml').getBytes()),
-            qrType: 'image'
-          };
-        }
-        if (textBody.indexOf('data:image/') === 0) {
-          return normalizeWapiQrPayload_(textBody, false, cfg);
-        }
-        var nestedJson = safeJsonParse_(textBody, null);
-        if (nestedJson) {
-          var innerCand = resolveQrCandidateFromObject_(nestedJson.data || nestedJson);
-          if (innerCand.value && innerCand.value !== val) {
-            return normalizeWapiQrPayload_(innerCand.value, innerCand.isRawText, cfg);
-          }
-        }
-      }
-    } catch (fetchErr) {
-      // Tetap lanjutkan fallback di bawah
     }
-    return { code: val, qrType: 'image' };
+
+    var lastStatus = 0;
+    var lastMime = '';
+    var lastErr = '';
+
+    for (var uIdx = 0; uIdx < candidateUrls.length; uIdx++) {
+      var targetUrl = candidateUrls[uIdx];
+      var headerVariants = [
+        {
+          Accept: 'image/png,image/webp,image/svg+xml,image/*;q=0.9,*/*;q=0.8',
+          Referer: baseOrigin + '/'
+        }
+      ];
+      if (cfg && cfg.apiKey) {
+        headerVariants.push({
+          Accept: 'image/png,image/webp,image/svg+xml,image/*;q=0.9,*/*;q=0.8',
+          Authorization: 'Bearer ' + cfg.apiKey,
+          'X-API-Key': cfg.apiKey
+        });
+      }
+
+      for (var hIdx = 0; hIdx < headerVariants.length; hIdx++) {
+        try {
+          var imgResp = UrlFetchApp.fetch(targetUrl, {
+            method: 'get',
+            headers: headerVariants[hIdx],
+            followRedirects: true,
+            muteHttpExceptions: true
+          });
+          var extractedImg = tryExtractQrFromHttpResponse_(imgResp, targetUrl, cfg);
+          if (extractedImg.ok) {
+            return { code: extractedImg.code, qrType: extractedImg.qrType, qrDebug: null };
+          }
+          lastStatus = extractedImg.httpStatus || lastStatus;
+          lastMime = extractedImg.contentType || lastMime;
+        } catch (fetchErr) {
+          lastErr = String(fetchErr && fetchErr.message ? fetchErr.message : fetchErr).slice(0, 120);
+        }
+      }
+    }
+
+    return {
+      code: isInternal ? '' : val,
+      qrType: 'image',
+      qrDebug: {
+        host: urlHost,
+        path: urlPath.slice(0, 80),
+        isInternalUrl: isInternal,
+        httpStatus: lastStatus,
+        contentType: lastMime,
+        fetchError: lastErr
+      }
+    };
   }
 
-  return { code: val, qrType: 'text' };
+  return { code: val, qrType: 'text', qrDebug: null };
 }
 
 function handleWapiConnectQr_(data, session) {
@@ -3537,7 +3672,7 @@ function handleWapiConnectQr_(data, session) {
     throw new Error(
       isSuper
         ? 'Isi API Key dan Device Key WapiSender terlebih dahulu.'
-        : 'API Key & Device Key WapiSender belum diatur oleh Super Admin.'
+        : 'Koneksi WhatsApp belum diaktifkan oleh Super Admin.'
     );
   }
   var res = callWapiApi_(cfg.baseUrl, '/device/connect', {
@@ -3560,15 +3695,25 @@ function handleWapiConnectQr_(data, session) {
       message: 'Perangkat WhatsApp sudah terhubung dan aktif.'
     };
   }
-  if (!res.ok) throw new Error(res.message || 'Gagal meminta QR Code WapiSender.');
+  if (!res.ok) {
+    throw new Error(
+      isSuper
+        ? (res.message || 'Gagal meminta QR Code WapiSender.')
+        : 'QR Code sedang tidak tersedia saat ini. Silakan coba lagi atau gunakan Pairing Code.'
+    );
+  }
   var parsed = res.parsed || {};
   var rawData = parsed ? parsed.data : null;
   var d = (rawData && typeof rawData === 'object') ? rawData : {};
   var alreadyConnected = isWapiDeviceConnectedRaw_(d) || isWapiDeviceConnectedRaw_(parsed);
 
-  var cand = (typeof rawData === 'string' && rawData.trim())
-    ? { value: rawData.trim(), isRawText: false }
-    : resolveQrCandidateFromObject_(d);
+  // Prioritaskan pencarian token QR mentah WhatsApp (2@... / 1@...) di seluruh payload
+  var rawWaToken = findRawWaQrToken_(parsed, 0);
+  var cand = rawWaToken
+    ? { value: rawWaToken, isRawText: true }
+    : (typeof rawData === 'string' && rawData.trim())
+      ? { value: rawData.trim(), isRawText: isWaQrTokenString_(rawData.trim()) }
+      : resolveQrCandidateFromObject_(d);
   if (!cand.value) {
     cand = resolveQrCandidateFromObject_(parsed);
   }
@@ -3579,13 +3724,23 @@ function handleWapiConnectQr_(data, session) {
     ? (rawDuration <= 300 ? rawDuration * 1000 : rawDuration)
     : 30000;
 
+  var safeDebug = null;
+  if (isSuper && (normalizedQr.qrDebug || !normalizedQr.code)) {
+    safeDebug = Object.assign({}, normalizedQr.qrDebug || {}, {
+      dataKeys: Object.keys(d || {}).slice(0, 12)
+    });
+  }
+
   return {
     ok: true,
     code: normalizedQr.code,
     qrType: normalizedQr.qrType,
     alreadyConnected: alreadyConnected,
     duration: durationMs,
-    message: res.message || (alreadyConnected ? 'Perangkat sudah terhubung ke WhatsApp.' : 'QR Code siap dipindai.')
+    qrDebug: safeDebug,
+    message: isSuper
+      ? (res.message || (alreadyConnected ? 'Perangkat sudah terhubung ke WhatsApp.' : 'QR Code siap dipindai.'))
+      : (alreadyConnected ? 'Perangkat sudah terhubung ke WhatsApp.' : 'QR Code siap dipindai.')
   };
 }
 
@@ -3598,7 +3753,7 @@ function handleWapiPairCode_(data, session) {
     throw new Error(
       isSuper
         ? 'Isi API Key dan Device Key WapiSender terlebih dahulu.'
-        : 'API Key & Device Key WapiSender belum diatur oleh Super Admin.'
+        : 'Koneksi WhatsApp belum diaktifkan oleh Super Admin.'
     );
   }
   var phoneCheck = validateIndonesianMobile_(data.phone || '');
@@ -3609,13 +3764,19 @@ function handleWapiPairCode_(data, session) {
     device_key: cfg.deviceKey,
     phone: phoneCheck.normalized
   });
-  if (!res.ok) throw new Error(res.message || 'Gagal meminta Pairing Code WapiSender.');
+  if (!res.ok) {
+    throw new Error(
+      isSuper
+        ? (res.message || 'Gagal meminta Pairing Code WapiSender.')
+        : 'Gagal membuat Pairing Code WhatsApp. Silakan periksa nomor HP lalu coba lagi.'
+    );
+  }
   var d = (res.parsed && res.parsed.data) ? res.parsed.data : {};
   return {
     ok: true,
     code: String(d.code || d.pairing_code || d.pairingCode || ''),
     phone: phoneCheck.normalized,
-    message: res.message
+    message: isSuper ? res.message : 'Kode Pairing berhasil dibuat.'
   };
 }
 

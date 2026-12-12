@@ -169,7 +169,10 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
         onNotify('Perangkat WhatsApp Anda sudah terhubung dan aktif!');
         return;
       }
-      const resolved = await resolveQrImageDataUrl(res.code, res.qrType);
+      const resolved = await resolveQrImageDataUrl(res.code, res.qrType, {
+        isSuperAdmin,
+        qrDebug: res.qrDebug,
+      });
       if (!resolved.dataUrl) {
         setQrImageUrl('');
         setQrErrorText(
@@ -182,7 +185,12 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
       setQrExpiresAt(Date.now() + normalizeQrDurationMs(res.duration));
       onNotify('QR Code siap dipindai menggunakan WhatsApp di HP Admin.');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal meminta QR Code WapiSender.';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : isSuperAdmin
+            ? 'Gagal meminta QR Code WapiSender.'
+            : 'Gagal memuat QR Code WhatsApp. Silakan coba lagi atau gunakan Pairing Code.';
       if (isAlreadyConnectedMessage(msg)) {
         markConnectedLocally();
         onNotify('Perangkat WhatsApp Anda sudah terhubung dan aktif!');
@@ -210,10 +218,18 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
         setPairCode(res.code);
         onNotify('Kode Pairing berhasil dibuat. Masukkan di menu Tautkan dengan Nomor Telepon di WhatsApp HP.');
       } else {
-        onNotify(res.message || 'Kode Pairing belum diterima dari WapiSender.', 'error');
+        onNotify(
+          res.message || (isSuperAdmin ? 'Kode Pairing belum diterima dari WapiSender.' : 'Kode Pairing belum diterima. Silakan coba lagi.'),
+          'error'
+        );
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal meminta Pairing Code WapiSender.';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : isSuperAdmin
+            ? 'Gagal meminta Pairing Code WapiSender.'
+            : 'Gagal membuat Pairing Code WhatsApp. Silakan coba lagi.';
       if (isAlreadyConnectedMessage(msg)) {
         markConnectedLocally();
         onNotify('Perangkat WhatsApp Anda sudah terhubung dan aktif!');
@@ -261,7 +277,15 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
         <div>
           <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Koneksi WhatsApp</h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Hubungkan nomor WhatsApp toko ke WapiSender melalui <strong>Scan QR Code</strong> atau <strong>Pairing Code</strong> agar Broadcast, Nota otomatis, dan Live Chat dapat digunakan.
+            {isSuperAdmin ? (
+              <>
+                Hubungkan nomor WhatsApp toko ke WapiSender melalui <strong>Scan QR Code</strong> atau <strong>Pairing Code</strong> agar Broadcast, Nota otomatis, dan Live Chat dapat digunakan.
+              </>
+            ) : (
+              <>
+                Hubungkan nomor WhatsApp toko melalui <strong>Scan QR Code</strong> atau <strong>Pairing Code</strong> agar kirim pesan massal, nota otomatis, dan chat pelanggan berjalan lancar.
+              </>
+            )}
           </p>
         </div>
 
@@ -344,7 +368,9 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
                 {isConnected
                   ? 'WhatsApp Tersambung & Aktif'
                   : !isConfigured
-                    ? 'Gateway WapiSender Belum Diatur'
+                    ? isSuperAdmin
+                      ? 'Gateway WapiSender Belum Diatur'
+                      : 'Layanan WhatsApp Belum Aktif'
                     : 'WhatsApp Belum Tersambung'}
               </p>
               <span
@@ -355,7 +381,7 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
                 }`}
               >
                 <span className={`h-1.5 w-1.5 rounded-full ${isConnected ? 'bg-white' : 'bg-amber-600'}`} />
-                {isConnected ? 'Online' : statusData?.device?.status || 'Offline'}
+                {isConnected ? 'Online' : isSuperAdmin ? statusData?.device?.status || 'Offline' : 'Belum Tersambung'}
               </span>
             </div>
             <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
@@ -370,7 +396,9 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
                   )}
                 </span>
               ) : !isConfigured ? (
-                'Super Admin perlu mengisi API Key dan Device Key WapiSender di menu Pengaturan terlebih dahulu.'
+                isSuperAdmin
+                  ? 'Super Admin perlu mengisi API Key dan Device Key WapiSender di menu Pengaturan terlebih dahulu.'
+                  : 'Koneksi WhatsApp belum diaktifkan oleh Super Admin. Hubungi Super Admin terlebih dahulu.'
               ) : (
                 'Pilih metode Scan QR Code atau Pairing Code di bawah untuk menghubungkan WhatsApp toko sekarang.'
               )}
@@ -456,7 +484,9 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
                         onError={() => {
                           setQrImageUrl('');
                           setQrErrorText(
-                            'Gambar QR gagal dimuat oleh browser. Pastikan Code.gs terbaru sudah di-deploy (New version), lalu coba Muat Ulang QR atau gunakan Pairing Code.'
+                            isSuperAdmin
+                              ? 'Gambar QR gagal dimuat langsung. Silakan klik Muat Ulang QR atau gunakan tab Pairing Code.'
+                              : 'QR Code sedang tidak dapat ditampilkan. Silakan klik Muat Ulang QR atau gunakan tab Pairing Code.'
                           );
                         }}
                         className="h-52 w-52 object-contain"

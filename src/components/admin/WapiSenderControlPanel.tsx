@@ -208,7 +208,10 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
         onNotify('Perangkat WhatsApp Anda sudah terhubung ke WapiSender.');
         return;
       }
-      const resolved = await resolveQrImageDataUrl(res.code, res.qrType);
+      const resolved = await resolveQrImageDataUrl(res.code, res.qrType, {
+        isSuperAdmin: true,
+        qrDebug: res.qrDebug,
+      });
       if (!resolved.dataUrl) {
         setQrImageUrl('');
         setQrErrorText(
@@ -579,7 +582,7 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
                         onError={() => {
                           setQrImageUrl('');
                           setQrErrorText(
-                            'Gambar QR gagal dimuat. Pastikan Code.gs terbaru sudah di-deploy (New version), lalu klik Muat Ulang QR atau gunakan Pairing Code.'
+                            'Gambar QR gagal dimuat langsung dari URL WapiSender. Silakan klik Muat Ulang QR atau gunakan tab Pairing Code.'
                           );
                         }}
                         className="h-48 w-48 object-contain"

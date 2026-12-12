@@ -96,6 +96,7 @@ export const BroadcastHistoryTab: React.FC<BroadcastHistoryTabProps> = ({
   onNotify,
   onRefresh,
 }) => {
+  const isSuperAdmin = session.user.role === 'SUPER_ADMIN';
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED'>('ALL');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -186,7 +187,11 @@ export const BroadcastHistoryTab: React.FC<BroadcastHistoryTabProps> = ({
       if (res.job) {
         onJobsSync(jobs.map((j) => (j.id === job.id ? res.job : j)));
       }
-      onNotify(`Broadcast "${job.title}" dilanjutkan secara otomatis di server.`);
+      onNotify(
+        isSuperAdmin
+          ? `Broadcast "${job.title}" dilanjutkan secara otomatis di server.`
+          : `Pengiriman "${job.title}" dilanjutkan secara otomatis.`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal melanjutkan broadcast.', 'error');
       void syncJobs(true);
@@ -272,7 +277,9 @@ export const BroadcastHistoryTab: React.FC<BroadcastHistoryTabProps> = ({
             Riwayat &amp; Progres Broadcast
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Pantau antrean pengiriman WhatsApp secara real-time. Pengiriman berjalan otomatis di server sehingga tetap tersambung 100% walaupun tab browser ditutup.
+            {isSuperAdmin
+              ? 'Pantau antrean pengiriman WhatsApp secara real-time. Pengiriman berjalan otomatis di server sehingga tetap tersambung 100% walaupun tab browser ditutup.'
+              : 'Pantau perkembangan pengiriman pesan WhatsApp secara langsung. Pengiriman tetap berjalan otomatis walaupun halaman ditutup.'}
           </p>
         </div>
 
@@ -454,7 +461,11 @@ export const BroadcastHistoryTab: React.FC<BroadcastHistoryTabProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
                     <span className="inline-flex items-center gap-1.5">
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                      <span>Aman jika tab ditutup — server otomatis melanjutkan antrean sampai selesai.</span>
+                      <span>
+                        {isSuperAdmin
+                          ? 'Aman jika tab ditutup — server otomatis melanjutkan antrean sampai selesai.'
+                          : 'Aman jika halaman ditutup — pengiriman tetap berjalan otomatis sampai selesai.'}
+                      </span>
                     </span>
                     <button
                       type="button"
@@ -474,6 +485,7 @@ export const BroadcastHistoryTab: React.FC<BroadcastHistoryTabProps> = ({
                     <QueueDetailTable
                       items={detailItemsMap[job.id] || []}
                       loading={loadingDetailId === job.id}
+                      isSuperAdmin={isSuperAdmin}
                     />
                   )}
                 </div>
@@ -692,6 +704,7 @@ export const BroadcastHistoryTab: React.FC<BroadcastHistoryTabProps> = ({
                     <QueueDetailTable
                       items={detailItemsMap[job.id] || []}
                       loading={loadingDetailId === job.id}
+                      isSuperAdmin={isSuperAdmin}
                     />
                   )}
                 </div>
@@ -741,7 +754,11 @@ export const BroadcastHistoryTab: React.FC<BroadcastHistoryTabProps> = ({
   );
 };
 
-const QueueDetailTable: React.FC<{ items: BroadcastQueueItem[]; loading: boolean }> = ({ items, loading }) => {
+const QueueDetailTable: React.FC<{
+  items: BroadcastQueueItem[];
+  loading: boolean;
+  isSuperAdmin: boolean;
+}> = ({ items, loading, isSuperAdmin }) => {
   if (loading) {
     return (
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-4 flex items-center gap-2 text-xs text-slate-500">
@@ -806,7 +823,16 @@ const QueueDetailTable: React.FC<{ items: BroadcastQueueItem[]; loading: boolean
                 {item.sentAt ? formatDateTimeId(item.sentAt) : '-'}
               </td>
               <td className="py-2 px-3 text-[11px] text-slate-500 dark:text-slate-400">
-                {item.info || (item.status === 'SENT' ? 'Sukses via WapiSender' : '-')}
+                {(() => {
+                  const rawInfo = String(item.info || '').trim();
+                  if (!rawInfo) {
+                    return item.status === 'SENT' ? (isSuperAdmin ? 'Sukses via WapiSender' : 'Terkirim') : '-';
+                  }
+                  if (!isSuperAdmin && /wapisender|gateway|api key|device key|webhook|code\.gs/i.test(rawInfo)) {
+                    return item.status === 'SENT' ? 'Terkirim' : 'Gagal terkirim';
+                  }
+                  return rawInfo;
+                })()}
               </td>
             </tr>
           ))}
