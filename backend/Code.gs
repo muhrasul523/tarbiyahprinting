@@ -3227,6 +3227,46 @@ function dispatchWhatsAppViaGateway_(settingsMap, targetWa, message, mediaUrl, m
  * 7B. WAPISENDER DEVICE MANAGEMENT, VALIDATION & WEBHOOK HANDLER
  * ========================================================================== */
 
+function isWapiDeviceConnectedRaw_(dev) {
+  if (!dev || typeof dev !== 'object') return false;
+  if (
+    dev.is_connected === true ||
+    dev.connected === true ||
+    dev.online === true ||
+    dev.authenticated === true ||
+    dev.logged_in === true
+  ) {
+    return true;
+  }
+  var candidates = [
+    dev.status,
+    dev.connection_status,
+    dev.wa_status,
+    dev.whatsapp_status,
+    dev.state,
+    dev.live_status,
+    dev.device_status
+  ];
+  for (var i = 0; i < candidates.length; i++) {
+    var st = String(candidates[i] || '').toLowerCase().trim();
+    if (
+      st === 'connected' ||
+      st === 'open' ||
+      st === 'ready' ||
+      st === 'online' ||
+      st === 'authenticated' ||
+      st === 'active' ||
+      st === 'paired' ||
+      st === 'working' ||
+      st === 'logged_in' ||
+      st === 'scan_success'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function handleWapiDeviceStatus_(data, session) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var settingsMap = readSettingsMap_(ss.getSheetByName(TP_CONFIG.SHEETS.SETTINGS));
@@ -3248,23 +3288,56 @@ function handleWapiDeviceStatus_(data, session) {
     : { ok: false, message: 'Device Key belum diisi.', parsed: null };
 
   var rawDevice = (deviceRes.ok && deviceRes.parsed && deviceRes.parsed.data) ? deviceRes.parsed.data : null;
-  var safeDevice = rawDevice
-    ? (isSuper
-        ? rawDevice
-        : {
-            unique_id: rawDevice.unique_id || '',
-            name: rawDevice.name || 'WhatsApp Bisnis',
-            phone: rawDevice.phone || '',
-            status: rawDevice.status || 'disconnected'
-          })
-    : null;
+  var liveConnected = isWapiDeviceConnectedRaw_(rawDevice);
+
+  // Jika /device/info masih menampilkan status 'disconnected' (sering terjadi sesaat setelah Pairing Code),
+  // lakukan probe read-only ringan ke /device/groups (tidak mengirim pesan & tidak membuat sesi QR baru)
+  if (!liveConnected && cfg.deviceKey) {
+    try {
+      var groupsProbe = callWapiApi_(cfg.baseUrl, '/device/groups', {
+        api_key: cfg.apiKey,
+        device_key: cfg.deviceKey
+      });
+      if (groupsProbe.ok) {
+        liveConnected = true;
+      } else if (groupsProbe.statusCode === 404) {
+        var channelsProbe = callWapiApi_(cfg.baseUrl, '/device/channels', {
+          api_key: cfg.apiKey,
+          device_key: cfg.deviceKey
+        });
+        if (channelsProbe.ok) liveConnected = true;
+      }
+    } catch (probeErr) {
+      // Abaikan jika probe gagal, tetap gunakan status dari /device/info
+    }
+  }
+
+  var safeDevice = null;
+  if (rawDevice || liveConnected) {
+    var baseDev = rawDevice || { unique_id: cfg.deviceKey, name: 'WhatsApp Bisnis', phone: '', status: 'connected' };
+    var normalizedStatus = liveConnected ? 'connected' : String(baseDev.status || 'disconnected');
+    if (isSuper) {
+      safeDevice = Object.assign({}, baseDev, {
+        status: normalizedStatus,
+        is_connected: liveConnected
+      });
+    } else {
+      safeDevice = {
+        unique_id: baseDev.unique_id || '',
+        name: baseDev.name || 'WhatsApp Bisnis',
+        phone: baseDev.phone || '',
+        status: normalizedStatus,
+        is_connected: liveConnected
+      };
+    }
+  }
 
   return {
-    ok: profileRes.ok || deviceRes.ok,
+    ok: profileRes.ok || deviceRes.ok || liveConnected,
     profile: (isSuper && profileRes.ok && profileRes.parsed && profileRes.parsed.data) ? profileRes.parsed.data : null,
     profileError: isSuper ? (profileRes.ok ? '' : profileRes.message) : '',
     device: safeDevice,
-    deviceError: deviceRes.ok ? '' : deviceRes.message
+    deviceError: (deviceRes.ok || liveConnected) ? '' : deviceRes.message
   };
 }
 
@@ -3285,6 +3358,7 @@ function resolveQrCandidateFromObject_(obj) {
       if (
         s &&
         s.indexOf('data:') !== 0 &&
+        s.indexOf('/') !== 0 &&
         !/^https?:\/\//i.test(s) &&
         s.indexOf('<svg') !== 0 &&
         s.indexOf('iVBORw0KGgo') !== 0 &&
@@ -3367,6 +3441,14 @@ function normalizeWapiQrPayload_(rawValue, isRawText, cfg) {
       return { code: header + ',' + cleanBody, qrType: 'image' };
     }
     return { code: val, qrType: 'image' };
+  }
+
+  // Path relatif dari host WapiSender (misal /storage/qr/xxx.png atau /statics/qrcode/xxx.png)
+  if (val.indexOf('/') === 0 && cfg && cfg.baseUrl) {
+    var originMatch = String(cfg.baseUrl).match(/^(https?:\/\/[^\/]+)/i);
+    if (originMatch && originMatch[1]) {
+      val = originMatch[1] + val;
+    }
   }
 
   // URL HTTP/HTTPS: ekstrak query ?data=... jika generator QR, atau ambil gambarnya server-side via UrlFetchApp
@@ -3462,13 +3544,31 @@ function handleWapiConnectQr_(data, session) {
     api_key: cfg.apiKey,
     device_key: cfg.deviceKey
   });
+  var resMsgLower = String(res.message || '').toLowerCase();
+  if (
+    resMsgLower.indexOf('already connected') !== -1 ||
+    resMsgLower.indexOf('sudah terhubung') !== -1 ||
+    resMsgLower.indexOf('already logged in') !== -1 ||
+    resMsgLower.indexOf('device is connected') !== -1
+  ) {
+    return {
+      ok: true,
+      code: '',
+      qrType: 'text',
+      alreadyConnected: true,
+      duration: 0,
+      message: 'Perangkat WhatsApp sudah terhubung dan aktif.'
+    };
+  }
   if (!res.ok) throw new Error(res.message || 'Gagal meminta QR Code WapiSender.');
   var parsed = res.parsed || {};
-  var d = (parsed && parsed.data && typeof parsed.data === 'object') ? parsed.data : {};
-  var deviceStatus = String(d.status || parsed.device_status || '').toLowerCase();
-  var alreadyConnected = deviceStatus === 'connected' || deviceStatus === 'open' || deviceStatus === 'ready';
+  var rawData = parsed ? parsed.data : null;
+  var d = (rawData && typeof rawData === 'object') ? rawData : {};
+  var alreadyConnected = isWapiDeviceConnectedRaw_(d) || isWapiDeviceConnectedRaw_(parsed);
 
-  var cand = resolveQrCandidateFromObject_(d);
+  var cand = (typeof rawData === 'string' && rawData.trim())
+    ? { value: rawData.trim(), isRawText: false }
+    : resolveQrCandidateFromObject_(d);
   if (!cand.value) {
     cand = resolveQrCandidateFromObject_(parsed);
   }

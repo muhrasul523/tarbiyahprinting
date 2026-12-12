@@ -16,7 +16,12 @@ import {
 import type { AppSettings, AuthSession, WapiDeviceStatusResponse } from '../../types';
 import { api } from '../../services/api';
 import { sanitizeWaInput } from '../../utils/formatters';
-import { normalizeQrDurationMs, resolveQrImageDataUrl } from '../../utils/qrHelper';
+import {
+  isAlreadyConnectedMessage,
+  isWapiDeviceConnected,
+  normalizeQrDurationMs,
+  resolveQrImageDataUrl,
+} from '../../utils/qrHelper';
 import { TextShimmer, TypingDots } from '../common/LoadingEffects';
 
 interface WhatsAppConnectTabProps {
@@ -57,17 +62,30 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
   const [disconnecting, setDisconnecting] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
 
-  const deviceStatusRaw = String(statusData?.device?.status || '').toLowerCase();
-  const isConnected =
-    deviceStatusRaw === 'connected' || deviceStatusRaw === 'open' || deviceStatusRaw === 'ready';
+  const isConnected = isWapiDeviceConnected(statusData?.device as Record<string, unknown> | null | undefined);
+
+  const markConnectedLocally = () => {
+    setQrImageUrl('');
+    setQrErrorText('');
+    setQrExpiresAt(0);
+    setPairCode('');
+    onStatusUpdate({
+      ok: true,
+      profile: statusData?.profile || null,
+      device: {
+        ...(statusData?.device || {}),
+        name: statusData?.device?.name || 'WhatsApp Bisnis',
+        status: 'connected',
+      },
+    });
+  };
 
   const handleCheckStatus = async (silent = false) => {
     setChecking(true);
     try {
       const res = await api.wapiDeviceStatus(session);
       onStatusUpdate(res);
-      const st = String(res.device?.status || '').toLowerCase();
-      if (st === 'connected' || st === 'open' || st === 'ready') {
+      if (isWapiDeviceConnected(res.device as Record<string, unknown> | null | undefined)) {
         setQrImageUrl('');
         setQrErrorText('');
         setQrExpiresAt(0);
@@ -120,8 +138,7 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
         const res = await api.wapiDeviceStatus(session);
         if (cancelled) return;
         onStatusUpdate(res);
-        const st = String(res.device?.status || '').toLowerCase();
-        if (st === 'connected' || st === 'open' || st === 'ready') {
+        if (isWapiDeviceConnected(res.device as Record<string, unknown> | null | undefined)) {
           setQrImageUrl('');
           setQrErrorText('');
           setQrExpiresAt(0);
@@ -147,11 +164,9 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
     setPairCode('');
     try {
       const res = await api.wapiConnectQr(session);
-      if (res.alreadyConnected) {
-        setQrImageUrl('');
-        setQrExpiresAt(0);
-        onNotify('Perangkat WhatsApp Anda sudah terhubung ke WapiSender.');
-        void handleCheckStatus(true);
+      if (res.alreadyConnected || isAlreadyConnectedMessage(res.message)) {
+        markConnectedLocally();
+        onNotify('Perangkat WhatsApp Anda sudah terhubung dan aktif!');
         return;
       }
       const resolved = await resolveQrImageDataUrl(res.code, res.qrType);
@@ -168,6 +183,11 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
       onNotify('QR Code siap dipindai menggunakan WhatsApp di HP Admin.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal meminta QR Code WapiSender.';
+      if (isAlreadyConnectedMessage(msg)) {
+        markConnectedLocally();
+        onNotify('Perangkat WhatsApp Anda sudah terhubung dan aktif!');
+        return;
+      }
       setQrErrorText(msg);
       onNotify(msg, 'error');
     } finally {
@@ -193,7 +213,13 @@ export const WhatsAppConnectTab: React.FC<WhatsAppConnectTabProps> = ({
         onNotify(res.message || 'Kode Pairing belum diterima dari WapiSender.', 'error');
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Gagal meminta Pairing Code WapiSender.', 'error');
+      const msg = err instanceof Error ? err.message : 'Gagal meminta Pairing Code WapiSender.';
+      if (isAlreadyConnectedMessage(msg)) {
+        markConnectedLocally();
+        onNotify('Perangkat WhatsApp Anda sudah terhubung dan aktif!');
+        return;
+      }
+      onNotify(msg, 'error');
     } finally {
       setPairLoading(false);
     }

@@ -43,6 +43,7 @@ interface SuperAdminSettingsTabProps {
   settings: AppSettings;
   session: AuthSession;
   onRefresh: () => void;
+  onWaStatusSync?: (res: import('../../types').WapiDeviceStatusResponse) => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
   onRunBackground: RunInBackgroundFn;
 }
@@ -53,6 +54,7 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
   settings,
   session,
   onRefresh,
+  onWaStatusSync,
   onNotify,
   onRunBackground,
 }) => {
@@ -1186,6 +1188,7 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
                 waWebhookAutoReply={Boolean(form.waWebhookAutoReply)}
                 onChangeWebhookAutoReply={(val) => setForm((prev) => ({ ...prev, waWebhookAutoReply: val }))}
                 onSaveNow={saveBackendSettings}
+                onWaStatusSync={onWaStatusSync}
                 onNotify={onNotify}
               />
             )}

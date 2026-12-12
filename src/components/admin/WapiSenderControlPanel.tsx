@@ -21,7 +21,12 @@ import {
 import type { AuthSession, WapiDeviceStatusResponse, WapiValidationItem } from '../../types';
 import { api } from '../../services/api';
 import { sanitizeWaInput } from '../../utils/formatters';
-import { normalizeQrDurationMs, resolveQrImageDataUrl } from '../../utils/qrHelper';
+import {
+  isAlreadyConnectedMessage,
+  isWapiDeviceConnected,
+  normalizeQrDurationMs,
+  resolveQrImageDataUrl,
+} from '../../utils/qrHelper';
 import { TextShimmer, TypingDots } from '../common/LoadingEffects';
 
 interface WapiSenderControlPanelProps {
@@ -33,6 +38,7 @@ interface WapiSenderControlPanelProps {
   waWebhookAutoReply: boolean;
   onChangeWebhookAutoReply: (val: boolean) => void;
   onSaveNow: () => void;
+  onWaStatusSync?: (res: WapiDeviceStatusResponse) => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
 }
 
@@ -45,6 +51,7 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
   waWebhookAutoReply,
   onChangeWebhookAutoReply,
   onSaveNow,
+  onWaStatusSync,
   onNotify,
 }) => {
   const isSuperAdmin = session.user.role === 'SUPER_ADMIN';
@@ -82,8 +89,25 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
     waDeviceKey: waDeviceKey.trim(),
   });
 
-  const deviceStatusRaw = String(statusData?.device?.status || '').toLowerCase();
-  const isConnected = deviceStatusRaw === 'connected' || deviceStatusRaw === 'open' || deviceStatusRaw === 'ready';
+  const isConnected = isWapiDeviceConnected(statusData?.device as Record<string, unknown> | null | undefined);
+
+  const markConnectedLocally = () => {
+    setQrImageUrl('');
+    setQrErrorText('');
+    setQrExpiresAt(0);
+    setPairCode('');
+    const next: WapiDeviceStatusResponse = {
+      ok: true,
+      profile: statusData?.profile || null,
+      device: {
+        ...(statusData?.device || {}),
+        name: statusData?.device?.name || waDeviceKey || 'WhatsApp Bisnis',
+        status: 'connected',
+      },
+    };
+    setStatusData(next);
+    onWaStatusSync?.(next);
+  };
 
   // Hitung mundur masa berlaku QR Code
   useEffect(() => {
@@ -109,9 +133,10 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
         const res = await api.wapiDeviceStatus(session, buildOverrides());
         if (cancelled) return;
         setStatusData(res);
-        const st = String(res.device?.status || '').toLowerCase();
-        if (st === 'connected' || st === 'open' || st === 'ready') {
+        onWaStatusSync?.(res);
+        if (isWapiDeviceConnected(res.device as Record<string, unknown> | null | undefined)) {
           setQrImageUrl('');
+          setQrErrorText('');
           setQrExpiresAt(0);
           setPairCode('');
           onNotify(
@@ -150,9 +175,10 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
     try {
       const res = await api.wapiDeviceStatus(session, buildOverrides());
       setStatusData(res);
-      const st = String(res.device?.status || '').toLowerCase();
-      if (st === 'connected' || st === 'open' || st === 'ready') {
+      onWaStatusSync?.(res);
+      if (isWapiDeviceConnected(res.device as Record<string, unknown> | null | undefined)) {
         setQrImageUrl('');
+        setQrErrorText('');
         setQrExpiresAt(0);
         onNotify(`Perangkat WapiSender terhubung (${res.device?.phone || res.device?.name || 'Aktif'}).`);
       } else if (res.deviceError && !res.profile) {
@@ -177,11 +203,9 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
     setPairCode('');
     try {
       const res = await api.wapiConnectQr(session, buildOverrides());
-      if (res.alreadyConnected) {
-        setQrImageUrl('');
-        setQrExpiresAt(0);
+      if (res.alreadyConnected || isAlreadyConnectedMessage(res.message)) {
+        markConnectedLocally();
         onNotify('Perangkat WhatsApp Anda sudah terhubung ke WapiSender.');
-        void handleCheckStatus();
         return;
       }
       const resolved = await resolveQrImageDataUrl(res.code, res.qrType);
@@ -198,6 +222,11 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
       onNotify('QR Code siap dipindai menggunakan WhatsApp di HP Admin.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal mengambil QR Code WapiSender.';
+      if (isAlreadyConnectedMessage(msg)) {
+        markConnectedLocally();
+        onNotify('Perangkat WhatsApp Anda sudah terhubung ke WapiSender.');
+        return;
+      }
       setQrErrorText(msg);
       onNotify(msg, 'error');
     } finally {
@@ -309,6 +338,7 @@ export const WapiSenderControlPanel: React.FC<WapiSenderControlPanelProps> = ({
         .filter(Boolean)
         .join(' • ');
       setTestDeliveryInfo(detail);
+      markConnectedLocally();
       onNotify('Pesan uji WhatsApp berhasil dikirim via WapiSender!');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Gagal mengirim pesan uji.', 'error');

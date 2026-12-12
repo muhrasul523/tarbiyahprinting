@@ -157,3 +157,51 @@ export function normalizeQrDurationMs(rawDuration?: number): number {
   if (n <= 300) return n * 1000;
   return n;
 }
+
+export function isWapiDeviceConnected(device?: Record<string, unknown> | null): boolean {
+  if (!device || typeof device !== 'object') return false;
+  if (
+    device.is_connected === true ||
+    device.connected === true ||
+    device.online === true ||
+    device.authenticated === true ||
+    device.logged_in === true
+  ) {
+    return true;
+  }
+  const fields = [
+    device.status,
+    device.connection_status,
+    device.wa_status,
+    device.whatsapp_status,
+    device.state,
+    device.live_status,
+    device.device_status,
+  ];
+  return fields.some((v) => {
+    const st = String(v || '').toLowerCase().trim();
+    return (
+      st === 'connected' ||
+      st === 'open' ||
+      st === 'ready' ||
+      st === 'online' ||
+      st === 'authenticated' ||
+      st === 'active' ||
+      st === 'paired' ||
+      st === 'working' ||
+      st === 'logged_in' ||
+      st === 'scan_success'
+    );
+  });
+}
+
+export function isAlreadyConnectedMessage(msg?: string): boolean {
+  const s = String(msg || '').toLowerCase();
+  return (
+    s.includes('already connected') ||
+    s.includes('sudah terhubung') ||
+    s.includes('already logged in') ||
+    s.includes('device is connected')
+  );
+}
+

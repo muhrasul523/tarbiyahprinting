@@ -63,6 +63,7 @@ import {
   normalizeOrderStatus,
 } from '../utils/formatters';
 import { applyBrandToDocument } from '../utils/branding';
+import { isWapiDeviceConnected } from '../utils/qrHelper';
 import { requestBrowserNotifications, showBrowserNotification } from '../hooks/usePWAInstall';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { BackgroundTaskTray } from '../components/common/BackgroundTaskTray';
@@ -295,8 +296,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!data?.settings) return 'checking';
     if (!isWapiConfigured) return 'unconfigured';
     if (!waStatusChecked) return 'checking';
-    const st = String(waStatusData?.device?.status || '').toLowerCase();
-    if (st === 'connected' || st === 'open' || st === 'ready') return 'connected';
+    if (isWapiDeviceConnected(waStatusData?.device as Record<string, unknown> | null | undefined)) {
+      return 'connected';
+    }
     return 'disconnected';
   }, [session.mode, data?.settings, isWapiConfigured, waStatusChecked, waStatusData]);
 
@@ -1385,6 +1387,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   settings={safeSettings}
                   session={session}
                   onRefresh={() => void fetchBootstrap(true)}
+                  onWaStatusSync={(res) => {
+                    setWaStatusData(res);
+                    setWaStatusChecked(true);
+                  }}
                   onNotify={notify}
                   onRunBackground={runInBackground}
                 />
