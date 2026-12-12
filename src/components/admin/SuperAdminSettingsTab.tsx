@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Database,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -11,6 +12,7 @@ import {
   GitBranch,
   Globe,
   HardDriveDownload,
+  Image as ImageIcon,
   KeyRound,
   Landmark,
   MessageCircle,
@@ -26,14 +28,17 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { AppSettings, AuthSession, BackupStatusResponse, BankAccount } from '../../types';
+import type { AppSettings, AuthSession, BackupStatusResponse, BankAccount, PreviewAspectRatio } from '../../types';
 import { api, DEFAULT_GAS_WEBAPP_URL, getGasUrl, resetGasUrlToDefault, setGasUrl } from '../../services/api';
 import { extractDriveFolderId, formatDateTimeId } from '../../utils/formatters';
 import {
   applyBrandToDocument,
   compressBrandImageForSheet,
+  getPreviewDimensions,
+  PREVIEW_ASPECT_OPTIONS,
   renderSquareBrandIconDataUrl,
   renderWhatsAppPreviewDataUrl,
+  triggerDownloadDataUrl,
 } from '../../utils/branding';
 import type { RunInBackgroundFn } from '../../hooks/useBackgroundTasks';
 import { TextShimmer, TypingDots } from '../common/LoadingEffects';
@@ -48,7 +53,7 @@ interface SuperAdminSettingsTabProps {
   onRunBackground: RunInBackgroundFn;
 }
 
-type SettingsSectionTab = 'business' | 'backend';
+type SettingsSectionTab = 'identity' | 'branding' | 'banks' | 'backend';
 
 export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
   settings,
@@ -59,10 +64,13 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
   onRunBackground,
 }) => {
   const isSuperAdmin = session.user.role === 'SUPER_ADMIN';
-  const [sectionTab, setSectionTab] = useState<SettingsSectionTab>('business');
+  const [sectionTab, setSectionTab] = useState<SettingsSectionTab>('identity');
 
   const [form, setForm] = useState<AppSettings>({
     ...settings,
+    previewBadgeEnabled: Boolean(settings.previewBadgeEnabled),
+    previewBadgeText: settings.previewBadgeText || '',
+    previewAspectRatio: (settings.previewAspectRatio as PreviewAspectRatio) || '1.91:1',
     bankAccounts: settings.bankAccounts?.length ? settings.bankAccounts.map((b) => ({ ...b })) : [],
   });
   const [gasUrlInput, setGasUrlInput] = useState(getGasUrl());
@@ -180,6 +188,8 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
     }
   };
 
+  const activePreviewDim = getPreviewDimensions(form.previewAspectRatio);
+
   useEffect(() => {
     let active = true;
     renderWhatsAppPreviewDataUrl({
@@ -189,6 +199,9 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
       logoDataUrl: form.logoDataUrl || '',
       previewTitle: form.previewTitle || '',
       previewDescription: form.previewDescription || '',
+      previewBadgeEnabled: Boolean(form.previewBadgeEnabled),
+      previewBadgeText: form.previewBadgeText || '',
+      previewAspectRatio: form.previewAspectRatio || '1.91:1',
     })
       .then((url) => {
         if (active) setWaPreviewUrl(url);
@@ -199,7 +212,17 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
     return () => {
       active = false;
     };
-  }, [form.businessName, form.tagline, form.city, form.logoDataUrl, form.previewTitle, form.previewDescription]);
+  }, [
+    form.businessName,
+    form.tagline,
+    form.city,
+    form.logoDataUrl,
+    form.previewTitle,
+    form.previewDescription,
+    form.previewBadgeEnabled,
+    form.previewBadgeText,
+    form.previewAspectRatio,
+  ]);
 
   const handleImageUpload = async (field: 'logoDataUrl' | 'stampDataUrl', e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -280,6 +303,7 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
 
   const saveBusinessSettings = () => {
     const cleanedBanks = (form.bankAccounts || []).filter((b) => b.bankName.trim() && b.accountNumber.trim());
+    const chosenDim = getPreviewDimensions(form.previewAspectRatio);
     const basePayload: Partial<AppSettings> = {
       businessName: form.businessName,
       tagline: form.tagline,
@@ -293,6 +317,9 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
       invoiceFooterNote: form.invoiceFooterNote,
       previewTitle: form.previewTitle || '',
       previewDescription: form.previewDescription || '',
+      previewBadgeEnabled: Boolean(form.previewBadgeEnabled),
+      previewBadgeText: (form.previewBadgeText || '').trim(),
+      previewAspectRatio: chosenDim.value,
       bankAccounts: cleanedBanks,
     };
 
@@ -301,19 +328,20 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
       doneLabel: 'Profil bisnis & pratinjau tautan WhatsApp langsung diperbarui',
       task: async () => {
         let ogPreviewDataUrl = waPreviewUrl || '';
-        if (!ogPreviewDataUrl) {
-          try {
-            ogPreviewDataUrl = await renderWhatsAppPreviewDataUrl({
-              businessName: basePayload.businessName || 'Tarbiyah Printing',
-              tagline: basePayload.tagline || 'Percetakan & Souvenir Custom',
-              city: basePayload.city || 'Makassar',
-              logoDataUrl: basePayload.logoDataUrl || '',
-              previewTitle: basePayload.previewTitle || '',
-              previewDescription: basePayload.previewDescription || '',
-            });
-          } catch {
-            ogPreviewDataUrl = '';
-          }
+        try {
+          ogPreviewDataUrl = await renderWhatsAppPreviewDataUrl({
+            businessName: basePayload.businessName || 'Tarbiyah Printing',
+            tagline: basePayload.tagline || 'Percetakan & Souvenir Custom',
+            city: basePayload.city || 'Makassar',
+            logoDataUrl: basePayload.logoDataUrl || '',
+            previewTitle: basePayload.previewTitle || '',
+            previewDescription: basePayload.previewDescription || '',
+            previewBadgeEnabled: Boolean(basePayload.previewBadgeEnabled),
+            previewBadgeText: basePayload.previewBadgeText || '',
+            previewAspectRatio: chosenDim.value,
+          });
+        } catch {
+          // gunakan preview terakhir jika render ulang gagal
         }
         let faviconDataUrl = '';
         try {
@@ -324,6 +352,8 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
         return api.saveSettings(session, {
           ...basePayload,
           ogPreviewDataUrl,
+          ogPreviewWidth: chosenDim.width,
+          ogPreviewHeight: chosenDim.height,
           faviconDataUrl,
         });
       },
@@ -335,11 +365,14 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
           logoDataUrl: basePayload.logoDataUrl,
           previewTitle: basePayload.previewTitle,
           previewDescription: basePayload.previewDescription,
+          previewBadgeEnabled: basePayload.previewBadgeEnabled,
+          previewBadgeText: basePayload.previewBadgeText,
+          previewAspectRatio: chosenDim.value,
           ogPreviewUrl: res?.ogPreviewUrl || '',
         });
         if (res?.githubSynced) {
           onNotify('Profil bisnis & pratinjau tautan WhatsApp langsung tersinkron otomatis ke situs web!');
-        } else if (res?.githubSyncDetail) {
+        } else if (res?.githubSyncDetail && isSuperAdmin) {
           onNotify(`Pengaturan tersimpan. Catatan sinkronisasi situs: ${res.githubSyncDetail}`, 'error');
         }
         onRefresh();
@@ -415,209 +448,203 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
         </button>
       </div>
 
-      {/* Sub-tab Switcher (Super Admin melihat 2 tab; Admin/Owner langsung melihat Profil Bisnis & Nota) */}
-      {isSuperAdmin && (
-        <div className="inline-flex flex-wrap items-center gap-1.5 rounded-2xl bg-slate-200/70 dark:bg-slate-800/80 p-1.5">
-          <button
-            type="button"
-            onClick={() => setSectionTab('business')}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
-              sectionTab === 'business'
-                ? 'bg-[#1E2D7D] text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-900/60'
-            }`}
-          >
-            <Building2 className="h-4 w-4" />
-            <span>Profil Bisnis, Rekening &amp; Nota</span>
-          </button>
+      {/* Tab Switcher Rapi: 3 Tab Utama untuk Admin & Owner (+ Tab Backend khusus Super Admin) */}
+      <div className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-slate-200/70 dark:bg-slate-800/80 p-1.5">
+        <button
+          type="button"
+          onClick={() => setSectionTab('identity')}
+          className={`inline-flex items-center gap-2 rounded-xl px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+            sectionTab === 'identity'
+              ? 'bg-[#1E2D7D] text-white shadow-xs'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-900/60'
+          }`}
+        >
+          <Building2 className="h-4 w-4 shrink-0" />
+          <span>Identitas &amp; Kop Nota</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSectionTab('branding')}
+          className={`inline-flex items-center gap-2 rounded-xl px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+            sectionTab === 'branding'
+              ? 'bg-[#1E2D7D] text-white shadow-xs'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-900/60'
+          }`}
+        >
+          <ImageIcon className="h-4 w-4 shrink-0" />
+          <span>Logo &amp; Pratinjau Link</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSectionTab('banks')}
+          className={`inline-flex items-center gap-2 rounded-xl px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+            sectionTab === 'banks'
+              ? 'bg-[#1E2D7D] text-white shadow-xs'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-900/60'
+          }`}
+        >
+          <Landmark className="h-4 w-4 shrink-0" />
+          <span>Rekening Bank</span>
+        </button>
+
+        {isSuperAdmin && (
           <button
             type="button"
             onClick={() => setSectionTab('backend')}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-2 rounded-xl px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
               sectionTab === 'backend'
                 ? 'bg-[#D91B24] text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-900/60'
             }`}
           >
-            <Server className="h-4 w-4" />
+            <Server className="h-4 w-4 shrink-0" />
             <span>Backend GAS, Drive &amp; WhatsApp</span>
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* ===================================================================== */}
-      {/* TAB 1: PROFIL BISNIS, LOGO, STEMPEL, PREVIEW LINK & REKENING (ADMIN+) */}
+      {/* TAB 1: IDENTITAS USAHA & KOP NOTA                                     */}
       {/* ===================================================================== */}
-      {sectionTab === 'business' && (
-        <div className="space-y-6">
-          {/* 1. Identitas Usaha & Kop Nota */}
-          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
-            <h3 className="text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300">
-              1. Identitas Usaha &amp; Kop Nota
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold mb-1">Nama Usaha</label>
-                <input
-                  type="text"
-                  value={form.businessName}
-                  onChange={(e) => setForm({ ...form, businessName: e.target.value })}
-                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">Slogan / Keterangan Usaha</label>
-                <input
-                  type="text"
-                  value={form.tagline}
-                  onChange={(e) => setForm({ ...form, tagline: e.target.value })}
-                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">Kota pada Tanggal Nota</label>
-                <input
-                  type="text"
-                  value={form.city}
-                  onChange={(e) => setForm({ ...form, city: e.target.value })}
-                  placeholder="Makassar"
-                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">Nomor WhatsApp Resmi Admin</label>
-                <input
-                  type="tel"
-                  value={form.whatsappAdmin}
-                  onChange={(e) => setForm({ ...form, whatsappAdmin: e.target.value })}
-                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 font-mono text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">Surel / Email Pesanan</label>
-                <input
-                  type="email"
-                  value={form.email}
-                  onChange={(e) => setForm({ ...form, email: e.target.value })}
-                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold mb-1">Jam Operasional</label>
-                <input
-                  type="text"
-                  value={form.operationalHours}
-                  onChange={(e) => setForm({ ...form, operationalHours: e.target.value })}
-                  className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
-                />
-              </div>
-            </div>
+      {sectionTab === 'identity' && (
+        <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+          <h3 className="text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300 inline-flex items-center gap-2">
+            <Building2 className="h-4 w-4" />
+            <span>Identitas Usaha &amp; Kop Nota</span>
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-bold mb-1">Alamat Lengkap Percetakan</label>
+              <label className="block text-xs font-bold mb-1">Nama Usaha</label>
               <input
                 type="text"
-                value={form.address}
-                onChange={(e) => setForm({ ...form, address: e.target.value })}
+                value={form.businessName}
+                onChange={(e) => setForm({ ...form, businessName: e.target.value })}
                 className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-bold mb-1">Catatan Kaki Nota</label>
-              <textarea
-                rows={2}
-                value={form.invoiceFooterNote}
-                onChange={(e) => setForm({ ...form, invoiceFooterNote: e.target.value })}
-                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 py-2 text-sm"
+              <label className="block text-xs font-bold mb-1">Slogan / Keterangan Usaha</label>
+              <input
+                type="text"
+                value={form.tagline}
+                onChange={(e) => setForm({ ...form, tagline: e.target.value })}
+                className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
               />
             </div>
-          </section>
-
-          {/* 2. Logo, Stempel & Teks Pratinjau Tautan WhatsApp */}
-          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <h3 className="text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300">
-                2. Logo, Stempel &amp; Teks Pratinjau Tautan WhatsApp
-              </h3>
-              <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                Logo yang diunggah langsung tampil di halaman utama, nota, dan ikon tab peramban
-              </span>
+            <div>
+              <label className="block text-xs font-bold mb-1">Kota pada Tanggal Nota</label>
+              <input
+                type="text"
+                value={form.city}
+                onChange={(e) => setForm({ ...form, city: e.target.value })}
+                placeholder="Makassar"
+                className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
+              />
             </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Nomor WhatsApp Resmi Admin</label>
+              <input
+                type="tel"
+                value={form.whatsappAdmin}
+                onChange={(e) => setForm({ ...form, whatsappAdmin: e.target.value })}
+                className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 font-mono text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Surel / Email Pesanan</label>
+              <input
+                type="email"
+                value={form.email}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">Jam Operasional</label>
+              <input
+                type="text"
+                value={form.operationalHours}
+                onChange={(e) => setForm({ ...form, operationalHours: e.target.value })}
+                className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-bold mb-1">Alamat Lengkap Percetakan</label>
+            <input
+              type="text"
+              value={form.address}
+              onChange={(e) => setForm({ ...form, address: e.target.value })}
+              className="w-full h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold mb-1">Catatan Kaki Nota</label>
+            <textarea
+              rows={2}
+              value={form.invoiceFooterNote}
+              onChange={(e) => setForm({ ...form, invoiceFooterNote: e.target.value })}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3.5 py-2 text-sm"
+            />
+          </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-bold text-slate-900 dark:text-white">Logo Usaha &amp; Kop Nota</p>
-                  {form.logoDataUrl && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForm({ ...form, logoDataUrl: '' });
-                        applyBrandToDocument({ logoDataUrl: '' });
-                      }}
-                      className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
-                    >
-                      Kembalikan Bawaan
-                    </button>
-                  )}
-                </div>
-                <div className="flex items-center gap-4">
-                  <div className="h-20 w-20 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white flex items-center justify-center overflow-hidden p-1.5 shrink-0">
-                    {form.logoDataUrl ? (
-                      <img src={form.logoDataUrl} alt="Pratinjau Logo" className="max-h-full max-w-full object-contain" />
-                    ) : (
-                      <span className="text-xs font-bold text-slate-400">Logo TP</span>
-                    )}
-                  </div>
-                  <div className="space-y-2">
-                    <label className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] cursor-pointer">
-                      {uploadingAsset === 'logo' ? (
-                        <>
-                          <TypingDots dotClassName="bg-white" />
-                          <TextShimmer light>Memproses...</TextShimmer>
-                        </>
-                      ) : (
-                        <>
-                          <Upload className="h-4 w-4" />
-                          <span>Unggah Logo PNG/JPG</span>
-                        </>
-                      )}
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => handleImageUpload('logoDataUrl', e)}
-                        className="hidden"
-                      />
-                    </label>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Disarankan gambar persegi berlatar transparan agar tajam di kop nota dan ikon tab.
-                    </p>
-                  </div>
-                </div>
+          <div className="flex justify-end pt-3 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="submit"
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-[#1E2D7D] px-6 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#15205B] cursor-pointer"
+            >
+              <Save className="h-4 w-4" />
+              <span>Simpan Profil Bisnis &amp; Nota</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 2: LOGO, STEMPEL & PRATINJAU TAUTAN WHATSAPP                      */}
+      {/* ===================================================================== */}
+      {sectionTab === 'branding' && (
+        <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300 inline-flex items-center gap-2">
+              <ImageIcon className="h-4 w-4" />
+              <span>Logo, Stempel &amp; Pratinjau Tautan WhatsApp</span>
+            </h3>
+            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+              Logo yang diunggah langsung tampil di halaman utama, nota, dan ikon tab
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-slate-900 dark:text-white">Logo Usaha &amp; Kop Nota</p>
+                {form.logoDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForm({ ...form, logoDataUrl: '' });
+                      applyBrandToDocument({ logoDataUrl: '' });
+                    }}
+                    className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    Kembalikan Bawaan
+                  </button>
+                )}
               </div>
-
-              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-bold text-slate-900 dark:text-white">Stempel / Tanda Tangan Nota</p>
-                  {form.stampDataUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setForm({ ...form, stampDataUrl: '' })}
-                      className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
-                    >
-                      Hapus
-                    </button>
+              <div className="flex items-center gap-4">
+                <div className="h-20 w-20 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white flex items-center justify-center overflow-hidden p-1.5 shrink-0">
+                  {form.logoDataUrl ? (
+                    <img src={form.logoDataUrl} alt="Pratinjau Logo" className="max-h-full max-w-full object-contain" />
+                  ) : (
+                    <span className="text-xs font-bold text-slate-400">Logo TP</span>
                   )}
                 </div>
-                <div className="flex items-center gap-4">
-                  <div className="h-20 w-28 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white flex items-center justify-center overflow-hidden p-1.5 shrink-0">
-                    {form.stampDataUrl ? (
-                      <img src={form.stampDataUrl} alt="Pratinjau Stempel" className="max-h-full max-w-full object-contain" />
-                    ) : (
-                      <span className="text-[11px] font-semibold text-slate-400 text-center">Stempel Otomatis</span>
-                    )}
-                  </div>
-                  <label className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#D91B24] px-4 text-xs font-bold text-white hover:bg-[#B5151D] cursor-pointer">
-                    {uploadingAsset === 'stamp' ? (
+                <div className="space-y-2">
+                  <label className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#1E2D7D] px-4 text-xs font-bold text-white hover:bg-[#15205B] cursor-pointer">
+                    {uploadingAsset === 'logo' ? (
                       <>
                         <TypingDots dotClassName="bg-white" />
                         <TextShimmer light>Memproses...</TextShimmer>
@@ -625,109 +652,278 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
                     ) : (
                       <>
                         <Upload className="h-4 w-4" />
-                        <span>Unggah Stempel/TTD</span>
+                        <span>Unggah Logo PNG/JPG</span>
                       </>
                     )}
                     <input
                       type="file"
                       accept="image/*"
-                      onChange={(e) => handleImageUpload('stampDataUrl', e)}
+                      onChange={(e) => handleImageUpload('logoDataUrl', e)}
                       className="hidden"
                     />
                   </label>
-                </div>
-              </div>
-            </div>
-
-            {/* Isi Teks & Kartu Pratinjau Tautan WhatsApp */}
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 sm:p-5 space-y-4">
-              <div>
-                <p className="text-xs font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
-                  <Share2 className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Isi Teks &amp; Gambar Pratinjau Tautan WhatsApp</span>
-                </p>
-                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  Ubah judul dan kalimat keterangan yang tampil pada pratinjau tautan saat dibagikan di WhatsApp.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold mb-1">Judul Pratinjau Tautan</label>
-                  <input
-                    type="text"
-                    value={form.previewTitle || ''}
-                    onChange={(e) => setForm({ ...form, previewTitle: e.target.value })}
-                    placeholder="Tarbiyah Printing — Percetakan & Souvenir Custom"
-                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs sm:text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold mb-1">Keterangan / Isi Teks Pratinjau Tautan</label>
-                  <input
-                    type="text"
-                    value={form.previewDescription || ''}
-                    onChange={(e) => setForm({ ...form, previewDescription: e.target.value })}
-                    placeholder="Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan"
-                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs sm:text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
-                <div className="lg:col-span-7 overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-900 aspect-[1200/630]">
-                  {waPreviewUrl ? (
-                    <img
-                      src={waPreviewUrl}
-                      alt="Pratinjau Kartu Tautan WhatsApp"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="h-full w-full flex items-center justify-center text-xs text-slate-400">
-                      Menyiapkan pratinjau kartu WhatsApp...
-                    </div>
-                  )}
-                </div>
-
-                <div className="lg:col-span-5 space-y-3">
-                  <div className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 px-3 py-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    <span>Otomatis Diperbarui Saat Disimpan</span>
-                  </div>
-
-                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Begitu Anda klik <strong>Simpan Profil Bisnis &amp; Nota</strong>, judul, teks keterangan, logo, dan gambar kartu pratinjau tautan WhatsApp (1200×630) <strong>langsung diperbarui otomatis</strong> — tanpa perlu mengunduh atau mengunggah ulang file.
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Disarankan gambar persegi berlatar transparan agar tajam di kop nota dan ikon tab.
                   </p>
-
-                  {isSuperAdmin && !form.githubRepo && (
-                    <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl p-2.5 leading-relaxed">
-                      Tip Super Admin: Isi pengaturan <strong>Sinkronisasi Otomatis GitHub Pages</strong> di tab <em>Backend GAS, Drive &amp; WhatsApp</em> sekali saja agar pratinjau link statis di domain utama ikut berubah otomatis saat tombol Simpan ditekan.
-                    </p>
-                  )}
                 </div>
               </div>
             </div>
-          </section>
 
-          {/* 3. Multi-Rekening Pembayaran */}
-          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold text-slate-900 dark:text-white">Stempel / Tanda Tangan Nota</p>
+                {form.stampDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, stampDataUrl: '' })}
+                    className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    Hapus
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-4">
+                <div className="h-20 w-28 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white flex items-center justify-center overflow-hidden p-1.5 shrink-0">
+                  {form.stampDataUrl ? (
+                    <img src={form.stampDataUrl} alt="Pratinjau Stempel" className="max-h-full max-w-full object-contain" />
+                  ) : (
+                    <span className="text-[11px] font-semibold text-slate-400 text-center">Stempel Otomatis</span>
+                  )}
+                </div>
+                <label className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#D91B24] px-4 text-xs font-bold text-white hover:bg-[#B5151D] cursor-pointer">
+                  {uploadingAsset === 'stamp' ? (
+                    <>
+                      <TypingDots dotClassName="bg-white" />
+                      <TextShimmer light>Memproses...</TextShimmer>
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="h-4 w-4" />
+                      <span>Unggah Stempel/TTD</span>
+                    </>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => handleImageUpload('stampDataUrl', e)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {/* Isi Teks, Lencana Opsional & Rasio Kartu Pratinjau Tautan WhatsApp */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 sm:p-5 space-y-5">
+            <div>
+              <p className="text-xs font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                <Share2 className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Isi Teks &amp; Gambar Pratinjau Tautan WhatsApp</span>
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Atur judul, keterangan, lencana opsional, serta ukuran rasio gambar kartu yang tampil saat tautan dibagikan di WhatsApp.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-xs font-bold mb-1">Judul Pratinjau Tautan</label>
+                <input
+                  type="text"
+                  value={form.previewTitle || ''}
+                  onChange={(e) => setForm({ ...form, previewTitle: e.target.value })}
+                  placeholder="Tarbiyah Printing — Percetakan & Souvenir Custom"
+                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs sm:text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">Keterangan / Isi Teks Pratinjau Tautan</label>
+                <input
+                  type="text"
+                  value={form.previewDescription || ''}
+                  onChange={(e) => setForm({ ...form, previewDescription: e.target.value })}
+                  placeholder="Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan"
+                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs sm:text-sm"
+                />
+              </div>
+            </div>
+
+            {/* Kontrol Show/Hide & Edit Lencana Kecil di Atas Judul Gambar */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-slate-900 dark:text-white">
+                    Lencana Merah di Atas Nama Usaha (Opsional)
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Matikan agar kartu pratinjau tampil bersih tanpa tulisan tambahan, atau aktifkan untuk menampilkan label kustom.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-bold cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.previewBadgeEnabled)}
+                    onChange={(e) => setForm({ ...form, previewBadgeEnabled: e.target.checked })}
+                    className="h-4 w-4 rounded accent-[#D91B24]"
+                  />
+                  <span className={form.previewBadgeEnabled ? 'text-[#D91B24]' : 'text-slate-500'}>
+                    {form.previewBadgeEnabled ? 'Tampilkan Lencana' : 'Disembunyikan'}
+                  </span>
+                </label>
+              </div>
+
+              {form.previewBadgeEnabled && (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    Isi Teks Lencana
+                  </label>
+                  <input
+                    type="text"
+                    value={form.previewBadgeText || ''}
+                    onChange={(e) => setForm({ ...form, previewBadgeText: e.target.value })}
+                    placeholder="Contoh: CETAK CEPAT & BERKUALITAS"
+                    maxLength={40}
+                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 text-xs sm:text-sm"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Pilihan Rasio / Ukuran Gambar Pratinjau */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-bold text-slate-900 dark:text-white">
+                  Ukuran &amp; Rasio Gambar Pratinjau Link
+                </label>
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                  Aktif: {activePreviewDim.width} × {activePreviewDim.height} px ({activePreviewDim.orientation})
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {PREVIEW_ASPECT_OPTIONS.map((opt) => {
+                  const selected = (form.previewAspectRatio || '1.91:1') === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setForm({ ...form, previewAspectRatio: opt.value })}
+                      className={`rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                        selected
+                          ? 'border-[#1E2D7D] bg-[#1E2D7D] text-white shadow-xs'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-extrabold tabular-nums">{opt.shortLabel}</span>
+                        <span
+                          className={`text-[10px] font-semibold ${
+                            selected ? 'text-blue-200' : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {opt.orientation}
+                        </span>
+                      </div>
+                      <p
+                        className={`mt-1 font-mono text-[10px] tabular-nums ${
+                          selected ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {opt.width}×{opt.height}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Pratinjau Langsung Sesuai Rasio Terpilih */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+              <div className="lg:col-span-7 flex items-center justify-center rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-950/90 p-3 min-h-[220px]">
+                {waPreviewUrl ? (
+                  <img
+                    src={waPreviewUrl}
+                    alt="Pratinjau Kartu Tautan WhatsApp"
+                    className="max-h-[340px] w-auto max-w-full rounded-xl object-contain shadow-md"
+                  />
+                ) : (
+                  <div className="py-12 text-xs text-slate-400">Menyiapkan pratinjau kartu WhatsApp...</div>
+                )}
+              </div>
+
+              <div className="lg:col-span-5 space-y-3">
+                <div className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/70 px-3 py-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Otomatis Diperbarui Saat Disimpan</span>
+                </div>
+
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Begitu Anda klik <strong>Simpan Profil Bisnis &amp; Nota</strong>, judul, teks keterangan, lencana, logo, dan gambar kartu pratinjau tautan WhatsApp (<strong>{activePreviewDim.width}×{activePreviewDim.height}</strong>) <strong>langsung diperbarui otomatis</strong>.
+                </p>
+
+                {waPreviewUrl && (
+                  <button
+                    type="button"
+                    onClick={() => triggerDownloadDataUrl(waPreviewUrl, `og-preview-${activePreviewDim.value.replace(':', 'x')}.jpg`)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Unduh Gambar Pratinjau</span>
+                  </button>
+                )}
+
+                {isSuperAdmin && !form.githubRepo && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl p-2.5 leading-relaxed">
+                    Tip Super Admin: Isi pengaturan <strong>Sinkronisasi Otomatis GitHub Pages</strong> di tab <em>Backend GAS, Drive &amp; WhatsApp</em> sekali saja agar pratinjau link statis di domain utama ikut berubah otomatis saat tombol Simpan ditekan.
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end pt-3 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="submit"
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-[#1E2D7D] px-6 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#15205B] cursor-pointer"
+            >
+              <Save className="h-4 w-4" />
+              <span>Simpan Profil Bisnis &amp; Nota</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* ===================================================================== */}
+      {/* TAB 3: REKENING PEMBAYARAN PADA NOTA                                  */}
+      {/* ===================================================================== */}
+      {sectionTab === 'banks' && (
+        <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
               <h3 className="text-sm font-extrabold text-[#1E2D7D] dark:text-blue-300 inline-flex items-center gap-2">
                 <Landmark className="h-4 w-4" />
-                <span>3. Rekening Pembayaran pada Nota</span>
+                <span>Rekening Pembayaran pada Nota</span>
               </h3>
-              <button
-                type="button"
-                onClick={handleAddBank}
-                className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-3 py-2 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Tambah Rekening</span>
-              </button>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Daftar rekening di bawah akan otomatis ditampilkan pada lembar nota resmi pelanggan.
+              </p>
             </div>
+            <button
+              type="button"
+              onClick={handleAddBank}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 px-3.5 text-xs font-bold text-[#1E2D7D] dark:text-blue-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Tambah Rekening</span>
+            </button>
+          </div>
 
-            <div className="space-y-3">
-              {(form.bankAccounts || []).map((bank, idx) => (
+          <div className="space-y-3">
+            {(form.bankAccounts || []).length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                Belum ada rekening bank. Klik tombol <strong>Tambah Rekening</strong> di atas untuk menambahkan.
+              </div>
+            ) : (
+              (form.bankAccounts || []).map((bank, idx) => (
                 <div
                   key={bank.id}
                   className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-3"
@@ -785,20 +981,20 @@ export const SuperAdminSettingsTab: React.FC<SuperAdminSettingsTabProps> = ({
                     <Trash2 className="h-4 w-4" />
                   </button>
                 </div>
-              ))}
-            </div>
+              ))
+            )}
+          </div>
 
-            <div className="flex justify-end pt-3 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="submit"
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-[#1E2D7D] px-6 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#15205B] cursor-pointer"
-              >
-                <Save className="h-4 w-4" />
-                <span>Simpan Profil Bisnis &amp; Nota</span>
-              </button>
-            </div>
-          </section>
-        </div>
+          <div className="flex justify-end pt-3 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="submit"
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-[#1E2D7D] px-6 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#15205B] cursor-pointer"
+            >
+              <Save className="h-4 w-4" />
+              <span>Simpan Profil Bisnis &amp; Nota</span>
+            </button>
+          </div>
+        </section>
       )}
 
       {/* ===================================================================== */}

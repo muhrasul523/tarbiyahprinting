@@ -242,6 +242,9 @@ function seedInitialData_(ss) {
       ]),
       preview_title: 'Tarbiyah Printing — Percetakan & Souvenir Custom',
       preview_description: 'Katalog Patokan Harga · Pesan Mandiri · Cek Status Pesanan · Spanduk, Buku, Brosur, Stiker, Mug & Tumbler Custom',
+      preview_badge_enabled: 'false',
+      preview_badge_text: '',
+      preview_aspect_ratio: '1.91:1',
       invoice_footer_note: 'Terima kasih telah mempercayakan kebutuhan cetak & souvenir Anda kepada Tarbiyah Printing. Simpan nota ini sebagai bukti pembayaran resmi.'
     };
     var keys = Object.keys(defaultSettings);
@@ -1118,7 +1121,10 @@ function handleGetPublicBootstrap_() {
     operationalHours: settingsMap.operational_hours || '',
     logoDataUrl: settingsMap.logo_data_url || '',
     previewTitle: settingsMap.preview_title || '',
-    previewDescription: settingsMap.preview_description || ''
+    previewDescription: settingsMap.preview_description || '',
+    previewBadgeEnabled: isTruthy_(settingsMap.preview_badge_enabled),
+    previewBadgeText: settingsMap.preview_badge_text || '',
+    previewAspectRatio: settingsMap.preview_aspect_ratio || '1.91:1'
   };
 
   var response = {
@@ -1198,6 +1204,9 @@ function handleGetAdminBootstrap_(session) {
     invoiceFooterNote: settingsMap.invoice_footer_note || '',
     previewTitle: settingsMap.preview_title || '',
     previewDescription: settingsMap.preview_description || '',
+    previewBadgeEnabled: isTruthy_(settingsMap.preview_badge_enabled),
+    previewBadgeText: settingsMap.preview_badge_text || '',
+    previewAspectRatio: settingsMap.preview_aspect_ratio || '1.91:1',
     ogPreviewUrl: settingsMap.og_preview_url || '',
     liveChatEnabledForAdmin: isTruthy_(settingsMap.live_chat_enabled_for_admin),
     waGatewayProvider: settingsMap.wa_gateway_provider || 'wapisender',
@@ -4406,29 +4415,37 @@ function syncBrandingToGitHub_(repo, branch, token, payload) {
         results.push('favicon.png');
       }
     }
-    if (payload.previewTitle || payload.previewDescription) {
-      var idxUrl = 'https://api.github.com/repos/' + cleanRepo + '/contents/index.html?ref=' + encodeURIComponent(cleanBranch);
-      var idxResp = UrlFetchApp.fetch(idxUrl, { method: 'get', headers: headers, muteHttpExceptions: true });
-      if (idxResp.getResponseCode() === 200) {
-        var idxParsed = safeJsonParse_(idxResp.getContentText(), {});
-        if (idxParsed.content) {
-          var html = Utilities.newBlob(Utilities.base64Decode(String(idxParsed.content).replace(/\s/g, ''))).getDataAsString('UTF-8');
-          var escAttr = function (s) {
-            return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-          };
-          var safeTitle = escAttr(payload.previewTitle || 'Tarbiyah Printing — Percetakan & Souvenir Custom');
-          var safeDesc = escAttr(payload.previewDescription || 'Percetakan & Souvenir Custom — Katalog Patokan Harga, Pesan Mandiri & Cek Status Pesanan');
-          var cacheBust = String(new Date().getTime());
-          html = html.replace(/<title>[\s\S]*?<\/title>/i, '<title>' + safeTitle + '</title>');
-          html = html.replace(/(<meta\s+name="description"\s+content=")[^"]*(")/i, '$1' + safeDesc + '$2');
-          html = html.replace(/(<meta\s+property="og:title"\s+content=")[^"]*(")/i, '$1' + safeTitle + '$2');
-          html = html.replace(/(<meta\s+property="og:description"\s+content=")[^"]*(")/i, '$1' + safeDesc + '$2');
-          html = html.replace(/(<meta\s+name="twitter:title"\s+content=")[^"]*(")/i, '$1' + safeTitle + '$2');
-          html = html.replace(/(<meta\s+name="twitter:description"\s+content=")[^"]*(")/i, '$1' + safeDesc + '$2');
-          html = html.replace(/(og-preview\.jpg)(?:\?v=[0-9]+)?/gi, '$1?v=' + cacheBust);
-          var nextHtmlB64 = Utilities.base64Encode(Utilities.newBlob(html, 'text/html').getBytes());
-          if (putGitHubFile_('index.html', nextHtmlB64, 'chore: perbarui meta pratinjau tautan WhatsApp otomatis')) {
-            results.push('index.html');
+    if (payload.previewTitle || payload.previewDescription || payload.ogPreviewDataUrl || payload.ogPreviewWidth) {
+      var escAttr = function (s) {
+        return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      };
+      var safeTitle = escAttr(payload.previewTitle || 'Tarbiyah Printing — Percetakan & Souvenir Custom');
+      var safeDesc = escAttr(payload.previewDescription || 'Percetakan & Souvenir Custom — Katalog Patokan Harga, Pesan Mandiri & Cek Status Pesanan');
+      var safeW = String(Number(payload.ogPreviewWidth || 1200) || 1200);
+      var safeH = String(Number(payload.ogPreviewHeight || 630) || 630);
+      var cacheBust = String(new Date().getTime());
+      var htmlTargets = ['index.html', 'public/admin/index.html', 'public/404.html'];
+      for (var ht = 0; ht < htmlTargets.length; ht++) {
+        var targetFile = htmlTargets[ht];
+        var idxUrl = 'https://api.github.com/repos/' + cleanRepo + '/contents/' + targetFile + '?ref=' + encodeURIComponent(cleanBranch);
+        var idxResp = UrlFetchApp.fetch(idxUrl, { method: 'get', headers: headers, muteHttpExceptions: true });
+        if (idxResp.getResponseCode() === 200) {
+          var idxParsed = safeJsonParse_(idxResp.getContentText(), {});
+          if (idxParsed.content) {
+            var html = Utilities.newBlob(Utilities.base64Decode(String(idxParsed.content).replace(/\s/g, ''))).getDataAsString('UTF-8');
+            html = html.replace(/<title>[\s\S]*?<\/title>/i, '<title>' + safeTitle + '</title>');
+            html = html.replace(/(<meta\s+name="description"\s+content=")[^"]*(")/i, '$1' + safeDesc + '$2');
+            html = html.replace(/(<meta\s+property="og:title"\s+content=")[^"]*(")/i, '$1' + safeTitle + '$2');
+            html = html.replace(/(<meta\s+property="og:description"\s+content=")[^"]*(")/i, '$1' + safeDesc + '$2');
+            html = html.replace(/(<meta\s+property="og:image:width"\s+content=")[^"]*(")/i, '$1' + safeW + '$2');
+            html = html.replace(/(<meta\s+property="og:image:height"\s+content=")[^"]*(")/i, '$1' + safeH + '$2');
+            html = html.replace(/(<meta\s+name="twitter:title"\s+content=")[^"]*(")/i, '$1' + safeTitle + '$2');
+            html = html.replace(/(<meta\s+name="twitter:description"\s+content=")[^"]*(")/i, '$1' + safeDesc + '$2');
+            html = html.replace(/(og-preview\.jpg)(?:\?v=[0-9]+)?/gi, '$1?v=' + cacheBust);
+            var nextHtmlB64 = Utilities.base64Encode(Utilities.newBlob(html, 'text/html').getBytes());
+            if (putGitHubFile_(targetFile, nextHtmlB64, 'chore: perbarui meta pratinjau tautan WhatsApp otomatis (' + targetFile + ')')) {
+              results.push(targetFile);
+            }
           }
         }
       }
@@ -4459,7 +4476,10 @@ function handleSaveSettings_(data, session) {
       stampDataUrl: 'stamp_data_url',
       invoiceFooterNote: 'invoice_footer_note',
       previewTitle: 'preview_title',
-      previewDescription: 'preview_description'
+      previewDescription: 'preview_description',
+      previewBadgeEnabled: 'preview_badge_enabled',
+      previewBadgeText: 'preview_badge_text',
+      previewAspectRatio: 'preview_aspect_ratio'
     };
 
     // Pengaturan backend, Drive, GitHub, Backup & WA Gateway (KHUSUS SUPER_ADMIN)
@@ -4510,7 +4530,12 @@ function handleSaveSettings_(data, session) {
         if (camel === 'waGatewayUrl' && val.trim()) {
           val = validateGatewayBaseUrl_(val);
         }
-        if (camel === 'waWebhookAutoReply' || camel === 'backupEnabled' || camel === 'liveChatEnabledForAdmin') {
+        if (
+          camel === 'waWebhookAutoReply' ||
+          camel === 'backupEnabled' ||
+          camel === 'liveChatEnabledForAdmin' ||
+          camel === 'previewBadgeEnabled'
+        ) {
           val = isTruthy_(data[camel]) ? 'true' : 'false';
         }
         if (camel === 'backupRetentionDays') {
@@ -4561,6 +4586,13 @@ function handleSaveSettings_(data, session) {
     // Simpan otomatis gambar kartu pratinjau WhatsApp ke Google Drive + Sinkronisasi GitHub Pages bila aktif
     var savedOgUrl = '';
     var githubSyncResult = { synced: false, detail: '' };
+    var hasBrandingSync =
+      (data.ogPreviewDataUrl && String(data.ogPreviewDataUrl).indexOf('data:image/') === 0) ||
+      data.previewTitle !== undefined ||
+      data.previewDescription !== undefined ||
+      data.previewBadgeEnabled !== undefined ||
+      data.previewBadgeText !== undefined ||
+      data.previewAspectRatio !== undefined;
     if (data.ogPreviewDataUrl && String(data.ogPreviewDataUrl).indexOf('data:image/') === 0) {
       savedOgUrl = saveBase64MediaToDrive_(
         { drive_folder_id: activeDriveFolderId },
@@ -4572,6 +4604,8 @@ function handleSaveSettings_(data, session) {
         upsertSetting_(sheet, 'og_preview_url', savedOgUrl);
         changedKeys.push('ogPreviewUrl');
       }
+    }
+    if (hasBrandingSync) {
       var refreshedMap = readSettingsMap_(sheet);
       if (refreshedMap.github_repo && refreshedMap.github_token) {
         var resolvedTitle = String(data.previewTitle || refreshedMap.preview_title || (refreshedMap.business_name + ' — ' + refreshedMap.tagline));
@@ -4581,7 +4615,9 @@ function handleSaveSettings_(data, session) {
           refreshedMap.github_branch || 'main',
           refreshedMap.github_token,
           {
-            ogPreviewDataUrl: data.ogPreviewDataUrl,
+            ogPreviewDataUrl: data.ogPreviewDataUrl || '',
+            ogPreviewWidth: data.ogPreviewWidth || 1200,
+            ogPreviewHeight: data.ogPreviewHeight || 630,
             faviconDataUrl: data.faviconDataUrl || '',
             previewTitle: resolvedTitle,
             previewDescription: resolvedDesc

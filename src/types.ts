@@ -178,6 +178,8 @@ export interface BankAccount {
   accountHolder: string;
 }
 
+export type PreviewAspectRatio = '1.91:1' | '16:9' | '5:4' | '1:1' | '4:5' | '3:4';
+
 export interface PublicProfile {
   businessName: string;
   tagline: string;
@@ -189,6 +191,9 @@ export interface PublicProfile {
   logoDataUrl: string;
   previewTitle?: string;
   previewDescription?: string;
+  previewBadgeEnabled?: boolean;
+  previewBadgeText?: string;
+  previewAspectRatio?: PreviewAspectRatio;
   ogPreviewUrl?: string;
 }
 

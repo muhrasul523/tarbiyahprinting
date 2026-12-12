@@ -3775,6 +3775,8 @@ export const api = {
     payload: Partial<AppSettings> & {
       newSuperAdminCode?: string;
       ogPreviewDataUrl?: string;
+      ogPreviewWidth?: number;
+      ogPreviewHeight?: number;
       faviconDataUrl?: string;
     }
   ): Promise<{
@@ -3789,6 +3791,8 @@ export const api = {
     const safePayload: Partial<AppSettings> & {
       newSuperAdminCode?: string;
       ogPreviewDataUrl?: string;
+      ogPreviewWidth?: number;
+      ogPreviewHeight?: number;
       faviconDataUrl?: string;
     } = isSuper
       ? payload
@@ -3806,7 +3810,12 @@ export const api = {
           invoiceFooterNote: payload.invoiceFooterNote,
           previewTitle: payload.previewTitle,
           previewDescription: payload.previewDescription,
+          previewBadgeEnabled: payload.previewBadgeEnabled,
+          previewBadgeText: payload.previewBadgeText,
+          previewAspectRatio: payload.previewAspectRatio,
           ogPreviewDataUrl: payload.ogPreviewDataUrl,
+          ogPreviewWidth: payload.ogPreviewWidth,
+          ogPreviewHeight: payload.ogPreviewHeight,
           faviconDataUrl: payload.faviconDataUrl,
         };
 
@@ -3830,7 +3839,14 @@ export const api = {
         : db.settings.backupFolderId;
 
     const beforeSettings = { ...db.settings, waGatewayToken: '***', waDeviceKey: '***', githubToken: '***' };
-    const { ogPreviewDataUrl, faviconDataUrl: _faviconDataUrl, newSuperAdminCode, ...settingsPatch } = safePayload;
+    const {
+      ogPreviewDataUrl,
+      ogPreviewWidth: _ogPreviewWidth,
+      ogPreviewHeight: _ogPreviewHeight,
+      faviconDataUrl: _faviconDataUrl,
+      newSuperAdminCode,
+      ...settingsPatch
+    } = safePayload;
     db.settings = {
       ...db.settings,
       ...settingsPatch,

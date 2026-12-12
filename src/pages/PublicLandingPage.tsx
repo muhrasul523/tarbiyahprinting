@@ -185,6 +185,10 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({
           logoDataUrl: res.profile.logoDataUrl,
           previewTitle: res.profile.previewTitle,
           previewDescription: res.profile.previewDescription,
+          previewBadgeEnabled: res.profile.previewBadgeEnabled,
+          previewBadgeText: res.profile.previewBadgeText,
+          previewAspectRatio: res.profile.previewAspectRatio,
+          ogPreviewUrl: res.profile.ogPreviewUrl,
         });
         setLoadingCatalog(false);
       })

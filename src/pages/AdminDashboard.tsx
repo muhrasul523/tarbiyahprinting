@@ -238,6 +238,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             logoDataUrl: fresh.settings.logoDataUrl,
             previewTitle: fresh.settings.previewTitle,
             previewDescription: fresh.settings.previewDescription,
+            previewBadgeEnabled: fresh.settings.previewBadgeEnabled,
+            previewBadgeText: fresh.settings.previewBadgeText,
+            previewAspectRatio: fresh.settings.previewAspectRatio,
+            ogPreviewUrl: fresh.settings.ogPreviewUrl,
           });
         }
         setData((prev) => {
